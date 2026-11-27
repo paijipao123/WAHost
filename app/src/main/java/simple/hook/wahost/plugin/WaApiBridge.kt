@@ -42,7 +42,8 @@ class WaApiBridge(
     private val hostLoader: ClassLoader,
     private val resolver: DexResolver?,
     private val interpreterProvider: () -> Interpreter?,
-    private val onHookRegistered: (HookHandle) -> Unit
+    private val onHookRegistered: (HookHandle) -> Unit,
+    private val onAddClassLoader: (ClassLoader) -> Unit = {}
 ) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -130,7 +131,7 @@ class WaApiBridge(
         val file = if (File(path).isAbsolute) File(path) else File(pluginDir, path)
         runCatching {
             val loader = URLClassLoader(arrayOf(file.toURI().toURL()), hostLoader)
-            interpreterProvider()?.nameSpace?.classManager?.addClassLoader(loader)
+            onAddClassLoader(loader)
         }.onFailure { Logger.e("[$pluginId] loadJar 失败", it) }
     }
 
@@ -138,7 +139,7 @@ class WaApiBridge(
         val file = if (File(path).isAbsolute) File(path) else File(pluginDir, path)
         runCatching {
             val loader = InMemoryDexClassLoader(ByteBuffer.wrap(file.readBytes()), hostLoader)
-            interpreterProvider()?.nameSpace?.classManager?.addClassLoader(loader)
+            onAddClassLoader(loader)
         }.onFailure { Logger.e("[$pluginId] loadDex 失败", it) }
     }
 

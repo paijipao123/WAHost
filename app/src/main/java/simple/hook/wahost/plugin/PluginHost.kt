@@ -75,6 +75,11 @@ object PluginHost {
         val content = mainFile.readText()
         val config = PluginConfig(entry.dir)
         val interpreter = Interpreter()
+        // bsh 2.0b6 没有 addClassLoader:用组合加载器(父=模块自身,委托含宿主)
+        // 顶替,让脚本既能加载模块类、宿主(微信)类,也能加载 loadJar/loadDex 的包
+        val compositeLoader = CompositeClassLoader(javaClass.classLoader ?: loader)
+        compositeLoader.add(loader)
+        runCatching { interpreter.setClassLoader(compositeLoader) }
         val loadedRef = arrayOfNulls<LoadedPlugin>(1)
         val bridge = WaApiBridge(
             pluginId = entry.id,
@@ -83,13 +88,11 @@ object PluginHost {
             hostLoader = loader,
             resolver = resolver,
             interpreterProvider = { loadedRef[0]?.interpreter },
-            onHookRegistered = { h -> loadedRef[0]?.handles?.add(h) }
+            onHookRegistered = { h -> loadedRef[0]?.handles?.add(h) },
+            onAddClassLoader = { cl -> compositeLoader.add(cl) }
         )
         val loaded = LoadedPlugin(entry, interpreter, bridge, config)
         loadedRef[0] = loaded
-
-        // 让脚本能加载宿主(微信)类
-        runCatching { interpreter.nameSpace.classManager.addClassLoader(loader) }
 
         initNameSpace(interpreter, entry, bridge)
         interpreter.eval(PRELUDE)

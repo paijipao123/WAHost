@@ -241,15 +241,17 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         paramTypeNames: List<String>? = null,
         eqStrings: Set<String>? = null
     ): List<Constructor<*>> {
+        // DexKit 2.2 没有 findConstructor:构造器就是名为 <init> 的 MethodData
         val found = runCatching {
-            bridge.findConstructor {
+            bridge.findMethod {
                 matcher {
                     declaredClass(declaredClassName)
+                    name("<init>")
                     if (strings.isNotEmpty()) usingStrings(strings)
                     if (!eqStrings.isNullOrEmpty()) usingEqStrings(eqStrings)
                     if (paramCount != null) paramCount(paramCount)
                 }
-            }.mapNotNull { cd -> runCatching { cd.getConstructorInstance(classLoader) }.getOrNull() }
+            }.mapNotNull { md -> runCatching { md.getConstructorInstance(classLoader) }.getOrNull() }
         }.getOrElse { emptyList() }
         return found.filter { c ->
             (paramCount == null || c.parameterCount == paramCount) &&

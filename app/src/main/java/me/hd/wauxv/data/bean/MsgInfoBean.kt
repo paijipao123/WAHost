@@ -121,7 +121,7 @@ class MsgInfoBean(val model: MsgInfoModel) {
         fun getKey(): String = key
     }
 
-    class QuoteMsg(xml: String) {
+    class QuoteMsg(private val xml: String) {
         private val refer = XmlLite.section(xml, "refermsg")
         fun getTitle(): String = XmlLite.tag(xml, "title")
         fun getMsgSource(): String = XmlLite.tag(refer, "msgsource")
@@ -132,7 +132,7 @@ class MsgInfoBean(val model: MsgInfoModel) {
         fun getContent(): String = XmlLite.tag(refer, "content")
     }
 
-    class PatMsg(xml: String) {
+    class PatMsg(private val xml: String) {
         private val record = XmlLite.section(xml, "record")
         fun getTalker(): String = XmlLite.tag(xml, "chatUser")
         fun getFromUser(): String = XmlLite.tag(record, "fromUser")
@@ -141,7 +141,7 @@ class MsgInfoBean(val model: MsgInfoModel) {
         fun getCreateTime(): Long = XmlLite.tag(record, "createTime").toLongOrNull() ?: 0L
     }
 
-    class FileMsg(xml: String) {
+    class FileMsg(private val xml: String) {
         fun getTitle(): String = XmlLite.tag(xml, "title")
         fun getSize(): Long = XmlLite.tag(xml, "totallen").toLongOrNull() ?: 0L
         fun getExt(): String = XmlLite.tag(xml, "fileext")
