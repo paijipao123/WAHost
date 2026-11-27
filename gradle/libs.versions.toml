@@ -1,0 +1,21 @@
+[versions]
+agp = "8.2.2"
+kotlin = "1.9.22"
+xposed = "82"
+# 与 Ujhhgtg/WeKit 当前版本对齐(2.2.0):定位 DSL 的 usingEqStrings/usingNumbers 以该版本为准
+dexkit = "2.2.0"
+material = "1.11.0"
+appcompat = "1.6.1"
+bsh = "2.0b6"
+
+[libraries]
+xposed = { group = "de.robv.android.xposed", name = "api", version.ref = "xposed" }
+dexkit = { group = "org.luckypray", name = "dexkit", version.ref = "dexkit" }
+material = { group = "com.google.android.material", name = "material", version.ref = "material" }
+appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
+# WA 插件生态运行时:原版 BeanShell 2.0b6(Maven Central)
+bsh = { group = "org.beanshell", name = "bsh", version.ref = "bsh" }
+
+[plugins]
+android-application = { id = "com.android.application", version.ref = "agp" }
+kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }

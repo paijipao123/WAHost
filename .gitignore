@@ -1,1 +1,9 @@
-Ki5pbWwKLmdyYWRsZS8KL2xvY2FsLnByb3BlcnRpZXMKLy5pZGVhLwpidWlsZC8KL2FwcC9idWlsZC8KL2NhcHR1cmVzCi5leHRlcm5hbE5hdGl2ZUJ1aWxkCi5jeHgK
+*.iml
+.gradle/
+/local.properties
+/.idea/
+build/
+/app/build/
+/captures
+.externalNativeBuild
+.cxx

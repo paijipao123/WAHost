@@ -1,1 +1,4 @@
-IyBXQUhvc3Qg5LiN5byA5re35reGKGlzTWluaWZ5RW5hYmxlZD1mYWxzZSks5pys5paH5Lu25LuF5L2c5Y2g5L2N44CCCiMgQmVhblNoZWxsIOiEmuacrOaMieexu+WQjS/mlrnms5XlkI3lj43lsITosIPnlKggbWUuaGQud2F1eHYuZGF0YS5iZWFuIOS4juWuv+S4u+ahpSzliIfli7/mt7fmt4bjgIIKLWtlZXAgY2xhc3MgbWUuaGQud2F1eHYuZGF0YS5iZWFuLioqIHsgKjsgfQota2VlcCBjbGFzcyBzaW1wbGUuaG9vay53YWhvc3QuKiogeyAqOyB9Cg==
+# WAHost 不开混淆(isMinifyEnabled=false),本文件仅作占位。
+# BeanShell 脚本按类名/方法名反射调用 me.hd.wauxv.data.bean 与宿主桥,切勿混淆。
+-keep class me.hd.wauxv.data.bean.** { *; }
+-keep class simple.hook.wahost.** { *; }

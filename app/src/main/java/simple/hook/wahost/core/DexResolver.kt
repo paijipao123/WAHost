@@ -1,0 +1,259 @@
+package simple.hook.wahost.core
+
+import org.luckypray.dexkit.DexKitBridge
+import java.io.File
+import java.lang.reflect.Constructor
+import java.lang.reflect.Method
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.ZipFile
+
+/**
+ * DexKit 定位服务(参考 Ujhhgtg/WeKit 的 IResolveDex / DexCacheManager 思路,独立实现):
+ *
+ * 多版本策略(目标:微信 8.0.76–8.0.80,主测 8.0.80):
+ * - 不硬编码微信混淆类名,全部目标用「特征字符串 + 结构特征」在宿主 dex 中检索:
+ *   特征串取 WeKit 使用的等值串(usingEqStrings,日志 TAG、协议串等跨小版本稳定),
+ *   再叠加软件包范围、参数个数/参数类型/返回类型等结构条件收窄,避免单一字符串
+ *   在新版里多命中或被改名后整体失效;
+ * - 同一目标给多条候选路径(见 Targets),任一命中即用,全灭才降级;
+ * - 定位串来源以 WeKit 最新代码为准。注意 WeKit 自己的 dex-test 兼容门只到
+ *   8.0.65–8.0.78(见 WeKit AGENTS.md「Desktop DexKit Validation」),8.0.79/8.0.80
+ *   超出其验证范围,本项目的 8.0.80 定位属按其最新实现外推,未经真机验证;
+ * - 用宿主 APK 的 sourceDir 建桥(只用 classLoader 建桥会漏扫主 APK dex);
+ * - 解析结果按「宿主 versionName+versionCode + 查询签名」缓存到宿主自己的
+ *   SharedPreferences,下次启动直接命中缓存,不再全量扫描(同 WeKit 的
+ *   method-hash 缓存理念,简化为字符串键);宿主升级后缓存自动失效、重新全量定位。
+ */
+class DexResolver private constructor(private val bridge: DexKitBridge) {
+
+    companion object {
+        private const val CACHE_PREFS = "wahost_dex_cache"
+        private val nativeLoaded = AtomicBoolean(false)
+
+        /** 加载 libdexkit.so:先试系统路径,失败则从模块 APK 提取到宿主 cacheDir。 */
+        @JvmStatic
+        fun loadNativeLibrary(): Boolean {
+            if (nativeLoaded.get()) return true
+            try {
+                System.loadLibrary("dexkit")
+                nativeLoaded.set(true)
+                return true
+            } catch (_: Throwable) {
+            }
+            return runCatching {
+                val app = hostApp() ?: return false
+                val ai = app.packageManager.getApplicationInfo(Prefs.MODULE_PKG, 0)
+                val apkPath = ai.sourceDir ?: return false
+                val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: return false
+                val outFile = File(app.cacheDir, "libdexkit.so")
+                ZipFile(apkPath).use { zip ->
+                    val entry = zip.getEntry("lib/$abi/libdexkit.so") ?: return false
+                    zip.getInputStream(entry).use { input ->
+                        outFile.outputStream().use { output -> input.copyTo(output) }
+                    }
+                }
+                outFile.setExecutable(true)
+                System.load(outFile.absolutePath)
+                nativeLoaded.set(true)
+                Logger.i("DexResolver: 已从模块 APK 提取并加载 libdexkit.so")
+                true
+            }.getOrElse {
+                Logger.w("DexResolver: 加载 libdexkit.so 失败: $it")
+                false
+            }
+        }
+
+        fun hostApp(): android.app.Application? = runCatching {
+            Class.forName("android.app.ActivityThread")
+                .getMethod("currentApplication").invoke(null) as? android.app.Application
+        }.getOrNull()
+
+        /** 创建解析器(主进程、Application 就绪后调用)。失败返回 null,调用方应降级。 */
+        @JvmStatic
+        fun create(): DexResolver? {
+            if (!loadNativeLibrary()) return null
+            val hostApk = runCatching { hostApp()?.applicationInfo?.sourceDir }.getOrNull()
+            return runCatching {
+                if (hostApk != null) DexResolver(DexKitBridge.create(hostApk))
+                else DexResolver(DexKitBridge.create(hostApp()!!.classLoader, true))
+            }.getOrElse {
+                Logger.w("DexResolver: 创建 DexKitBridge 失败: $it")
+                null
+            }
+        }
+
+        // ---- 结果缓存(宿主 prefs) ----
+
+        private fun cacheKey(kind: String, signature: String): String {
+            // 按宿主版本隔离缓存:versionName(如 8.0.80)+ versionCode 双键,
+            // 同一 versionCode 的灰度包若改了代码也不会误用旧定位结果。
+            val ver = runCatching {
+                val app = hostApp()
+                val pi = app?.packageManager?.getPackageInfo("com.tencent.mm", 0)
+                "${pi?.versionName ?: "?"}#${pi?.versionCode ?: 0}"
+            }.getOrNull() ?: "?"
+            return "$kind:$ver:$signature"
+        }
+
+        fun cacheGet(kind: String, signature: String): String? = runCatching {
+            hostApp()?.getSharedPreferences(CACHE_PREFS, android.content.Context.MODE_PRIVATE)
+                ?.getString(cacheKey(kind, signature), null)
+        }.getOrNull()
+
+        fun cachePut(kind: String, signature: String, value: String) {
+            runCatching {
+                hostApp()?.getSharedPreferences(CACHE_PREFS, android.content.Context.MODE_PRIVATE)
+                    ?.edit()?.putString(cacheKey(kind, signature), value)?.apply()
+            }
+        }
+    }
+
+    fun close() {
+        runCatching { bridge.close() }
+    }
+
+    // ---- 查询 ----
+
+    /**
+     * 按特征字符串找类。
+     * @param strings 类内任意位置使用的字符串(包含匹配,全部命中)
+     * @param eqStrings 等值匹配的字符串(WeKit 定位串多为等值串,精度更高,优先用它)
+     * @param methodStrings 若非空,要求类内某方法使用这些字符串(包含匹配)
+     * @param methodEqStrings 若非空,要求类内某方法使用这些等值字符串
+     * @param methodParamCount 配合 methodStrings/methodEqStrings 限定该方法参数个数
+     */
+    fun findClassNames(
+        strings: Set<String>,
+        onlyPackages: List<String>? = null,
+        eqStrings: Set<String>? = null,
+        methodStrings: Set<String>? = null,
+        methodEqStrings: Set<String>? = null,
+        methodParamCount: Int? = null
+    ): List<String> {
+        val signature = "cls2|" + strings.sorted().joinToString(",") + "|" +
+            (eqStrings?.sorted()?.joinToString(",") ?: "") + "|" +
+            (methodStrings?.sorted()?.joinToString(",") ?: "") + "|" +
+            (methodEqStrings?.sorted()?.joinToString(",") ?: "") + "|" + (methodParamCount ?: "")
+        cacheGet("cls", signature)?.let { return it.split("\n").filter { s -> s.isNotEmpty() } }
+        val result = runCatching {
+            bridge.findClass {
+                if (onlyPackages != null) searchPackages(onlyPackages)
+                matcher {
+                    if (strings.isNotEmpty()) usingStrings(strings)
+                    if (!eqStrings.isNullOrEmpty()) usingEqStrings(eqStrings)
+                    if (methodStrings != null || methodEqStrings != null) {
+                        methods {
+                            add {
+                                if (methodStrings != null) usingStrings(methodStrings)
+                                if (!methodEqStrings.isNullOrEmpty()) usingEqStrings(methodEqStrings)
+                                if (methodParamCount != null) paramCount(methodParamCount)
+                            }
+                        }
+                    }
+                }
+            }.mapNotNull { runCatching { it.name }.getOrNull() }
+        }.getOrElse { emptyList() }
+        if (result.isNotEmpty()) cachePut("cls", signature, result.joinToString("\n"))
+        return result
+    }
+
+    fun findClassName(
+        strings: Set<String>,
+        onlyPackages: List<String>? = null,
+        eqStrings: Set<String>? = null,
+        methodStrings: Set<String>? = null,
+        methodEqStrings: Set<String>? = null,
+        methodParamCount: Int? = null
+    ): String? = findClassNames(strings, onlyPackages, eqStrings, methodStrings, methodEqStrings, methodParamCount).firstOrNull()
+
+    /**
+     * 按特征字符串找方法并实例化,再用反射做精确过滤(name / paramCount / 参数类型名)。
+     * matcher 层用 DexKit 2.2 的 usingStrings / usingEqStrings / usingNumbers + declaredClass;
+     * 新版微信里同一特征串可能多命中,必须再靠结构条件(声明类、参数签名、返回类型)收窄,
+     * 不要只凭字符串取第一个。
+     * @param eqStrings 等值匹配字符串(WeKit 定位串多为等值串)
+     * @param usingNumbers 方法内使用的数字常量(WeKit 用它区分同签名的入队方法,如 post 用 0)
+     */
+    fun findMethods(
+        classLoader: ClassLoader,
+        strings: Set<String>,
+        onlyPackages: List<String>? = null,
+        declaredClassName: String? = null,
+        name: String? = null,
+        paramCount: Int? = null,
+        paramTypeNames: List<String>? = null,
+        returnTypeName: String? = null,
+        eqStrings: Set<String>? = null,
+        usingNumbers: Set<Int>? = null
+    ): List<Method> {
+        val signature = "mtd2|" + (declaredClassName ?: "*") + "|" + strings.sorted().joinToString(",") +
+            "|" + (eqStrings?.sorted()?.joinToString(",") ?: "") +
+            "|" + (usingNumbers?.sorted()?.joinToString(",") ?: "")
+        // 缓存:类名|方法名|参数类型(逗号分隔),命中后直接反射重建
+        cacheGet("mtd", signature)?.let { cached ->
+            val parts = cached.split("|")
+            if (parts.size >= 3) {
+                runCatching {
+                    val cls = classLoader.loadClass(parts[0])
+                    cls.declaredMethods.firstOrNull {
+                        it.name == parts[1] &&
+                            it.parameterTypes.joinToString(",") { t -> t.name } == parts[2]
+                    }?.let { return listOf(it.apply { isAccessible = true }) }
+                }
+            }
+        }
+        val found = runCatching {
+            bridge.findMethod {
+                if (onlyPackages != null) searchPackages(onlyPackages)
+                matcher {
+                    if (declaredClassName != null) declaredClass(declaredClassName)
+                    if (strings.isNotEmpty()) usingStrings(strings)
+                    if (!eqStrings.isNullOrEmpty()) usingEqStrings(eqStrings)
+                    if (!usingNumbers.isNullOrEmpty()) {
+                        usingNumbers(*usingNumbers.map { it as Number }.toTypedArray())
+                    }
+                }
+            }.mapNotNull { md -> runCatching { md.getMethodInstance(classLoader) }.getOrNull() }
+        }.getOrElse { emptyList() }
+        val filtered = found.filter { m ->
+            (name == null || m.name == name) &&
+                (paramCount == null || m.parameterCount == paramCount) &&
+                (paramTypeNames == null ||
+                    m.parameterTypes.map { it.name } == paramTypeNames) &&
+                (returnTypeName == null || m.returnType.name == returnTypeName)
+        }
+        filtered.firstOrNull()?.let { m ->
+            cachePut(
+                "mtd", signature,
+                m.declaringClass.name + "|" + m.name + "|" +
+                    m.parameterTypes.joinToString(",") { it.name }
+            )
+        }
+        return filtered.onEach { it.isAccessible = true }
+    }
+
+    /** 按特征字符串找构造器并实例化,再用反射过滤参数签名。 */
+    fun findConstructors(
+        classLoader: ClassLoader,
+        declaredClassName: String,
+        strings: Set<String>,
+        paramCount: Int? = null,
+        paramTypeNames: List<String>? = null,
+        eqStrings: Set<String>? = null
+    ): List<Constructor<*>> {
+        val found = runCatching {
+            bridge.findConstructor {
+                matcher {
+                    declaredClass(declaredClassName)
+                    if (strings.isNotEmpty()) usingStrings(strings)
+                    if (!eqStrings.isNullOrEmpty()) usingEqStrings(eqStrings)
+                    if (paramCount != null) paramCount(paramCount)
+                }
+            }.mapNotNull { cd -> runCatching { cd.getConstructorInstance(classLoader) }.getOrNull() }
+        }.getOrElse { emptyList() }
+        return found.filter { c ->
+            (paramCount == null || c.parameterCount == paramCount) &&
+                (paramTypeNames == null || c.parameterTypes.map { it.name } == paramTypeNames)
+        }.onEach { it.isAccessible = true }
+    }
+}

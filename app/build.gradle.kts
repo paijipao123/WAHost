@@ -1,1 +1,74 @@
-cGx1Z2lucyB7CiAgICBhbGlhcyhsaWJzLnBsdWdpbnMuYW5kcm9pZC5hcHBsaWNhdGlvbikKICAgIGFsaWFzKGxpYnMucGx1Z2lucy5rb3RsaW4uYW5kcm9pZCkKfQoKYW5kcm9pZCB7CiAgICBuYW1lc3BhY2UgPSAic2ltcGxlLmhvb2sud2Fob3N0IgogICAgY29tcGlsZVNkayA9IDM0CgogICAgZGVmYXVsdENvbmZpZyB7CiAgICAgICAgYXBwbGljYXRpb25JZCA9ICJzaW1wbGUuaG9vay53YWhvc3QiCiAgICAgICAgbWluU2RrID0gMjYKICAgICAgICB0YXJnZXRTZGsgPSAzNAogICAgICAgIHZlcnNpb25Db2RlID0gMQogICAgICAgIHZlcnNpb25OYW1lID0gIjEuMC4wIgogICAgfQoKICAgIGJ1aWxkVHlwZXMgewogICAgICAgIHJlbGVhc2UgewogICAgICAgICAgICAvLyBMU1Bvc2VkIOaooeWdl+mAmuW4uOS4jeW8gOa3t+a3hizkv53or4EgRGV4S2l0L+WPjeWwhOaJgOmcgOeahOexu+WQjeWujOaVtOOAggogICAgICAgICAgICBpc01pbmlmeUVuYWJsZWQgPSBmYWxzZQogICAgICAgICAgICBwcm9ndWFyZEZpbGVzKAogICAgICAgICAgICAgICAgZ2V0RGVmYXVsdFByb2d1YXJkRmlsZSgicHJvZ3VhcmQtYW5kcm9pZC1vcHRpbWl6ZS50eHQiKSwKICAgICAgICAgICAgICAgICJwcm9ndWFyZC1ydWxlcy5wcm8iCiAgICAgICAgICAgICkKICAgICAgICAgICAgLy8g5Liq5Lq66Ieq55So5qih5Z2XOueUqCBkZWJ1ZyDnrb7lkI3kvb8gcmVsZWFzZSDkuqfnianlj6/nm7TmjqXlronoo4XjgIIKICAgICAgICAgICAgc2lnbmluZ0NvbmZpZyA9IHNpZ25pbmdDb25maWdzLmdldEJ5TmFtZSgiZGVidWciKQogICAgICAgIH0KICAgIH0KCiAgICBjb21waWxlT3B0aW9ucyB7CiAgICAgICAgc291cmNlQ29tcGF0aWJpbGl0eSA9IEphdmFWZXJzaW9uLlZFUlNJT05fMTcKICAgICAgICB0YXJnZXRDb21wYXRpYmlsaXR5ID0gSmF2YVZlcnNpb24uVkVSU0lPTl8xNwogICAgfQogICAga290bGluT3B0aW9ucyB7CiAgICAgICAgLy8gRGV4S2l0IDIuMC43IOS7pSBKVk0gdGFyZ2V0IDExIOe8luivkSzlhbYgaW5saW5lIOaWueazleimgeaxgiBieXRlY29kZSDkuI3kvY7kuo4gMTHjgIIKICAgICAgICBqdm1UYXJnZXQgPSAiMTciCiAgICB9CgogICAgYnVpbGRGZWF0dXJlcyB7CiAgICAgICAgdmlld0JpbmRpbmcgPSB0cnVlCiAgICB9CgogICAgcGFja2FnaW5nIHsKICAgICAgICByZXNvdXJjZXMgewogICAgICAgICAgICBleGNsdWRlcyArPSBzZXRPZigKICAgICAgICAgICAgICAgICJNRVRBLUlORi8qKiIsCiAgICAgICAgICAgICAgICAiKioua290bGluX21vZHVsZSIsCiAgICAgICAgICAgICAgICAia290bGluLyoqIiwKICAgICAgICAgICAgICAgICJrb3RsaW4tdG9vbGluZy1tZXRhZGF0YS5qc29uIgogICAgICAgICAgICApCiAgICAgICAgfQogICAgICAgIGpuaUxpYnMgewogICAgICAgICAgICB1c2VMZWdhY3lQYWNrYWdpbmcgPSB0cnVlCiAgICAgICAgfQogICAgfQp9CgpkZXBlbmRlbmNpZXMgewogICAgLy8g6K6+572u6aG1IFVJCiAgICBpbXBsZW1lbnRhdGlvbihsaWJzLm1hdGVyaWFsKQogICAgaW1wbGVtZW50YXRpb24obGlicy5hcHBjb21wYXQpCgogICAgLy8g57yW6K+R5pyf5L6d6LWWOlhwb3NlZCBBUEko5LiN5omT5YyF6L+bIEFQSykKICAgIGNvbXBpbGVPbmx5KGxpYnMueHBvc2VkKQoKICAgIC8vIERleEtpdDrmjInnibnlvoHlrZfnrKbkuLLliqjmgIHlrprkvY3lvq7kv6HlhoXpg6jnsbsv5pa55rOVKOi3qOeJiOacrOmAgumFjSks5b+F6aG75omT5YyF6L+bIEFQS+OAggogICAgaW1wbGVtZW50YXRpb24obGlicy5kZXhraXQpCgogICAgLy8gQmVhblNoZWxsOldBIOaPkuS7tuiEmuacrOi/kOihjOaXtijljp/niYggMi4wYjYp44CCCiAgICAvLyDms6jmhI86V0Eg5a6Y5pa56L+Q6KGM5pe25piv6a2U5pS5IEJlYW5TaGVsbCjmlK/mjIEgbGFtYmRhIC8gJHt9IOaPkuWAvOetieivreazleezliksCiAgICAvLyDljp/niYjkuI3mlK/mjIHnmoTor63ms5Xop4EgUkVBRE1FIOeahOWFvOWuueaAp+a4heWNleOAggogICAgaW1wbGVtZW50YXRpb24obGlicy5ic2gpCn0K
+plugins {
+    alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
+}
+
+android {
+    namespace = "simple.hook.wahost"
+    compileSdk = 34
+
+    defaultConfig {
+        applicationId = "simple.hook.wahost"
+        minSdk = 26
+        targetSdk = 34
+        versionCode = 1
+        versionName = "1.0.0"
+    }
+
+    buildTypes {
+        release {
+            // LSPosed 模块通常不开混淆,保证 DexKit/反射所需的类名完整。
+            isMinifyEnabled = false
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            // 个人自用模块:用 debug 签名使 release 产物可直接安装。
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions {
+        // DexKit 2.0.7 以 JVM target 11 编译,其 inline 方法要求 bytecode 不低于 11。
+        jvmTarget = "17"
+    }
+
+    buildFeatures {
+        viewBinding = true
+    }
+
+    packaging {
+        resources {
+            excludes += setOf(
+                "META-INF/**",
+                "**.kotlin_module",
+                "kotlin/**",
+                "kotlin-tooling-metadata.json"
+            )
+        }
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
+}
+
+dependencies {
+    // 设置页 UI
+    implementation(libs.material)
+    implementation(libs.appcompat)
+
+    // 编译期依赖:Xposed API(不打包进 APK)
+    compileOnly(libs.xposed)
+
+    // DexKit:按特征字符串动态定位微信内部类/方法(跨版本适配),必须打包进 APK。
+    implementation(libs.dexkit)
+
+    // BeanShell:WA 插件脚本运行时(原版 2.0b6)。
+    // 注意:WA 官方运行时是魔改 BeanShell(支持 lambda / ${} 插值等语法糖),
+    // 原版不支持的语法见 README 的兼容性清单。
+    implementation(libs.bsh)
+}
