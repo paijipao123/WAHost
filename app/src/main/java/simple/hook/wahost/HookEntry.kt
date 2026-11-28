@@ -14,6 +14,7 @@ import simple.hook.wahost.core.SettingsInjector
 import simple.hook.wahost.core.Targets
 import simple.hook.wahost.core.WeChatSender
 import simple.hook.wahost.plugin.PluginHost
+import java.lang.reflect.Method
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -56,6 +57,24 @@ class HookEntry : IXposedHookLoadPackage {
     /** @return true 表示这条消息还没分发过(已登记),false 表示重复,应跳过。 */
     private fun markDispatched(msgId: Long): Boolean =
         msgId <= 0 || recentDispatchedMsgIds.add(msgId)
+
+    private val realInsertArgsLogged = AtomicBoolean(false)
+
+    /**
+     * boolean 实证日志:主入库方法(8.0.80 为 (MsgInfo, boolean, boolean))尾部
+     * 两个 boolean 目前由 WeChatSender 按推断一律传 true;这里在第一条真实消息
+     * 入库时把微信自己传的实际取值打出来,下一轮真机日志即可实证该传什么。
+     * 只打一次,不影响分发行为。
+     */
+    private fun logRealInsertArgsOnce(method: Method, args: Array<*>) {
+        if (method !== Targets.msgInsertMethod) return
+        if (args.size <= 1) return
+        if (!realInsertArgsLogged.compareAndSet(false, true)) return
+        Logger.i(
+            "HookEntry: 真实入库参数实证 method=$method 尾部参数=" +
+                args.drop(1).joinToString(prefix = "[", postfix = "]") { "$it" }
+        )
+    }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
         if (lpparam.packageName != PKG_WECHAT) return
@@ -131,6 +150,11 @@ class HookEntry : IXposedHookLoadPackage {
                 runCatching {
                     XposedBridge.hookMethod(method, object : XC_MethodHook() {
                         override fun afterHookedMethod(param: MethodHookParam) {
+                            // 路 A:截获 MsgInfoStorage 实例回填给 WeChatSender
+                            // (幂等、无副作用),供 insertSystemMsg 走存储层入库;
+                            // 分发逻辑本身不变。
+                            WeChatSender.noteMsgInfoStorage(param.thisObject)
+                            logRealInsertArgsOnce(method, param.args)
                             val msgObj = param.args.getOrNull(0) ?: return
                             runCatching {
                                 val model = MsgInfoModel.fromInstance(msgObj)

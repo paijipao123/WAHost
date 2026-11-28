@@ -180,31 +180,98 @@ object WeChatSender {
     private var cachedMsgInfoStorage: Any? = null
 
     /**
-     * MsgInfoStorage 实例:MMKernel 静态 getter → CoreStorage → 按返回类型找
-     * 无参方法(同 SelfInfo 取 ConfigStorage 的结构反射惯例,不依赖混淆方法名),
-     * 方法找不到再按字段类型兜底。成功后缓存。
+     * 路 A(主):由 HookEntry 在 MsgInfoStorage 入库方法的分发 hook 里回填截获到
+     * 的存储实例(param.thisObject)。主进程里任何一条真实消息入库都会先填充
+     * 缓存,防撤回回调发生时通常已有缓存。幂等:已有缓存不覆盖;我们自己调入库
+     * 插入触发同一 hook 时,回填的也是同一个实例,无副作用。
+     */
+    fun noteMsgInfoStorage(storage: Any?) {
+        if (storage == null || cachedMsgInfoStorage != null) return
+        cachedMsgInfoStorage = storage
+        Logger.i("WeChatSender: 路 A 已截获 MsgInfoStorage 实例(${storage.javaClass.name})")
+    }
+
+    /**
+     * MsgInfoStorage 实例获取,按优先级:
+     * 路 A:分发 hook 截获的缓存(见 [noteMsgInfoStorage]);
+     * 路 B:WeKit 服务链(见 [resolveMsgInfoStorageViaService]),成功后回填缓存。
+     * 两路都失败返回 null,insertSystemMsg 走直写兜底。
+     * (旧的 MMKernel 静态 getter → CoreStorage 结构反射链真机 v7 实证不通,已移除。)
      */
     private fun resolveMsgInfoStorage(): Any? {
-        cachedMsgInfoStorage?.let { return it }
-        val storage = runCatching {
-            val kernelCls = Targets.mmKernelClass ?: return null
-            val coreCls = Targets.coreStorageClass ?: return null
-            val storageCls = Targets.msgInfoStorageClass ?: return null
-            val getCore = Reflect.allMethods(kernelCls).firstOrNull { m ->
-                Modifier.isStatic(m.modifiers) && m.parameterCount == 0 && m.returnType == coreCls
-            } ?: return null
-            val core = getCore.invoke(null) ?: return null
-            val exact = Reflect.allMethods(core.javaClass).firstOrNull { m ->
-                m.parameterCount == 0 && m.returnType == storageCls
-            }
-            (exact?.let { runCatching { it.invoke(core) }.getOrNull() })
-                ?: Reflect.callFirstMethodReturning(core, storageCls)
-                ?: Reflect.findFieldByType(core, storageCls)
-        }.getOrElse {
-            Logger.w("WeChatSender: 解析 MsgInfoStorage 失败: $it")
-            null
+        cachedMsgInfoStorage?.let {
+            Logger.i("WeChatSender: MsgInfoStorage 路 A 命中(hook 截获缓存)")
+            return it
         }
-        if (storage != null) cachedMsgInfoStorage = storage
+        val viaService = resolveMsgInfoStorageViaService()
+        if (viaService != null) cachedMsgInfoStorage = viaService
+        return viaService
+    }
+
+    /**
+     * 本次入库应使用的 MsgInfoStorage 类:主/备入库方法的声明类(两者应是同一个
+     * 类,不一致时打日志并以主为准),两者都缺失时退 Targets.msgInfoStorageClass。
+     */
+    private fun storageClassForInsert(): Class<*>? {
+        val fromPrimary = Targets.msgInsertMethod?.declaringClass
+        val fromBackup = Targets.msgStorageInsertMethod?.declaringClass
+        if (fromPrimary != null && fromBackup != null && fromPrimary != fromBackup) {
+            Logger.w(
+                "WeChatSender: 主/备入库方法声明类不一致 主=$fromPrimary 备=$fromBackup,以主为准"
+            )
+        }
+        return fromPrimary ?: fromBackup ?: Targets.msgInfoStorageClass
+    }
+
+    /**
+     * 路 B:WeKit WeServiceApi 同款服务链 —— 服务管理静态 getService(Class) 以
+     * StorageFeatureService 类为键拿到存储特性服务实例,再在它上面找「无参且
+     * 返回类型 == MsgInfoStorage 类」的方法调用(同 WeKit 的 msgInfoStorage
+     * getter)。任一步失败都单独打日志并返回 null。
+     */
+    private fun resolveMsgInfoStorageViaService(): Any? {
+        val getService = Targets.serviceManagerGetServiceMethod ?: run {
+            Logger.w("WeChatSender: 路 B 失败:getService 方法未定位")
+            return null
+        }
+        val serviceCls = Targets.storageFeatureServiceClass ?: run {
+            Logger.w("WeChatSender: 路 B 失败:StorageFeatureService 类未定位")
+            return null
+        }
+        val storageCls = storageClassForInsert() ?: run {
+            Logger.w("WeChatSender: 路 B 失败:MsgInfoStorage 类未定位")
+            return null
+        }
+        val service = runCatching { getService.invoke(null, serviceCls) }.getOrElse {
+            Logger.w("WeChatSender: 路 B 失败:getService 调用异常: $it")
+            return null
+        } ?: run {
+            Logger.w("WeChatSender: 路 B 失败:getService(${serviceCls.name}) 返回 null")
+            return null
+        }
+        // 精确匹配(返回类型恰为 MsgInfoStorage 类)优先,退回类型可赋给它的无参方法
+        val storage = runCatching {
+            val exact = Reflect.allMethods(service.javaClass).firstOrNull { m ->
+                !Modifier.isStatic(m.modifiers) && m.parameterCount == 0 && m.returnType == storageCls
+            }
+            (exact?.let { runCatching { it.invoke(service) }.getOrNull() })
+                ?: Reflect.callFirstMethodReturning(service, storageCls)
+        }.getOrElse {
+            Logger.w("WeChatSender: 路 B 失败:在服务实例上取 MsgInfoStorage 异常: $it")
+            null
+        } ?: run {
+            Logger.w(
+                "WeChatSender: 路 B 失败:服务 ${service.javaClass.name} 上没有返回 MsgInfoStorage 的无参方法"
+            )
+            return null
+        }
+        if (!storageCls.isInstance(storage)) {
+            Logger.w(
+                "WeChatSender: 路 B 失败:取到的实例类型不符 ${storage.javaClass.name} 不是 ${storageCls.name}"
+            )
+            return null
+        }
+        Logger.i("WeChatSender: MsgInfoStorage 路 B 成功(WeKit 服务链,服务=${service.javaClass.name})")
         return storage
     }
 }

@@ -2,6 +2,7 @@ package simple.hook.wahost.core
 
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 
 /**
  * 全部 DexKit 定位目标集中声明。多版本策略(目标:微信 8.0.76–8.0.80,主测 8.0.80):
@@ -44,6 +45,14 @@ object Targets {
 
     // 发送按钮(ChatFooter 的发送监听)
     var chatFooterSendMethod: Method? = null
+        private set
+
+    // 服务链(WeChatSender 取 MsgInfoStorage 的路 B,同 WeKit WeServiceApi)
+    /** 存储特性服务类:getService 的入参键,其实例上有无参方法返回 MsgInfoStorage。 */
+    var storageFeatureServiceClass: Class<*>? = null
+        private set
+    /** MMKernel 服务管理的静态 getService(Class) 方法。 */
+    var serviceManagerGetServiceMethod: Method? = null
         private set
 
     // 登录信息(MMKernel 链)
@@ -255,5 +264,40 @@ object Targets {
             if (config != null) configStorageClass = loader.loadClass(config)
             Logger.i("Targets: MMKernel=$kernel CoreStorage=$core ConfigStorage=$config")
         }.onFailure { Logger.w("Targets: MMKernel 链定位失败: $it") }
+
+        // ---- 服务链(路 B:WeChatSender 取 MsgInfoStorage 的兜底链) ----
+        // getService 依据:WeKit WeServiceApi.methodServiceManagerGetService ——
+        //   静态、单参 Class、usingEqStrings("calling getService(...)")。
+        // StorageFeatureService 类依据:WeKit WeServiceApi.classStorageFeatureService ——
+        //   searchPackages(com.tencent.mm.plugin.messenger.foundation),类内分别有方法
+        //   返回「使用 ("MicroMsg.MsgInfoStorage", "deleted dirty msg ,count is %d")
+        //   的类」与「使用 ("PRAGMA table_info( rconversation)") 的类」,即该服务能
+        //   交出 MsgInfoStorage 与会话存储;WeKit 还要求第三个返回 contact_ext 存储
+        //   的方法,这里只取与本用途直接相关的两组,避免多一组条件多一份失配风险。
+        runCatching {
+            val found = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("calling getService(...)"),
+                paramTypeNames = listOf("java.lang.Class")
+            )
+            serviceManagerGetServiceMethod =
+                found.firstOrNull { Modifier.isStatic(it.modifiers) && it.parameterCount == 1 }
+                    ?: found.firstOrNull()
+            Logger.i("Targets: 服务管理 getService=$serviceManagerGetServiceMethod")
+        }.onFailure { Logger.w("Targets: 服务管理 getService 定位失败: $it") }
+
+        runCatching {
+            val names = resolver.findClassNamesByMethodReturnTypeStrings(
+                onlyPackages = listOf("com.tencent.mm.plugin.messenger.foundation"),
+                methodReturnEqStrings = listOf(
+                    setOf("MicroMsg.MsgInfoStorage", "deleted dirty msg ,count is %d"),
+                    setOf("PRAGMA table_info( rconversation)")
+                )
+            )
+            val name = names.firstOrNull()
+            if (name != null) storageFeatureServiceClass = loader.loadClass(name)
+            Logger.i("Targets: StorageFeatureService 类=$name 候选数=${names.size}")
+        }.onFailure { Logger.w("Targets: StorageFeatureService 类定位失败: $it") }
     }
 }

@@ -167,6 +167,38 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
     ): String? = findClassNames(strings, onlyPackages, eqStrings, methodStrings, methodEqStrings, methodParamCount).firstOrNull()
 
     /**
+     * 按「方法返回类型类的特征串」找类(WeKit WeServiceApi.classStorageFeatureService
+     * 的定位方式):目标类在 [onlyPackages] 内,且对 [methodReturnEqStrings] 的每一组
+     * 等值串,都存在一个方法,其返回类型(类)使用了该组全部等值串。DexKit 的
+     * ClassMatcher.addMethod + MethodMatcher.returnType(ClassMatcher) 原生支持
+     * 这种嵌套匹配(DexKit 2.2.0 已核对)。
+     */
+    fun findClassNamesByMethodReturnTypeStrings(
+        onlyPackages: List<String>,
+        methodReturnEqStrings: List<Set<String>>
+    ): List<String> {
+        val signature = "clsrt|" + onlyPackages.joinToString(",") + "|" +
+            methodReturnEqStrings.joinToString(";") { it.sorted().joinToString(",") }
+        cacheGet("cls", signature)?.let { return it.split("\n").filter { s -> s.isNotEmpty() } }
+        val result = runCatching {
+            bridge.findClass {
+                searchPackages(onlyPackages)
+                matcher {
+                    methodReturnEqStrings.forEach { eq ->
+                        addMethod {
+                            returnType {
+                                usingEqStrings(eq)
+                            }
+                        }
+                    }
+                }
+            }.mapNotNull { runCatching { it.name }.getOrNull() }
+        }.getOrElse { emptyList() }
+        if (result.isNotEmpty()) cachePut("cls", signature, result.joinToString("\n"))
+        return result
+    }
+
+    /**
      * 按特征字符串找方法并实例化,再用反射做精确过滤(name / paramCount / 参数类型名)。
      * matcher 层用 DexKit 2.2 的 usingStrings / usingEqStrings / usingNumbers + declaredClass;
      * 新版微信里同一特征串可能多命中,必须再靠结构条件(声明类、参数签名、返回类型)收窄,
