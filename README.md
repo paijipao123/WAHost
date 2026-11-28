@@ -83,7 +83,13 @@ WA 官方运行时是**魔改 BeanShell**，支持 Java lambda、`${}` 字符串
 **已自动处理**
 
 - `${expr}` 字符串插值 → `"..." + (expr) + "..."` 拼接。支持一个字符串里多个插值、表达式内嵌套引号/大括号；`$` 后不是 `{` 时不动；WA 的 `\$` 转义还原为字面 `$`。
-- 常见 lambda → 生成脚本类后替换为 `new` 实例。覆盖 0/1/2 个参数、表达式体与块体、作为方法实参或赋值表达式出现的形态。接口按形态推断：无值返回 → `Runnable`/`Consumer`/`BiConsumer`，块体顶层有 `return <值>;` → `Supplier`/`Function`/`BiFunction`（正好对上本宿主 `delay`/`hookAfter`/`hookReplace` 的回调类型）。生成的脚本类与插件脚本共享 namespace，能调用插件的全局函数和变量。
+- 常见 lambda → 生成脚本类后替换为 `new` 实例。覆盖 0–4 个参数、表达式体与块体、作为方法实参或赋值表达式出现的形态。接口按形态推断：无值返回 → `Runnable`/`Consumer`/`BiConsumer`/`WaConsumer3`/`WaConsumer4`，块体顶层有 `return <值>;` → `Supplier`/`Function`/`BiFunction`/`WaFn3`/`WaFn4`（java.util.function 只到 2 参数，3/4 参数由宿主 `plugin` 包的 Wa* 接口兜底；正好对上本宿主 `delay`/`hookAfter`/`hookReplace` 的回调类型）。
+- **Android 监听器 SAM**：lambda 若是已知监听器 setter 的实参（`setOnClickListener`、`setPositiveButton/NegativeButton/NeutralButton`、`setOnItemClickListener`、`setOnCheckedChangeListener`、`setOnPreparedListener`、`setOnCompletionListener`、`setOnErrorListener`），生成实现该 SAM 接口的脚本类（参数类型与接口精确一致——bsh 脚本类实现接口不接受 Object 参数顶替具体类型），如 `(pp, w, e) -> { ...; return true; }` 可直接挂到 `MediaPlayer.setOnErrorListener`。
+- **lambda 捕获**：lambda 体引用的外层**局部变量**（所在脚本方法的局部变量/形参）与 `this` 会被静态分析出来，作为生成类的构造参数存入同名字段，体代码不变即可访问。按值捕获：体内改字段不回写外层变量（与 Java effectively-final 限制同义）。脚本全局变量/函数不捕获，仍走 namespace 实时查找。
+- 方法引用 `Type::name` / `obj::name` → 改写为宿主 `MethodRefs` 工厂调用，返回的适配器同时实现 `Runnable`/`Supplier`/`Consumer`/`BiConsumer`/`Function`/`WaConsumer3/4`/`WaFn3/4`，调用时按参数个数反射分发（类名形态先静态方法、后未绑定实例方法；单段类名按 `java.lang` 补全）。未含 `BiFunction`（与 `Function.andThen` 在 JVM 上签名冲突），2 参数带返回值的方法引用请改写成等价 lambda。
+- `{...}` 集合字面量：只在能明确判断是表达式位置（方法实参、赋值右侧、`return` 后、括号内等）且内容不含语句时转换。无顶层冒号 → `new ArrayList(Arrays.asList(new Object[]{...}))`（WA 语义为 List，如 `findMemberList({"a", "b"})`）；元素全是 `k: v` → `WaCollections.mapOf(...)` 组装 `LinkedHashMap`。带类型数组初始化（`String[] a = {...}`）、代码块、switch 块不碰。
+- **泛型擦除**：`List<String>`、`Map<String, List<Integer>>`、`new HashMap<>()` 等的 `<...>` 在保守条件下整体置空（左邻首字母大写的类型名、尖括号内只含类型字符、其后是变量名或括号等）——bsh 2.0b6 没有泛型语法，运行时本就按擦除处理，语义一致。
+- **参数位 `final` / `val` / 注解剥离**：形参、for-each 变量前的 `final`（bsh 只在局部声明处认 final）、个别作者的 Kotlin 风 `val name = ...` 声明、`@Override` 等注解（bsh 无注解语法，脚本里无语义），均按 token 位置判据剥离。
 - 开关：模块设置页「WA 方言兼容」（`feat_dialect_preprocess`，默认开）。关掉后源码完全直通。
 
 **安全兜底**
@@ -92,16 +98,16 @@ WA 官方运行时是**魔改 BeanShell**，支持 Java lambda、`${}` 字符串
 - 转换后源码执行失败时，自动回退原始源码再执行一遍；预处理自身异常也回退原文。不会出现「本来能跑的插件被预处理搞挂」。
 - 转不了的 lambda **保持原样**，并在 LSPosed 日志里打 warning 说明行号与原因，格式：
   `[WAHost] [W] DialectPreprocessor: [<插件id>/main.java] 第 N 行:lambda 未转换(原因),保留原样`。
-  转换成功的插件会有一条汇总日志：`已转换 插值×a lambda×b`。排查插件加载问题先看这两类日志。
+  转换成功的插件会有一条汇总日志：`已转换 插值×a lambda×b 方法引用×c 集合字面量×d 捕获变量×e 泛型×f 修饰×g`。排查插件加载问题先看这两类日志。
 
 **仍不支持（保持原样，多半仍会解析失败，需要手动改插件）**
 
-- 方法引用 `Foo::bar`（日志会单独提示行号）；
-- 3 个及以上参数的 lambda（没有对应的内置函数接口）；
-- lambda 体内直接引用 `this`/`super`（生成类里语义会变，主动跳过）；
-- lambda 捕获所在脚本方法的**局部变量**：生成的脚本类只能访问脚本全局变量/函数，捕获局部的写法转换后运行期会找不到变量；
-- 表达式体 lambda 用作 `Function`（如 `x -> x + 1` 传给需要返回值的接口）：无从静态判断目标接口，一律按 `Consumer` 处理、返回值丢弃；块体写 `return` 的不受影响；
-- `{...}` 集合字面量：List/Map/数组语义无法静态区分，风险高，未做转换。手动改法：`{a, b}` → `Arrays.asList(a, b)` 或数组。
+- 5 个及以上参数的 lambda（没有对应的函数接口）；
+- lambda 体内直接引用 `super`（生成类里语义会变，主动跳过）；体内**既定义类又引用 `this`** 的也会跳过（`this` 捕获会串义）；
+- 表达式体 lambda 用作带返回值的接口（如 `x -> x + 1` 传给 `Function`）：无从静态判断目标接口，一律按 `Consumer` 处理、返回值丢弃；块体写 `return` 的不受影响；
+- lambda 传给表外 Android SAM 接口（如各种自定义 Listener）：生成的函数接口类与 SAM 类型不匹配，运行期会报错；已知监听器 setter 见上文 SAM 表；
+- 方法引用中接收者是复杂表达式的形态（如 `foo().bar::baz`）、`this::name`；
+- 捕获分析是保守的启发式：同名局部变量与脚本方法重名、跨方法同名局部等极端情况可能误判，转换后执行失败会自动回退原始源码（见「安全兜底」）。
 
 附带的防撤回插件按原版语法编写，可作手动改造参照。
 
