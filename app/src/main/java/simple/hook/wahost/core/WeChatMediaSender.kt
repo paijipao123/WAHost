@@ -23,6 +23,13 @@ import java.lang.reflect.Modifier
  *
  * 所有入口先校验参数(会话为空/文件不存在/目标未定位),失败返回 false
  * 并打带原因的日志,绝不把微信内部对象抛给脚本层。
+ *
+ * 线程模型(与 WeChatSender.sendText 一致):同步段只做廉价校验(参数、
+ * 文件存在、定位字段非空),校验通过后把「查库组装/取服务/构造场景/提交」
+ * 整体提交到宿主发送线程 WAHost-Sender 异步执行,返回 true 仅表示
+ * **已提交**,实际成败看日志。原因:这些准备工作都可能同步碰 DB
+ * (如引用/撤回先查 message 表、NetScene 构造写库),在调用线程(常是
+ * 插件加载线程或消息分发线程)上等连接池会重演 v10 的 ANR。
  */
 object WeChatMediaSender {
 
@@ -50,6 +57,20 @@ object WeChatMediaSender {
             Logger.w("WeChatMediaSender: sendImage 图片发送方法未定位")
             return false
         }
+        WeChatSender.runAsync("sendImage") {
+            sendImageBlocking(talker, imgPath, impl, taskCls, sendMethod)
+        }
+        return true
+    }
+
+    /** sendImage 的实际工作(取服务实例 + 构造任务 + 提交),只在 WAHost-Sender 线程执行。 */
+    private fun sendImageBlocking(
+        talker: String,
+        imgPath: String,
+        impl: Class<*>,
+        taskCls: Class<*>,
+        sendMethod: java.lang.reflect.Method
+    ): Boolean {
         return runCatching {
             // 服务接口 = impl 的第一个非内置接口(同 WeKit imageServiceApiClass)
             val apiCls = impl.interfaces.firstOrNull {
@@ -117,6 +138,12 @@ object WeChatMediaSender {
             Logger.w("WeChatMediaSender: ImportMultiVideo 未定位,sendVideo 不可用")
             return false
         }
+        WeChatSender.runAsync("sendVideo") { sendVideoBlocking(talker, videoPath, cls) }
+        return true
+    }
+
+    /** sendVideo 的实际工作(挑构造器 + 构造导入线程 + start),只在 WAHost-Sender 线程执行。 */
+    private fun sendVideoBlocking(talker: String, videoPath: String, cls: Class<*>): Boolean {
         return runCatching {
             val ctor = cls.declaredConstructors.firstOrNull { c ->
                 c.parameterCount == 7 &&
@@ -150,7 +177,11 @@ object WeChatMediaSender {
 
     // ===== 撤回 =====
 
-    /** 按本地 msgId 撤回(WA 语义:msgId 即 MsgInfoBean.getMsgId() 的本地 ID)。 */
+    /**
+     * 按本地 msgId 撤回(WA 语义:msgId 即 MsgInfoBean.getMsgId() 的本地 ID)。
+     * 同步段只做参数校验与构造器定位(纯反射,不碰 DB);查消息行 + 构造
+     * 场景 + 入队提交到 WAHost-Sender 异步执行,返回 true 仅表示已提交。
+     */
     fun revokeMsg(msgId: Long): Boolean {
         if (msgId <= 0) {
             Logger.w("WeChatMediaSender: revokeMsg msgId 非法: $msgId")
@@ -163,6 +194,15 @@ object WeChatMediaSender {
             )
             return false
         }
+        WeChatSender.runAsync("revokeMsg") { revokeMsgBlocking(msgId, ctor) }
+        return true
+    }
+
+    /** revokeMsg 的实际工作(查消息 + 构造场景 + 入队),只在 WAHost-Sender 线程执行。 */
+    private fun revokeMsgBlocking(
+        msgId: Long,
+        ctor: java.lang.reflect.Constructor<*>
+    ): Boolean {
         val (_, instance) = queryMsg(msgId) ?: run {
             Logger.w("WeChatMediaSender: revokeMsg 未查到消息 msgId=$msgId")
             return false
@@ -214,6 +254,8 @@ object WeChatMediaSender {
     /**
      * 发送引用文本(WA 签名 sendQuoteMsg(talker, content, msgId),msgId 为被引用
      * 消息的本地 ID)。组装过程同 WeKit sendNativeQuote,见类头注释。
+     * 同步段只做参数校验与定位检查;查被引用消息 + 组装 + 发送提交到
+     * WAHost-Sender 异步执行,返回 true 仅表示已提交,实际成败看日志。
      */
     fun sendQuoteMsg(talker: String, content: String, msgId: Long): Boolean {
         if (talker.isEmpty() || content.isEmpty()) {
@@ -246,6 +288,27 @@ object WeChatMediaSender {
             )
             return false
         }
+        WeChatSender.runAsync("sendQuoteMsg") {
+            sendQuoteMsgBlocking(
+                talker, content, msgId, appMsgCls, sendMethod, itemCls,
+                titleField, typeField, itemField
+            )
+        }
+        return true
+    }
+
+    /** sendQuoteMsg 的实际工作(查被引用消息 + 组装引用条目 + 发送 + 补插关系),只在 WAHost-Sender 线程执行。 */
+    private fun sendQuoteMsgBlocking(
+        talker: String,
+        content: String,
+        msgId: Long,
+        appMsgCls: Class<*>,
+        sendMethod: java.lang.reflect.Method,
+        itemCls: Class<*>,
+        titleField: java.lang.reflect.Field,
+        typeField: java.lang.reflect.Field,
+        itemField: java.lang.reflect.Field
+    ): Boolean {
         val (model, instance) = queryMsg(msgId) ?: run {
             Logger.w("WeChatMediaSender: sendQuoteMsg 未查到被引用消息 msgId=$msgId")
             return false

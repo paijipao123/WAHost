@@ -44,8 +44,13 @@ object PluginHost {
     ) {
         /** 该插件注册的全部 hook,onUnload 后由宿主兜底卸载。 */
         val handles: MutableSet<HookHandle> = ConcurrentHashMap.newKeySet()
-        /** 解释器非线程安全,回调串行化。 */
-        val lock = Any()
+        /**
+         * 事件分发回调的串行锁(解释器非线程安全):onHandleMsg /
+         * onClickSendBtn / onMemberChange / onNewFriend / openSettings
+         * 共用它串行。生命周期回调(onLoad/onUnload)**不**用这把锁——
+         * 锁模型见 invokeCallbackInternal 上方的说明。
+         */
+        val dispatchLock = Any()
     }
 
     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
@@ -58,7 +63,8 @@ object PluginHost {
      * 插件+跑联系人查询这类重活会直接 ANR(真机已实证),故所有加载动作
      * 收口到这条线程,调用方只提交不等完成。单线程串行也保证同一插件的
      * 加载/卸载/重载不会并发交错。回调分发(onHandleMsg 等)不在此列,
-     * 仍在各自的触发线程上按插件锁串行(既有行为不变)。
+     * 仍在各自的触发线程上执行,只按 per-plugin 的 dispatchLock 串行
+     * (与生命周期回调分开的锁,模型见 invokeCallbackInternal 上方)。
      */
     private val loaderThreadRef = AtomicReference<Thread?>()
     private val loaderExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
@@ -149,8 +155,11 @@ object PluginHost {
         // main.java 先过 WA 方言预处理器(lambda/${} 插值),失败自动回退原始源码
         DialectPreprocessor.evalCompat(interpreter, content, "${entry.id}/main.java")
 
+        // 先执行 onLoad 再注册进 plugins 表:onLoad 完成前插件对分发
+        // 不可见,保证 onLoad(加载线程、无锁)与分发回调(dispatchLock)
+        // 永不并发触碰同一解释器(锁模型见 invokeCallbackInternal 上方)。
+        invokeLifecycleCallback(loaded, "onLoad", emptyArray(), emptyArray())
         plugins[entry.id] = loaded
-        invokeCallback(loaded, "onLoad", emptyArray(), emptyArray())
         Logger.i("PluginHost: 插件已加载 ${entry.id} (${entry.info.name})")
     }
 
@@ -160,7 +169,11 @@ object PluginHost {
 
     private fun doUnloadPlugin(id: String) {
         val loaded = plugins.remove(id) ?: return
-        runCatching { invokeCallback(loaded, "onUnload", emptyArray(), emptyArray()) }
+        // 已从 plugins 表摘除,不会再有新分发进来;拿 dispatchLock 等
+        // 在途分发排空后再执行 onUnload,保证不与分发并发触碰解释器。
+        synchronized(loaded.dispatchLock) {
+            rawInvokeCallback(loaded, "onUnload", emptyArray(), emptyArray())
+        }
         // 兜底:插件自己没卸干净的 hook 由宿主强制卸载
         loaded.handles.forEach { it.unhook() }
         loaded.handles.clear()
@@ -200,7 +213,8 @@ object PluginHost {
     /**
      * 调用插件的 openSettings(设置页「插件设置」按钮)。返回是否成功触发。
      * 注意:此入口特意**不**走加载线程——它由设置页在主线程调用,插件的
-     * 设置 UI 预期在主线程弹,保持既有行为。
+     * 设置 UI 预期在主线程弹,保持既有行为。回调本身走 dispatchLock 与
+     * 消息分发串行(同一解释器不能并发执行)。
      */
     fun openSettings(id: String): Boolean {
         val loaded = plugins[id] ?: return false
@@ -330,22 +344,68 @@ object PluginHost {
 
     private val NOT_FOUND = Any()
 
+    /*
+     * 回调锁模型(v11 修订,真机 ANR 实证驱动):
+     *
+     * - 生命周期(onLoad/onUnload)只在专用单线程 WAHost-PluginLoader 上
+     *   执行,加载/卸载/重载天然串行,生命周期之间不需要锁;
+     * - onLoad 在插件注册进 plugins 表**之前**执行(exec 顺序见
+     *   doLoadPlugin),此时分发线程看不见这个插件,onLoad 不持任何锁——
+     *   它里面就算做同步重活(查库/发送),也只堵加载线程自己;
+     * - 事件分发(onHandleMsg/onClickSendBtn/onMemberChange/onNewFriend)
+     *   与 openSettings 共用 per-plugin 的 dispatchLock 串行(解释器非
+     *   线程安全);分发回调本身仍在触发线程同步执行——防撤回靠
+     *   onHandleMsg 同步改消息内容,这条语义不能动;
+     * - onUnload 先从 plugins 表摘除(不再有新分发),再拿 dispatchLock
+     *   等在途分发排空后执行,保证不与分发并发触碰解释器。
+     *
+     * 旧模型是 onLoad 与分发共用一把插件锁:onLoad 里同步调 sendText
+     * (构造 NetScene 时同步写库)卡在连接池上时,等同一把锁的消息分发
+     * 线程被一起拖死(v10 ANR)。发送 API 已同步改为异步提交(见
+     * WeChatSender.sendExecutor),锁拆分是第二道保险:加载期代码无论
+     * 做什么,都不再占用分发要等的锁。
+     */
+
+    /** 不加锁的回调调用本体:调用方负责保证该解释器不会被并发触碰。 */
+    private fun rawInvokeCallback(
+        loaded: LoadedPlugin,
+        name: String,
+        args: Array<Any?>,
+        types: Array<Class<*>>
+    ): Any? {
+        return runCatching {
+            val method = loaded.interpreter.nameSpace.getMethod(name, types)
+                ?: return NOT_FOUND
+            method.invoke(args, loaded.interpreter)
+        }.getOrElse {
+            Logger.e("PluginHost: 插件 ${loaded.entry.id} 回调 $name 执行失败", it)
+            NOT_FOUND
+        }
+    }
+
+    /** 事件分发/openSettings 的回调调用:dispatchLock 串行。 */
     private fun invokeCallbackInternal(
         loaded: LoadedPlugin,
         name: String,
         args: Array<Any?>,
         types: Array<Class<*>>
     ): Any? {
-        return synchronized(loaded.lock) {
-            runCatching {
-                val method = loaded.interpreter.nameSpace.getMethod(name, types)
-                    ?: return NOT_FOUND
-                method.invoke(args, loaded.interpreter)
-            }.getOrElse {
-                Logger.e("PluginHost: 插件 ${loaded.entry.id} 回调 $name 执行失败", it)
-                NOT_FOUND
-            }
+        return synchronized(loaded.dispatchLock) {
+            rawInvokeCallback(loaded, name, args, types)
         }
+    }
+
+    /**
+     * 生命周期回调(onLoad):在加载线程上执行,且插件尚未注册进 plugins
+     * 表,分发不可能与之并发,故不走 dispatchLock(见上方锁模型)。
+     */
+    private fun invokeLifecycleCallback(
+        loaded: LoadedPlugin,
+        name: String,
+        args: Array<Any?>,
+        types: Array<Class<*>>
+    ): Boolean {
+        return rawInvokeCallback(loaded, name, args, types) != NOT_FOUND
     }
 
     /**

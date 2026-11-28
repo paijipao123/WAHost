@@ -25,6 +25,28 @@ object WeChatContacts {
     private const val FRIEND_COLUMNS =
         "r.username AS username, r.alias AS alias, r.conRemark AS conRemark, r.nickname AS nickname"
 
+    /** 慢查询阈值:整段(取句柄 + 查询 + 读完游标)超过它打一条 W 日志。 */
+    private const val SLOW_QUERY_MS = 500L
+
+    /**
+     * 查询耗时自检(轻量):只在超阈值时打日志(含接口名、SQL 摘要与耗时),
+     * 便于真机再卡时直接指认是哪条查询在等连接池/扫大表。正常情况零输出。
+     */
+    private fun <T> timedQuery(what: String, sql: String, block: () -> T): T {
+        val start = System.nanoTime()
+        try {
+            return block()
+        } finally {
+            val ms = (System.nanoTime() - start) / 1_000_000
+            if (ms > SLOW_QUERY_MS) {
+                Logger.w(
+                    "WeChatContacts: 慢查询 ${ms}ms [$what] SQL: " +
+                        sql.replace(Regex("\\s+"), " ").trim().take(160)
+                )
+            }
+        }
+    }
+
     /** 好友列表(含本人,与 WeKit FRIENDS 语句一致)。查询失败返回空列表并打真实异常。 */
     fun getFriendList(): List<FriendInfo> {
         return try {
@@ -54,28 +76,30 @@ object WeChatContacts {
               AND (r.type & 1) != 0 AND (r.type & 8) = 0 AND (r.type & 32) = 0
               AND r.username NOT LIKE '%@chatroom' AND r.username NOT LIKE '%@im.chatroom'
         """.trimIndent()
-        val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
-        val out = ArrayList<FriendInfo>()
-        cursor.use { c ->
-            val iUser = c.getColumnIndex("username")
-            val iAlias = c.getColumnIndex("alias")
-            val iRemark = c.getColumnIndex("conRemark")
-            val iNick = c.getColumnIndex("nickname")
-            val iAvatar = c.getColumnIndex("avatarUrl")
-            check(iUser >= 0) { "rcontact 查询结果缺 username 列" }
-            while (c.moveToNext()) {
-                out.add(
-                    FriendInfo(
-                        wxid = c.str(iUser),
-                        nickname = c.str(iNick),
-                        remark = c.str(iRemark),
-                        alias = c.str(iAlias),
-                        avatarUrl = c.str(iAvatar)
+        return timedQuery(if (withAvatar) "getFriendList(avatar)" else "getFriendList", sql) {
+            val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+            val out = ArrayList<FriendInfo>()
+            cursor.use { c ->
+                val iUser = c.getColumnIndex("username")
+                val iAlias = c.getColumnIndex("alias")
+                val iRemark = c.getColumnIndex("conRemark")
+                val iNick = c.getColumnIndex("nickname")
+                val iAvatar = c.getColumnIndex("avatarUrl")
+                check(iUser >= 0) { "rcontact 查询结果缺 username 列" }
+                while (c.moveToNext()) {
+                    out.add(
+                        FriendInfo(
+                            wxid = c.str(iUser),
+                            nickname = c.str(iNick),
+                            remark = c.str(iRemark),
+                            alias = c.str(iAlias),
+                            avatarUrl = c.str(iAvatar)
+                        )
                     )
-                )
+                }
             }
+            out
         }
-        return out
     }
 
     /** 群聊列表(rcontact 中 %@chatroom 行 + chatroom 表成员数)。 */
@@ -88,25 +112,27 @@ object WeChatContacts {
             WHERE r.username LIKE '%@chatroom'
         """.trimIndent()
         return try {
-            val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
-            val out = ArrayList<GroupInfo>()
-            cursor.use { c ->
-                val iUser = c.getColumnIndex("username")
-                val iNick = c.getColumnIndex("nickname")
-                val iCount = c.getColumnIndex("memberCount")
-                if (iUser < 0) return emptyList()
-                while (c.moveToNext()) {
-                    out.add(
-                        GroupInfo(
-                            roomId = c.str(iUser),
-                            name = c.str(iNick),
-                            avatarUrl = "",
-                            memberCount = if (iCount >= 0) c.getInt(iCount) else 0
+            timedQuery("getGroupList", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                val out = ArrayList<GroupInfo>()
+                cursor.use { c ->
+                    val iUser = c.getColumnIndex("username")
+                    val iNick = c.getColumnIndex("nickname")
+                    val iCount = c.getColumnIndex("memberCount")
+                    check(iUser >= 0) { "群列表查询结果缺 username 列" }
+                    while (c.moveToNext()) {
+                        out.add(
+                            GroupInfo(
+                                roomId = c.str(iUser),
+                                name = c.str(iNick),
+                                avatarUrl = "",
+                                memberCount = if (iCount >= 0) c.getInt(iCount) else 0
+                            )
                         )
-                    )
+                    }
                 }
+                out
             }
-            out
         } catch (e: Throwable) {
             Logger.w("WeChatContacts: getGroupList 查询失败: ${DbCapture.describe(e)}")
             emptyList()
@@ -116,15 +142,18 @@ object WeChatContacts {
     /** 群成员 wxid 列表:chatroom.memberlist 以 ';' 分隔(同 WeKit GROUP_MEMBERS)。 */
     fun getGroupMemberList(roomId: String): List<String> {
         if (roomId.isEmpty()) return emptyList()
+        val sql = "SELECT memberlist FROM chatroom WHERE chatroomname = ?"
         return try {
-            val cursor = DbCapture.rawQueryOrThrow(
-                "SELECT memberlist FROM chatroom WHERE chatroomname = ?",
-                arrayOf(roomId)
-            )
-            cursor.use { c ->
-                if (!c.moveToFirst()) return emptyList()
-                val list = c.getString(0) ?: return emptyList()
-                list.split(";").filter { it.isNotBlank() }
+            timedQuery("getGroupMemberList", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(roomId))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        emptyList()
+                    } else {
+                        val list = c.getString(0) ?: ""
+                        list.split(";").filter { it.isNotBlank() }
+                    }
+                }
             }
         } catch (e: Throwable) {
             Logger.w(
@@ -147,17 +176,18 @@ object WeChatContacts {
             )
             return nick?.ifEmpty { wxid } ?: wxid
         }
+        val sql = "SELECT conRemark, nickname FROM rcontact WHERE username = ?"
         return try {
-            val cursor = DbCapture.rawQueryOrThrow(
-                "SELECT conRemark, nickname FROM rcontact WHERE username = ?",
-                arrayOf(wxid)
-            )
-            cursor.use { c ->
-                if (!c.moveToFirst()) return wxid
-                val remark = c.str(0)
-                if (remark.isNotEmpty()) return remark
-                val nick = c.str(1)
-                nick.ifEmpty { wxid }
+            timedQuery("getDisplayName", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        wxid
+                    } else {
+                        val remark = c.str(0)
+                        if (remark.isNotEmpty()) remark else c.str(1).ifEmpty { wxid }
+                    }
+                }
             }
         } catch (e: Throwable) {
             Logger.w(
@@ -182,15 +212,18 @@ object WeChatContacts {
     }
 
     private fun groupMemberDisplayName(roomId: String, memberWxid: String): String {
+        val sql = "SELECT roomdata FROM chatroom WHERE chatroomname = ?"
         return try {
-            val cursor = DbCapture.rawQueryOrThrow(
-                "SELECT roomdata FROM chatroom WHERE chatroomname = ?",
-                arrayOf(roomId)
-            )
-            cursor.use { c ->
-                if (!c.moveToFirst()) return ""
-                val blob = runCatching { c.getBlob(0) }.getOrNull() ?: return ""
-                parseRoomDataDisplayName(blob, memberWxid)
+            timedQuery("getDisplayName(roomdata)", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(roomId))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        ""
+                    } else {
+                        val blob = runCatching { c.getBlob(0) }.getOrNull()
+                        if (blob == null) "" else parseRoomDataDisplayName(blob, memberWxid)
+                    }
+                }
             }
         } catch (e: Throwable) {
             Logger.w(
@@ -281,10 +314,11 @@ object WeChatContacts {
 
     private fun querySingleColumn(sql: String, arg: String): String? {
         return try {
-            val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(arg))
-            cursor.use { c ->
-                if (!c.moveToFirst()) return null
-                c.getString(0)
+            timedQuery("querySingleColumn", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(arg))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) null else c.getString(0)
+                }
             }
         } catch (e: Throwable) {
             Logger.w("WeChatContacts: 单列查询失败 arg=$arg: ${DbCapture.describe(e)}")

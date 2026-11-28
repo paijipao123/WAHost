@@ -171,7 +171,11 @@ class WaApiBridge(
 
     // ===== 消息(PluginMsgMethod 子集) =====
 
-    /** sendText:经宿主 WeChatSender(NetSceneSendMsg + NetSceneQueue)发送。 */
+    /**
+     * sendText:经宿主 WeChatSender(NetSceneSendMsg + NetSceneQueue)发送。
+     * 异步提交:返回 true 表示已提交到宿主发送线程,构造场景与入队在后台
+     * 完成,成败看日志(WA 文档本就是 void/回调形态,语义兼容)。
+     */
     fun sendText(talker: String, content: String): Boolean {
         return WeChatSender.sendText(talker, content)
     }
@@ -179,14 +183,20 @@ class WaApiBridge(
     /**
      * insertSystemMsg:WA 文档的 createTime 传毫秒(System.currentTimeMillis()),
      * 微信 message 表的 createTime 本就是毫秒,原样往下传。旧实现误换算成秒,
-     * 消息被排到聊天记录最顶端,表现为插入了却看不见。成功返回 1,失败返回 0
-     * (WA 返回插入后的 msgId,宿主用 1/0 表示成败)。
+     * 消息被排到聊天记录最顶端,表现为插入了却看不见。
+     * 与 sendText 一样异步提交:返回 1 表示已提交到宿主发送线程(入库在
+     * 后台完成,成败看日志),0 表示参数非法未提交(WA 返回插入后的
+     * msgId,宿主用 1/0 表示已提交/未提交)。
      */
     fun insertSystemMsg(talker: String, content: String, createTimeMs: Long): Long {
         return if (WeChatSender.insertSystemMsg(talker, content, createTimeMs)) 1L else 0L
     }
 
-    /** sendImage:经 ImgUpload 特性服务发送本地图片(见 WeChatMediaSender)。 */
+    /**
+     * sendImage:经 ImgUpload 特性服务发送本地图片(见 WeChatMediaSender)。
+     * 异步提交:返回 true 表示已提交(参数/文件/定位的同步校验已过),
+     * 实际发送成败看日志。
+     */
     fun sendImage(talker: String, sendPath: String): Boolean {
         return WeChatMediaSender.sendImage(talker, sendPath)
     }
@@ -210,17 +220,26 @@ class WaApiBridge(
         return WeChatMediaSender.sendImage(talker, sendPath)
     }
 
-    /** sendVideo:经微信 ImportMultiVideo 导入线程发送本地视频。 */
+    /**
+     * sendVideo:经微信 ImportMultiVideo 导入线程发送本地视频。
+     * 异步提交语义同 sendImage。
+     */
     fun sendVideo(talker: String, sendPath: String): Boolean {
         return WeChatMediaSender.sendVideo(talker, sendPath)
     }
 
-    /** sendQuoteMsg:原生引用文本(WA 签名 (talker, content, msgId))。 */
+    /**
+     * sendQuoteMsg:原生引用文本(WA 签名 (talker, content, msgId))。
+     * 异步提交语义同 sendImage(查被引用消息在后台线程做)。
+     */
     fun sendQuoteMsg(talker: String, content: String, msgId: Long): Boolean {
         return WeChatMediaSender.sendQuoteMsg(talker, content, msgId)
     }
 
-    /** revokeMsg:按本地 msgId 撤回自己发出的消息。 */
+    /**
+     * revokeMsg:按本地 msgId 撤回自己发出的消息。
+     * 异步提交语义同 sendImage(查消息+入队在后台线程做)。
+     */
     fun revokeMsg(msgId: Long): Boolean {
         return WeChatMediaSender.revokeMsg(msgId)
     }

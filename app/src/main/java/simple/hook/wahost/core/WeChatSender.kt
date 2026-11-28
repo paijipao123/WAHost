@@ -2,6 +2,8 @@ package simple.hook.wahost.core
 
 import android.content.ContentValues
 import java.lang.reflect.Modifier
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 import kotlin.random.Random
 
 /**
@@ -28,9 +30,54 @@ object WeChatSender {
         hostLoader = classLoader
     }
 
-    /** 发送文本消息。@return 是否成功入队。 */
+    // ---- 发送执行器 ----
+
+    /**
+     * 发送专用后台执行器(WAHost-Sender,单线程守护,FIFO)。
+     *
+     * 为什么发送必须异步:NetSceneSendMsg 的构造器内部会同步写库
+     * (SQLiteDatabase.insertWithOnConflict),微信启动期/繁忙期连接池紧张时
+     * 会在 SQLiteConnectionPool.waitForConnection 上长等。真机 v10 ANR 实证:
+     * WAHost-PluginLoader 线程在插件 onLoad 里调 sendText,卡在构造场景的
+     * DB 插入上,同时持有插件回调锁,把等同一把锁的消息分发线程一起拖死。
+     * 故所有发送类 API 的「构造 NetScene / 查库组装 / 入队」一律提交到这条
+     * 线程,调用线程只做廉价的参数校验与定位检查后立即返回。单线程保证
+     * 宿主内发送提交的先后顺序(FIFO);真正的发送队列仍是微信自己的
+     * NetSceneQueue。WeChatMediaSender 的图片/视频/引用/撤回共用本执行器。
+     */
+    private val sendExecutor: ExecutorService =
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "WAHost-Sender").apply { isDaemon = true }
+        }
+
+    /**
+     * 把一段发送准备工作提交到 [sendExecutor] 异步执行。任务体内部应自行
+     * 打失败日志(带原因);这里只兜底捕获逃逸的异常,避免静默丢任务。
+     */
+    fun runAsync(what: String, block: () -> Unit) {
+        sendExecutor.execute {
+            runCatching { block() }
+                .onFailure { Logger.e("WeChatSender: 异步发送任务异常($what)", it) }
+        }
+    }
+
+    /**
+     * 发送文本消息(异步提交)。
+     *
+     * @return true 表示已提交到宿主发送线程(WAHost-Sender),**不表示已
+     * 入队**:「构造 NetSceneSendMsg + 队列 post」在后台线程完成,失败打
+     * 带原因的日志。WA 文档的 sendText 本就是 void / 带完成回调形态,
+     * 「已提交」语义与之兼容;旧的同步返回入队结果会把调用线程堵在 DB
+     * 插入上(见 [sendExecutor] 注释),已废弃。talker 为空同步返回 false。
+     */
     fun sendText(talker: String, content: String): Boolean {
         if (talker.isEmpty()) return false
+        runAsync("sendText") { sendTextBlocking(talker, content) }
+        return true
+    }
+
+    /** sendText 的实际工作(构造场景 + 入队),只在 WAHost-Sender 线程执行。 */
+    private fun sendTextBlocking(talker: String, content: String): Boolean {
         return runCatching {
             val ctor = Targets.sendMsgCtor ?: run {
                 Logger.w("WeChatSender: NetSceneSendMsg 构造器未定位,sendText 不可用")
@@ -100,11 +147,22 @@ object WeChatSender {
      * createTime 同样用毫秒);直写不触发会话更新/UI 通知,仅作最后手段。
      * 两条路径的成败都打日志。
      *
+     * 与 sendText 同理异步化:存储层入库就是一次同步 DB 写,调用方常是
+     * onHandleMsg 分发线程(如防撤回在回调里插提示),在调用线程上等连接池
+     * 会把微信自己的入库/分发线程一起堵住。故本方法只校验 talker 后提交
+     * 到 WAHost-Sender 线程执行,返回 true 仅表示已提交,实际成败看日志。
+     *
      * @param createTimeMs 毫秒级时间戳
-     * @return 插入是否成功
+     * @return 是否已提交(true=已提交到发送线程;talker 为空返回 false)
      */
     fun insertSystemMsg(talker: String, content: String, createTimeMs: Long): Boolean {
         if (talker.isEmpty()) return false
+        runAsync("insertSystemMsg") { insertSystemMsgBlocking(talker, content, createTimeMs) }
+        return true
+    }
+
+    /** insertSystemMsg 的实际工作(存储层入库/直写兜底),只在发送线程执行。 */
+    private fun insertSystemMsgBlocking(talker: String, content: String, createTimeMs: Long): Boolean {
         // 字段组合与 WeKit 一致:msgid=0 让存储层分配;msgSvrId=时间+随机,
         // 避免与服务端消息撞号;不写 isSend,用 MsgInfo 的默认值(WeKit 亦未写)。
         val values = ContentValues().apply {

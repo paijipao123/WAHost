@@ -17,6 +17,10 @@
 // WeChatContacts / WeChatMediaSender 的日志行定位。
 // 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
 // 宿主的 eval+onLoad 在专用后台加载线程上执行,不会堵微信主线程。
+// onLoad 只同步验身份项(轻量);联系人查询/发图/download 等重测试
+// 推迟约 30 秒后在插件自己的后台线程上跑,避开微信启动期数据库
+// 连接池最紧张的时段(启动期同步发消息曾引发 ANR)。不走宿主 delay:
+// 它的回调落在微信主线程,重测试不能在主线程执行。
 // 验证完可直接删除/停用本插件。
 // ============================================================
 
@@ -42,6 +46,27 @@ String currentProcessName() {
     }
 }
 
+// 重测试推迟时长(毫秒):避开微信启动期连接池最紧张的时段。
+// 桌面冒烟驱动会把系统属性 wahost.smoke.delayMs 置 0 以便快速验证。
+long smokeDelayMs() {
+    try {
+        String v = java.lang.System.getProperty("wahost.smoke.delayMs");
+        if (v != null && v.length() > 0) return Long.parseLong(v);
+    } catch (Throwable e) {}
+    return 30000L;
+}
+
+// 延迟执行体:睡满 smokeDelayMs 后在自己的线程上跑重测试。
+// 用脚本对象充当 Runnable(与 AntiRecall 的回调对象同一形态:经 bsh 的
+// getInterface 生成 JDK Proxy 回调脚本方法,真机可用)。
+makeDelayedRunner() {
+    run() {
+        try { Thread.sleep(smokeDelayMs()); } catch (Throwable e) {}
+        runSmokeTests();
+    }
+    return this;
+}
+
 void onLoad() {
     // 只在微信主进程真正跑自测:子进程(如 :push/:appbrand)直接跳过,
     // 避免每个进程都重复查联系人/发消息。进程名读不到时不拦截(照常跑)。
@@ -50,10 +75,22 @@ void onLoad() {
         log("ApiSmokeTest: 非主进程(" + proc + "),跳过自测");
         return;
     }
-    log("ApiSmokeTest: onLoad");
+    log("ApiSmokeTest: onLoad(身份项同步验,重测试推迟到后台线程)");
 
     log("ApiSmokeTest: loginWxid=" + getLoginWxid());
     log("ApiSmokeTest: loginAlias=" + getLoginAlias());
+
+    Thread t = new Thread(makeDelayedRunner());
+    t.setDaemon(true);
+    t.setName("ApiSmokeTest-Delayed");
+    t.start();
+    log("ApiSmokeTest: 重测试已安排," + smokeDelayMs() + "ms 后在后台线程执行");
+}
+
+// 重测试(联系人查询/发图/download/发文本):全部在这里、只在插件的
+// 后台延迟线程上执行,onLoad 同步段不许调用本方法里的任何接口。
+void runSmokeTests() {
+    log("ApiSmokeTest: 重测试开始(后台线程)");
 
     try {
         java.util.List friends = getFriendList();
@@ -118,7 +155,7 @@ void onLoad() {
 
     try {
         sendText("filehelper", "ApiSmokeTest ping");
-        log("ApiSmokeTest: ping 已发送,引用+撤回自测在 onHandleMsg 里进行");
+        log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");
     } catch (Throwable e) {
         log("ApiSmokeTest: sendText FAIL " + e);
     }
