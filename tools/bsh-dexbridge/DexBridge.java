@@ -1,5 +1,5 @@
 /*****************************************************************************
- * WAHost dex bridge addition (not part of upstream BeanShell).
+ * WeBox dex bridge addition (not part of upstream BeanShell).
  *
  * Stock BeanShell 2.0b6 defines script-generated classes by feeding JVM
  * bytecode to ClassLoader.defineClass(). ART (Android) refuses JVM

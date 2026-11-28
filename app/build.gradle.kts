@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "simple.hook.wahost"
+    namespace = "simple.hook.webox"
     compileSdk = 34
 
     defaultConfig {
-        applicationId = "simple.hook.wahost"
+        applicationId = "simple.hook.webox"
         minSdk = 26
         targetSdk = 34
         versionCode = 1
@@ -67,7 +67,7 @@ dependencies {
     // DexKit:按特征字符串动态定位微信内部类/方法(跨版本适配),必须打包进 APK。
     implementation(libs.dexkit)
 
-    // BeanShell:WA 插件脚本运行时。stock 2.0b6 在 ART 上定义不了脚本类
+    // BeanShell:生态插件脚本运行时。stock 2.0b6 在 ART 上定义不了脚本类
     // (生成的 JVM 字节码被 ART 拒绝),故随包带打了 dex 桥补丁的自编译 jar:
     // app/libs/bsh-dexbridge.jar(补丁与构建方法见 tools/bsh-dexbridge/)。
     implementation(files("libs/bsh-dexbridge.jar"))

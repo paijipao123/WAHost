@@ -1,12 +1,12 @@
 package me.hd.wauxv.data.bean
 
-import simple.hook.wahost.core.MsgInfoModel
-import simple.hook.wahost.core.SelfInfo
+import simple.hook.webox.core.MsgInfoModel
+import simple.hook.webox.core.SelfInfo
 
 /**
- * WA 插件 API 的消息对象(类名/包名与 WAuxiliary 保持一致,脚本可按此类型引用)。
+ * 生态插件 API 的消息对象(类名/包名与既有插件生态保持一致(兼容保留,勿改),脚本可按此类型引用)。
  *
- * 方法集按 WA 文档 PluginStruct 的 MsgInfoBean 实现 v1 核心子集,
+ * 方法集按 生态文档 PluginStruct 的 MsgInfoBean 实现 v1 核心子集,
  * 数据来自宿主的 [MsgInfoModel](微信 MsgInfo 实例 / 入库 ContentValues 的反射模型)。
  * 类型码与 WeKit 的 MsgInfoBean 注释一致(1=文本, 3=图片, 34=语音, 43=视频,
  * 49=应用消息, 10000=系统, 268445456=撤回, 822083633=引用, 922746929=拍一拍 等)。
@@ -22,7 +22,7 @@ class MsgInfoBean(val model: MsgInfoModel) {
     fun getCreateTime(): Long = model.createTime
     fun getTalker(): String = model.talker
 
-    /** WA 文档名 getSendTalker;同时提供任务里用到的 getSender 别名。 */
+    /** 生态文档名 getSendTalker;同时提供任务里用到的 getSender 别名。 */
     fun getSendTalker(): String = model.sender
     fun getSender(): String = model.sender
 

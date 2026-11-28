@@ -1,5 +1,5 @@
 // ============================================================
-// 消息防撤回(WAHost 附带示例插件)
+// 消息防撤回(WeBox 附带示例插件)
 //
 // 原理(定位与拦截思路来自 Ujhhgtg/WeKit 的 WeXmlParserApi + AntiMessageRecall):
 // 微信收到撤回通知时,会用 SDK 的 XmlParser 解析 sysmsg XML,解析结果 Map 中
@@ -17,7 +17,7 @@
 //
 // 全部能力只用宿主插件 API:findMemberList / hookAfter / unhook /
 // insertSystemMsg / getString / putString / log / toast。
-// 语法按原版 BeanShell 写(无 lambda、无 ${} 插值),与 WA 魔改运行时有差异,
+// 语法按原版 BeanShell 写(无 lambda、无 ${} 插值),与既有生态的魔改运行时有差异,
 // 见本目录 README.md 的兼容性说明。回调不用脚本 class 而用脚本对象
 // (makeRecallCallback + return this):stock BeanShell 在 ART 上生成不了
 // 任何脚本定义类,脚本对象经宿主桥 getInterface 适配成 Proxy 才可靠,

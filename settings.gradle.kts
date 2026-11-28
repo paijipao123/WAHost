@@ -24,5 +24,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "WAHost"
+rootProject.name = "WeBox"
 include(":app")

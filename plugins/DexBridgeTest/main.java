@@ -1,11 +1,11 @@
 // ============================================================
-// Dex 桥自测插件(WAHost POC 验证用,不提供任何实际功能)
+// Dex 桥自测插件(WeBox POC 验证用,不提供任何实际功能)
 //
 // 目的:验证补丁版 BeanShell(app/libs/bsh-dexbridge.jar)经 dex 桥在
 // ART 上能真正定义脚本类 —— stock 2.0b6 在真机会报
 // "can't load this type of class file",本插件的类定义就是原形态。
 //
-// 成功判据(看 LSPosed 日志 [WAHost] 前缀):
+// 成功判据(看 LSPosed 日志 [WeBox] 前缀):
 //   DexBridgeTest: class OK          普通脚本类能定义/实例化/调方法
 //   DexBridgeTest: callback class OK implements Consumer 的类能定义且回调可调用
 //   DexBridgeTest: lambda OK         方言转换生成的 lambda 类能定义且可调用

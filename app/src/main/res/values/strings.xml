@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">WAHost</string>
-    <string name="module_description">WAHost:纯插件宿主(本体零功能),兼容 WAuxiliary(WA) BeanShell 插件生态。兼容微信 8.0.76–8.0.80(主测 8.0.80,未真机验证)。附带示例插件:消息防撤回(参考 Ujhhgtg/WeKit)。</string>
+    <string name="app_name">WeBox</string>
+    <string name="module_description">WeBox:纯插件宿主(本体零功能),兼容 BeanShell 脚本插件生态。兼容微信 8.0.76–8.0.80(主测 8.0.80,未真机验证)。附带示例插件:消息防撤回(参考 Ujhhgtg/WeKit)。</string>
 </resources>

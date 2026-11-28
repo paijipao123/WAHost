@@ -3,8 +3,8 @@ package me.hd.wauxv.data.bean
 import org.json.JSONObject
 
 /**
- * 收款消息结构(WA onRecvPayMsg 回调的 payMsgBean,类名/包名与 WA 一致,
- * 插件可按 WA 文档的 PayMsgBean 使用)。
+ * 收款消息结构(生态onRecvPayMsg 回调的 payMsgBean,类名/包名与 生态一致,
+ * 插件可按 生态文档的 PayMsgBean 使用)。
  *
  * 字段来源:微信收款分发方法(Targets.payMsgMethod)的首参对象,字段名
  * 已混淆,只能按「类型 + 声明顺序」反射抓取 —— 与 WeKit 的同名类

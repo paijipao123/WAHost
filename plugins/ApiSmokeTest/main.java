@@ -2,11 +2,11 @@
 // API 扩容第一批冒烟自测插件(验证用,不提供实际功能)
 //
 // 目的:逐个调用 API 扩容第一批的新接口并把结果打进宿主日志,
-// 装机后看 LSPosed 日志([WAHost] 前缀,搜 ApiSmokeTest)即可验全套:
+// 装机后看 LSPosed 日志([WeBox] 前缀,搜 ApiSmokeTest)即可验全套:
 //   身份:getLoginWxid / getLoginAlias(不再是空串桩)
 //   联系人:getFriendList / getGroupList / getGroupMemberList /
 //          getDisplayName(单参+群内双参),且 FriendInfo/GroupInfo
-//          按 WA 的类名 import 后强转可用
+//          按 生态的类名 import 后强转可用
 //   网络:download(异步回调,下百度首页到 cacheDir)
 //   发送:sendImage 给 filehelper 发一张本地生成的 1x1 PNG;
 //        sendVideo 只测参数校验(文件不存在应返回 false,真视频
@@ -53,7 +53,7 @@
 //        菜单项,点击回调只打日志;真机手测:长按任意消息 / 主页
 //        右上角 + / 长按会话列表,菜单里应出现该项,点它日志里
 //        应有「菜单项被点击」。runSmokeTests 里在回调外直调
-//        add* 应被宿主忽略并打日志(WA 语义)
+//        add* 应被宿主忽略并打日志(生态语义)
 //   getInputText / setInputText —— 读当前输入框再把原值写回
 //        (无害往返),不在聊天页时读到空串属正常
 //   getCurrentTalker —— getTargetTalker 别名,只打日志
@@ -91,10 +91,10 @@ String currentProcessName() {
 }
 
 // 重测试推迟时长(毫秒):避开微信启动期连接池最紧张的时段。
-// 桌面冒烟驱动会把系统属性 wahost.smoke.delayMs 置 0 以便快速验证。
+// 桌面冒烟驱动会把系统属性 webox.smoke.delayMs 置 0 以便快速验证。
 long smokeDelayMs() {
     try {
-        String v = java.lang.System.getProperty("wahost.smoke.delayMs");
+        String v = java.lang.System.getProperty("webox.smoke.delayMs");
         if (v != null && v.length() > 0) return Long.parseLong(v);
     } catch (Throwable e) {}
     return 30000L;
@@ -279,7 +279,7 @@ void runSmokeTests() {
         log("ApiSmokeTest: getOfficialList FAIL " + e);
     }
 
-    // ---- 第二批:标签列表(元素按 WA 的 ContactLabelBean 反射读 id/name) ----
+    // ---- 第二批:标签列表(元素按 生态的 ContactLabelBean 反射读 id/name) ----
     try {
         java.util.List labels = getContactLabelList();
         log("ApiSmokeTest: labelList size=" + (labels == null ? -1 : labels.size()));

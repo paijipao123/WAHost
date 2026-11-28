@@ -4,7 +4,7 @@
  	public Class defineClass( String name, byte [] code ) 
  	{
  //System.out.println( "defineClass: "+name );
-+		// WAHost dex bridge: on Android, ART cannot define JVM bytecode
++		// WeBox dex bridge: on Android, ART cannot define JVM bytecode
 +		// directly. If the host registered a DexBridge handler, let it
 +		// convert the bytecode to dex and define the class instead.
 +		// Without a handler this method is stock 2.0b6 behavior.

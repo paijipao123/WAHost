@@ -6,7 +6,7 @@ stock BeanShell 2.0b6 定义脚本类(`class X implements ...`、方言转换生
 lambda 类等)的最后一步,是把 ASM 生成的 JVM 字节码喂给
 `ClassLoader.defineClass`。Android 的 ART 只认 dex,拒绝 JVM 字节码,
 真机报 `can't load this type of class file` —— 与实现什么接口无关,
-**任何**脚本定义类都挂。这是 WA 插件生态必须魔改 BeanShell 的原因。
+**任何**脚本定义类都挂。这是 生态插件生态必须魔改 BeanShell 的原因。
 
 ## 补丁(只有一处拦截点)
 
@@ -23,7 +23,7 @@ lambda 类等)的最后一步,是把 ASM 生成的 JVM 字节码喂给
 
 ## 宿主侧(不在本目录,在 app 源码)
 
-`app/src/main/java/simple/hook/wahost/plugin/DexClassBridge.kt`:
+`app/src/main/java/simple/hook/webox/plugin/DexClassBridge.kt`:
 
 - 用 `com.jakewharton.android.repackaged:dalvik-dx`(Gradle 依赖)把单个
   class 的字节转 dex:引用只按符号记录、不要求可解析(库引用语义),
@@ -32,7 +32,7 @@ lambda 类等)的最后一步,是把 ASM 生成的 JVM 字节码喂给
   工程 minSdk 26),parent = 该插件的 CompositeClassLoader;
 - 每插件一个聚合加载器作为组合加载器的委托,只答生成类名字 —— 生成类
   互相引用/继承、bsh 按名回查,都经它命中,且类只在一处定义、标识稳定;
-- 转换/加载失败打 `[WAHost] [E] DexClassBridge: ...` 明确日志。
+- 转换/加载失败打 `[WeBox] [E] DexClassBridge: ...` 明确日志。
 
 ## 产物与重建
 

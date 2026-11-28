@@ -1,7 +1,7 @@
 package me.hd.wauxv.data.bean.info
 
 /**
- * WA 插件 API 的好友信息对象(类名/包名与 WAuxiliary 保持一致:
+ * 生态插件 API 的好友信息对象(类名/包名与既有插件生态保持一致(兼容保留,勿改):
  * 语料插件显式 `import me.hd.wauxv.data.bean.info.FriendInfo` 后强转
  * getFriendList() 的元素并调 getWxid()/getNickname()/getRemark(),
  * 故宿主必须以同名类返回,不能用 Map 代替)。
