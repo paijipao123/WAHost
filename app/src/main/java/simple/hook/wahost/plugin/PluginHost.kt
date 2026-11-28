@@ -462,10 +462,46 @@ object PluginHost {
         getAvatarUrl(u, b) { return __wahost.getAvatarUrl(u, b); }
         getOfficialList() { return __wahost.getOfficialList(); }
         getContactLabelList() { return __wahost.getContactLabelList(); }
+        getContactByLabelId(i) { return __wahost.getContactByLabelId(i); }
+        getContactByLabelName(n) { return __wahost.getContactByLabelName(n); }
+        getImgFlagRaw(u) { return __wahost.getImgFlagRaw(u); }
+        queryHistoryMsg(t, st, asc, c) { return __wahost.queryHistoryMsg(t, st, asc, c); }
+        verifyUser(w, tk, s) { __wahost.verifyUser(w, tk, s); }
+        verifyUser(w, tk, s, p) { __wahost.verifyUser(w, tk, s, p); }
+        addChatroomMember(r, m) { if (m instanceof java.util.List) { __wahost.addChatroomMemberList(r, m, null); } else { __wahost.addChatroomMemberOne(r, String.valueOf(m), null); } }
+        addChatroomMember(r, m, reason) { if (m instanceof java.util.List) { __wahost.addChatroomMemberList(r, m, reason); } else { __wahost.addChatroomMemberOne(r, String.valueOf(m), reason); } }
+        inviteChatroomMember(r, m) { if (m instanceof java.util.List) { __wahost.inviteChatroomMemberList(r, m, null); } else { __wahost.inviteChatroomMemberOne(r, String.valueOf(m), null); } }
+        inviteChatroomMember(r, m, reason) { if (m instanceof java.util.List) { __wahost.inviteChatroomMemberList(r, m, reason); } else { __wahost.inviteChatroomMemberOne(r, String.valueOf(m), reason); } }
+        delChatroomMember(r, m) { if (m instanceof java.util.List) { __wahost.delChatroomMemberList(r, m); } else { __wahost.delChatroomMemberOne(r, String.valueOf(m)); } }
+        modifyContactLabelList(u, l) { if (l instanceof java.util.List) { __wahost.modifyContactLabelListNames(u, l); } else { __wahost.modifyContactLabelList(u, String.valueOf(l)); } }
+        get(u, h, cb) { __wahost.httpGet(u, h, cb); }
+        get(u, h, t, cb) { __wahost.httpGet(u, h, t, cb); }
+        post(u, p, h, cb) { __wahost.httpPost(u, p, h, cb); }
+        post(u, p, h, t, cb) { __wahost.httpPost(u, p, h, t, cb); }
+        getDuration(p) { return __wahost.getDuration(p); }
+        mp3ToSilk(a, b) { return __wahost.mp3ToSilk(a, b); }
+        mp3ToSilk(a, b, hz) { return __wahost.mp3ToSilk(a, b, hz); }
+        silkToMp3(a, b) { return __wahost.silkToMp3(a, b); }
+        silkToMp3(a, b, hz) { return __wahost.silkToMp3(a, b, hz); }
+        uploadDeviceStep(s) { __wahost.uploadDeviceStep(s); }
+        downloadImg(a, b, c, d) { __wahost.downloadImg(a, b, c, d); }
+        downloadImg(img, p) { __wahost.downloadImgBean(img, p); }
         sendEmoji(t, p) { return __wahost.sendEmoji(t, p); }
         sendEmoji(t, p, m) { return __wahost.sendEmoji(t, p, m.longValue()); }
         sendVoice(t, p) { return __wahost.sendVoice(t, p); }
         sendVoice(t, p, d) { return __wahost.sendVoice(t, p, d.intValue()); }
+        sendLocation(t, j) { return __wahost.sendLocationJson(t, j); }
+        sendLocation(t, a, b, c, d, e) { return __wahost.sendLocation(t, a, b, c, d, e); }
+        sendShareCard(t, w) { return __wahost.sendShareCard(t, w); }
+        sendPat(t, w) { return __wahost.sendPat(t, w); }
+        sendMediaMsg(t, m, a) { return __wahost.sendMediaMsg(t, m, a); }
+        shareFile(t, ti, p, a) { return __wahost.shareFile(t, ti, p, a); }
+        shareWebpage(t, ti, d, u, th, a) { return __wahost.shareWebpage(t, ti, d, u, th, a); }
+        shareVideo(t, ti, d, u, th, a) { return __wahost.shareVideo(t, ti, d, u, th, a); }
+        shareText(t, tx, a) { return __wahost.shareText(t, tx, a); }
+        shareMusic(t, ti, d, u, du, th, a) { return __wahost.shareMusic(t, ti, d, u, du, th, a); }
+        shareMusicVideo(t, ti, d, u, du, s, dur, l, th, a) { return __wahost.shareMusicVideo(t, ti, d, u, du, s, dur, l, th, a); }
+        shareMiniProgram(t, ti, d, un, p, th, a) { return __wahost.shareMiniProgram(t, ti, d, un, p, th, a); }
         download(u, p, h, cb) { __wahost.download(u, p, h, cb); }
         download(u, p, h, t, cb) { __wahost.download(u, p, h, t, cb); }
         getTargetTalker() { return __wahost.getTargetTalker(); }

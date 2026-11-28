@@ -374,6 +374,30 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         }.getOrNull()
     }
 
+    /**
+     * 纯按参数类型表找方法(无特征串可用时):供 WeKit methodShareFile 这类
+     * 「只有签名、没有稳定字符串锚点」的目标使用 —— WeKit 的 dexMethod 匹配器
+     * 也只有 paramTypes 一项。DexKit 2.2.0 的 MethodMatcher.paramTypes(
+     * Collection<String>) 已用 javap 对真 AAR 核过签名。命中可能不止一个,
+     * 调用方按静态/声明类等结构条件再挑;不走结果缓存。
+     */
+    fun findMethodsByParamTypes(
+        classLoader: ClassLoader,
+        paramTypeNames: List<String>,
+        returnTypeName: String? = null
+    ): List<Method> {
+        val found = runCatching {
+            bridge.findMethod {
+                matcher {
+                    paramTypes(paramTypeNames)
+                }
+            }.mapNotNull { md -> runCatching { md.getMethodInstance(classLoader) }.getOrNull() }
+        }.getOrElse { emptyList() }
+        return found.filter { m ->
+            returnTypeName == null || m.returnType.name == returnTypeName
+        }.onEach { it.isAccessible = true }
+    }
+
     /** 按特征字符串找构造器并实例化,再用反射过滤参数签名。 */
     fun findConstructors(
         classLoader: ClassLoader,

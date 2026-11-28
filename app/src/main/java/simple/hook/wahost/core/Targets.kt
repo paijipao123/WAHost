@@ -154,6 +154,36 @@ object Targets {
     var voicePathUtilClass: Class<*>? = null
         private set
 
+    // 拍一拍(PatMsgExtension 服务 + NetSceneSendPat,同 WeKit WeMessageApi.sendPat)
+    var patMsgExtensionClass: Class<*>? = null
+        private set
+    var netSceneSendPatCtor: Constructor<*>? = null
+        private set
+
+    // 媒体消息/分享(sendMediaMsg 与 share* 家族共用的静态发送方法,
+    // 同 WeKit WeMessageApi.methodShareFile:纯参数签名定位,无特征串)
+    var shareFileMethod: Method? = null
+        private set
+
+    // 通过好友申请(NetSceneVerifyUser,同 WeKit WeContactApi.verifyUser)
+    var verifyUserCtor: Constructor<*>? = null
+        private set
+
+    // 群成员管理(同 WeKit WeGroupApi:加人/删人/邀请三个 NetScene 构造器)
+    var addChatroomMemberCtor: Constructor<*>? = null
+        private set
+    var delChatroomMemberCtor: Constructor<*>? = null
+        private set
+    var inviteChatroomMemberCtor: Constructor<*>? = null
+        private set
+
+    // 修改好友标签(NetSceneModifyContactLabelList + 标签 protobuf 对象,
+    // 同 WeKit WeContactLabelApi.modifyLabel)
+    var modifyContactLabelListCtor: Constructor<*>? = null
+        private set
+    var contactLabelPbClass: Class<*>? = null
+        private set
+
     @Volatile
     var resolved = false
         private set
@@ -817,5 +847,194 @@ object Targets {
             if (name != null) voicePathUtilClass = loader.loadClass(name)
             Logger.i("Targets: 语音路径工具类=$name")
         }.onFailure { Logger.w("Targets: 语音路径工具类定位失败: $it") }
+
+        // ---- 拍一拍组件(PatMsgExtension + NetSceneSendPat) ----
+        // 依据:WeKit WeMessageApi ——
+        //   classPatMsgExtension:usingEqStrings("MicroMsg.PatMsgExtension",
+        //     "insert pat msg %d %s %s");
+        //   ctorNetSceneSendPat:类内 usingEqStrings("MicroMsg.NetSceneSendPat")
+        //     + paramCount(4);实例化形态 (Pair, talker, pattedUser, 0),
+        //     构造器再按 (android.util.Pair, String, String, int) 精确过滤。
+        // 任一环缺失只让 sendPat 不可用。
+        runCatching {
+            val extName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.PatMsgExtension", "insert pat msg %d %s %s")
+            )
+            if (extName != null) patMsgExtensionClass = loader.loadClass(extName)
+            val patName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.NetSceneSendPat")
+            )
+            if (patName != null) {
+                val cls = loader.loadClass(patName)
+                val ctors = cls.declaredConstructors.filter { it.parameterCount == 4 }
+                netSceneSendPatCtor = ctors.firstOrNull { c ->
+                    c.parameterTypes.map { it.name } == listOf(
+                        "android.util.Pair", "java.lang.String", "java.lang.String", "int"
+                    )
+                } ?: ctors.firstOrNull()
+                netSceneSendPatCtor?.isAccessible = true
+            }
+            Logger.i(
+                "Targets: 拍一拍 ext=$extName scene=$patName ctor=$netSceneSendPatCtor"
+            )
+        }.onFailure { Logger.w("Targets: 拍一拍组件定位失败: $it") }
+
+        // ---- 媒体消息发送方法(methodShareFile) ----
+        // 依据:WeKit WeMessageApi.methodShareFile —— 纯 paramTypes 匹配:
+        //   (com.tencent.mm.opensdk.modelmsg.WXMediaMessage, String, String,
+        //    String, int, String),静态方法,调用形如
+        //   invoke(null, mediaMessage, appId, "", talker, 3, null)。
+        // 无特征串可用,命中多个时优先静态的;细粒度真伪由
+        // WeChatExtraSender 调用失败日志兜底。
+        runCatching {
+            val methods = resolver.findMethodsByParamTypes(
+                loader,
+                listOf(
+                    "com.tencent.mm.opensdk.modelmsg.WXMediaMessage",
+                    "java.lang.String", "java.lang.String", "java.lang.String",
+                    "int", "java.lang.String"
+                )
+            )
+            shareFileMethod = methods.firstOrNull { Modifier.isStatic(it.modifiers) }
+                ?: methods.firstOrNull()
+            Logger.i("Targets: 媒体发送方法=$shareFileMethod 候选数=${methods.size}")
+        }.onFailure { Logger.w("Targets: 媒体发送方法定位失败: $it") }
+
+        // ---- NetSceneVerifyUser 构造器(通过好友申请) ----
+        // 依据:WeKit WeContactApi.ctorNetSceneVerifyUser ——
+        //   searchPackages(com.tencent.mm.pluginsdk.model)
+        //   + usingEqStrings("MicroMsg.NetSceneVerifyUser.dkverify",
+        //     "getLabelIdList, %s")。
+        // 实例化形态(WeKit verifyUser):newInstance(3, userId, ticket, scene,
+        //   "", privacy, null, null) —— 8 参,按 (int, String, String, int,
+        //   String, int, ?, ?) 结构过滤。
+        runCatching {
+            val name = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.NetSceneVerifyUser.dkverify", "getLabelIdList, %s"),
+                onlyPackages = listOf("com.tencent.mm.pluginsdk.model")
+            )
+            if (name != null) {
+                val cls = loader.loadClass(name)
+                verifyUserCtor = cls.declaredConstructors.firstOrNull { c ->
+                    val p = c.parameterTypes
+                    c.parameterCount == 8 &&
+                        p[0] == Int::class.javaPrimitiveType &&
+                        p[1] == String::class.java && p[2] == String::class.java &&
+                        p[3] == Int::class.javaPrimitiveType &&
+                        p[4] == String::class.java &&
+                        p[5] == Int::class.javaPrimitiveType
+                }
+                verifyUserCtor?.isAccessible = true
+            }
+            Logger.i("Targets: NetSceneVerifyUser 类=$name 构造器=$verifyUserCtor")
+        }.onFailure { Logger.w("Targets: NetSceneVerifyUser 定位失败: $it") }
+
+        // ---- 群成员管理三个 NetScene 构造器 ----
+        // 依据:WeKit WeGroupApi ——
+        //   ctorAddMember:类内 usingEqStrings("MicroMsg.NetSceneAddChatRoomMember")
+        //     + 构造器 (String, List, String, Object),实例化 (roomId, members, 备注, null);
+        //   ctorDelMember:类内 usingEqStrings("/cgi-bin/micromsg-bin/delchatroommember")
+        //     + 构造器 (String, List, int),实例化 (roomId, members, 0);
+        //   ctorInviteMember:类内 usingEqStrings("MicroMsg.NetSceneInviteChatRoomMember")
+        //     + 构造器 (String, List, int, Object),实例化 (roomId, members, 0, null)。
+        runCatching {
+            val addName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.NetSceneAddChatRoomMember")
+            )
+            if (addName != null) {
+                val cls = loader.loadClass(addName)
+                addChatroomMemberCtor = cls.declaredConstructors.firstOrNull { c ->
+                    c.parameterTypes.map { it.name } == listOf(
+                        "java.lang.String", "java.util.List", "java.lang.String", "java.lang.Object"
+                    )
+                } ?: cls.declaredConstructors.firstOrNull { it.parameterCount == 4 }
+                addChatroomMemberCtor?.isAccessible = true
+            }
+            val delName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("/cgi-bin/micromsg-bin/delchatroommember")
+            )
+            if (delName != null) {
+                val cls = loader.loadClass(delName)
+                delChatroomMemberCtor = cls.declaredConstructors.firstOrNull { c ->
+                    c.parameterTypes.map { it.name } == listOf(
+                        "java.lang.String", "java.util.List", "int"
+                    )
+                } ?: cls.declaredConstructors.firstOrNull { it.parameterCount == 3 }
+                delChatroomMemberCtor?.isAccessible = true
+            }
+            val inviteName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.NetSceneInviteChatRoomMember")
+            )
+            if (inviteName != null) {
+                val cls = loader.loadClass(inviteName)
+                inviteChatroomMemberCtor = cls.declaredConstructors.firstOrNull { c ->
+                    c.parameterTypes.map { it.name } == listOf(
+                        "java.lang.String", "java.util.List", "int", "java.lang.Object"
+                    )
+                } ?: cls.declaredConstructors.firstOrNull { it.parameterCount == 4 }
+                inviteChatroomMemberCtor?.isAccessible = true
+            }
+            Logger.i(
+                "Targets: 群成员管理 add=$addName/$addChatroomMemberCtor " +
+                    "del=$delName/$delChatroomMemberCtor invite=$inviteName/$inviteChatroomMemberCtor"
+            )
+        }.onFailure { Logger.w("Targets: 群成员管理定位失败: $it") }
+
+        // ---- 修改好友标签组件 ----
+        // 依据:WeKit WeContactLabelApi ——
+        //   classNetSceneModifyContactLabelList:类内
+        //     usingEqStrings("/cgi-bin/micromsg-bin/modifycontactlabellist")
+        //     + 构造器 (LinkedList),实例化时链表里放一个标签 protobuf 对象;
+        //   classContactLabelPb:protobuf 类无法靠结构定位(~250 个同形类),
+        //     WeKit 锚定唯一串 "UserLabelInfoList":用该串的方法会读标签 pb 的
+        //     UserName String 字段 —— 在这些方法的 usingFields(Read) 里找
+        //     String 类型字段,其声明类恰有 2 个字段且全为 String,即目标类。
+        runCatching {
+            val name = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("/cgi-bin/micromsg-bin/modifycontactlabellist")
+            )
+            if (name != null) {
+                val cls = loader.loadClass(name)
+                modifyContactLabelListCtor = cls.declaredConstructors.firstOrNull { c ->
+                    c.parameterCount == 1 &&
+                        c.parameterTypes[0].name == "java.util.LinkedList"
+                } ?: cls.declaredConstructors.firstOrNull { it.parameterCount == 1 }
+                modifyContactLabelListCtor?.isAccessible = true
+            }
+            Logger.i("Targets: NetSceneModifyContactLabelList 类=$name 构造器=$modifyContactLabelListCtor")
+        }.onFailure { Logger.w("Targets: NetSceneModifyContactLabelList 定位失败: $it") }
+
+        runCatching {
+            val methods = resolver.findMethodDataList(
+                eqStrings = setOf("UserLabelInfoList")
+            )
+            val candidateNames = methods.asSequence()
+                .flatMap { it.usingFields.asSequence() }
+                .filter { it.usingType == FieldUsingType.Read }
+                .map { it.field }
+                .filter { it.typeName == "java.lang.String" }
+                .map { it.className }
+                .distinct()
+                .toList()
+            var pbName: String? = null
+            for (candidate in candidateNames) {
+                val data = resolver.findClassDataList(classNameEq = candidate).firstOrNull()
+                    ?: continue
+                val fields = data.fields
+                if (fields.size == 2 && fields.all { it.typeName == "java.lang.String" }) {
+                    pbName = candidate
+                    break
+                }
+            }
+            if (pbName != null) contactLabelPbClass = loader.loadClass(pbName)
+            Logger.i("Targets: ContactLabelPb 类=$pbName 候选=${candidateNames.size}")
+        }.onFailure { Logger.w("Targets: ContactLabelPb 定位失败: $it") }
     }
 }

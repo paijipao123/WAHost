@@ -21,6 +21,21 @@
 //        getOfficialList / getContactLabelList —— 数量+首项样本
 //   sendEmoji / sendVoice —— 只测参数校验(文件不存在应返回
 //        false);真发送需真实表情文件 / silk 文件手测
+// 第三批追加:
+//   头像修正:getAvatarUrl 改拿第一个真实好友(排除 filehelper 与
+//        gh_ 公众号)测,并打 img_flag 的 reserved1/reserved2 原始值
+//        (getImgFlagRaw),区分「本就无头像数据」与「查询有误」
+//   sendLocation / sendShareCard / sendPat / sendMediaMsg /
+//        shareFile / shareWebpage —— 只测参数校验(空 talker / 空
+//        目标 / 坐标非法 / 参数类型不对 → false),绝不真发
+//   verifyUser / addChatroomMember / inviteChatroomMember /
+//        delChatroomMember / modifyContactLabelList —— 只用空
+//        roomId / 空 wxid 调用(宿主应忽略),不真操作任何群和好友
+//   getContactByLabelId / getContactByLabelName / queryHistoryMsg
+//        —— 只打结果数量日志
+//   get / post —— 回调里打一行;getDuration / mp3ToSilk /
+//        silkToMp3 / uploadDeviceStep(0) / downloadImg —— 校验与
+//        桩行为(时长 0、转换 -1、步数 0 被忽略、下载图仅日志)
 // 任一项 FAIL 或 size=-1 即该接口在真机没通,结合宿主侧
 // WeChatContacts / WeChatMediaSender 的日志行定位。
 // 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
@@ -176,13 +191,41 @@ void runSmokeTests() {
             log("ApiSmokeTest: friendNickName=" + getFriendNickName(w));
             log("ApiSmokeTest: friendRemarkName=" + getFriendRemarkName(w));
             log("ApiSmokeTest: friendDisplayName=" + getFriendDisplayName(w));
-            log("ApiSmokeTest: avatarUrl=" + getAvatarUrl(w));
-            log("ApiSmokeTest: avatarUrlBig=" + getAvatarUrl(w, true));
         } else {
             log("ApiSmokeTest: nameFamily 跳过(好友列表为空)");
         }
     } catch (Throwable e) {
         log("ApiSmokeTest: nameFamily FAIL " + e);
+    }
+
+    // ---- 第三批修正:头像改拿第一个真实好友测(排除 filehelper/gh_) ----
+    // 第二批真机用好友首项测,首项恰是 filehelper,它在 img_flag 里
+    // 本就可能无行,avatarUrl 测出空串无法判定对错。这里挑真实好友,
+    // 并把 reserved1/reserved2 原始值一并打出来对照。
+    try {
+        String realWxid = null;
+        if (smokeFriends != null) {
+            for (int i = 0; i < smokeFriends.size(); i++) {
+                FriendInfo f = (FriendInfo) smokeFriends.get(i);
+                String w = f.getWxid();
+                if (w == null) continue;
+                if (w.equals("filehelper")) continue;
+                if (w.startsWith("gh_")) continue;
+                if (w.endsWith("@chatroom") || w.endsWith("@im.chatroom")) continue;
+                realWxid = w;
+                break;
+            }
+        }
+        if (realWxid != null) {
+            log("ApiSmokeTest: avatarFriend=" + realWxid);
+            log("ApiSmokeTest: avatarUrl=" + getAvatarUrl(realWxid));
+            log("ApiSmokeTest: avatarUrlBig=" + getAvatarUrl(realWxid, true));
+            log("ApiSmokeTest: imgFlagRaw=" + getImgFlagRaw(realWxid));
+        } else {
+            log("ApiSmokeTest: avatar 跳过(好友列表里没有真实好友)");
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: avatar FAIL " + e);
     }
 
     // ---- 第二批:群成员数 + 群内名(样本=群首项/成员首项) ----
@@ -247,6 +290,115 @@ void runSmokeTests() {
         log("ApiSmokeTest: sendVoice(nonexistent) -> " + okVoice + " (期望 false;真语音发送需真实 silk/amr 文件手测)");
     } catch (Throwable e) {
         log("ApiSmokeTest: sendVoice FAIL " + e);
+    }
+
+    // ---- 第三批:发送类只测参数校验(不真发定位/名片/拍一拍) ----
+    try {
+        boolean locEmpty = sendLocation("", "测试地点", "测试描述", "113.0", "23.0", "16");
+        log("ApiSmokeTest: sendLocation(emptyTalker) -> " + locEmpty + " (期望 false)");
+        boolean locBad = sendLocation("filehelper", "测试地点", "测试描述", "abc", "23.0", "16");
+        log("ApiSmokeTest: sendLocation(badCoord) -> " + locBad + " (期望 false)");
+        boolean locJson = sendLocation("filehelper", new org.json.JSONObject());
+        log("ApiSmokeTest: sendLocation(emptyJson) -> " + locJson + " (期望 false;空 JSON 无坐标)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendLocation FAIL " + e);
+    }
+
+    try {
+        boolean cardEmpty = sendShareCard("", "wxid_a");
+        log("ApiSmokeTest: sendShareCard(emptyTalker) -> " + cardEmpty + " (期望 false)");
+        boolean cardNoTarget = sendShareCard("filehelper", "");
+        log("ApiSmokeTest: sendShareCard(emptyWxid) -> " + cardNoTarget + " (期望 false)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendShareCard FAIL " + e);
+    }
+
+    try {
+        boolean patEmpty = sendPat("", "wxid_a");
+        log("ApiSmokeTest: sendPat(emptyTalker) -> " + patEmpty + " (期望 false)");
+        boolean patNoTarget = sendPat("filehelper", "");
+        log("ApiSmokeTest: sendPat(emptyTarget) -> " + patNoTarget + " (期望 false)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendPat FAIL " + e);
+    }
+
+    try {
+        boolean mmNull = sendMediaMsg("filehelper", null, "wx123");
+        log("ApiSmokeTest: sendMediaMsg(null) -> " + mmNull + " (期望 false)");
+        boolean mmWrong = sendMediaMsg("filehelper", new Object(), "wx123");
+        log("ApiSmokeTest: sendMediaMsg(wrongType) -> " + mmWrong + " (期望 false;非 WXMediaMessage)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendMediaMsg FAIL " + e);
+    }
+
+    try {
+        boolean sfMissing = shareFile("filehelper", "测试文件", cacheDir + "/smoke_no_such.bin", "wx123");
+        log("ApiSmokeTest: shareFile(nonexistent) -> " + sfMissing + " (期望 false)");
+        boolean swEmpty = shareWebpage("", "标题", "描述", "https://example.com", null, "wx123");
+        log("ApiSmokeTest: shareWebpage(emptyTalker) -> " + swEmpty + " (期望 false)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: share FAIL " + e);
+    }
+
+    // ---- 第三批:群/好友操作只用空 ID 调用(宿主应忽略,不真操作) ----
+    try {
+        verifyUser("", "ticket_xxx", 3);
+        log("ApiSmokeTest: verifyUser(emptyWxid) 已调用(宿主应忽略并打日志)");
+        addChatroomMember("", "wxid_x");
+        addChatroomMember("", java.util.Arrays.asList("wxid_x"));
+        inviteChatroomMember("", "wxid_x", "理由");
+        delChatroomMember("", "wxid_x");
+        modifyContactLabelList("", "重要");
+        log("ApiSmokeTest: 群/标签空 ID 调用已提交(宿主应全部忽略)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: groupOps FAIL " + e);
+    }
+
+    // ---- 第三批:标签反查 + 历史消息(只打数量) ----
+    try {
+        java.util.List byId = getContactByLabelId("1");
+        log("ApiSmokeTest: contactByLabelId size=" + (byId == null ? -1 : byId.size()));
+        java.util.List byName = getContactByLabelName("重要");
+        log("ApiSmokeTest: contactByLabelName size=" + (byName == null ? -1 : byName.size()));
+    } catch (Throwable e) {
+        log("ApiSmokeTest: labelQuery FAIL " + e);
+    }
+
+    try {
+        java.util.List history = queryHistoryMsg("filehelper", 0L, true, 5);
+        log("ApiSmokeTest: historyMsg size=" + (history == null ? -1 : history.size()));
+    } catch (Throwable e) {
+        log("ApiSmokeTest: queryHistoryMsg FAIL " + e);
+    }
+
+    // ---- 第三批:HTTP get/post(回调打一行) ----
+    try {
+        get("https://example.com", null, body -> {
+            log("ApiSmokeTest: httpGet cb bodyLen=" + (body == null ? -1 : body.length()));
+        });
+        post("https://example.com", null, null, body -> {
+            log("ApiSmokeTest: httpPost cb bodyLen=" + (body == null ? -1 : body.length()));
+        });
+        log("ApiSmokeTest: http get/post 已提交(异步,结果看 cb 行)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: http FAIL " + e);
+    }
+
+    // ---- 第三批:音频/步数/图片下载(校验与桩行为) ----
+    try {
+        long dur = getDuration(cacheDir + "/smoke_no_such.mp3");
+        log("ApiSmokeTest: getDuration(nonexistent) -> " + dur + " (期望 0)");
+        int c1 = mp3ToSilk(cacheDir + "/smoke_no_such.mp3", cacheDir + "/smoke_no_such.silk");
+        log("ApiSmokeTest: mp3ToSilk -> " + c1 + " (期望 -1;宿主未集成 silk 编解码库)");
+        int c2 = silkToMp3(cacheDir + "/smoke_no_such.silk", cacheDir + "/smoke_no_such.mp3");
+        log("ApiSmokeTest: silkToMp3 -> " + c2 + " (期望 -1;同上)");
+        uploadDeviceStep(0);
+        log("ApiSmokeTest: uploadDeviceStep(0) 已调用(宿主应忽略非正步数)");
+        downloadImg("md5", "cdnurl", "aeskey", cacheDir + "/smoke_img.jpg");
+        downloadImg(null, cacheDir + "/smoke_img2.jpg");
+        log("ApiSmokeTest: downloadImg 已调用(未实现桩,宿主侧应有明确日志)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: audioMisc FAIL " + e);
     }
 
     try {

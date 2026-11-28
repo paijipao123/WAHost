@@ -232,18 +232,19 @@ class MainActivity : AppCompatActivity() {
         return row
     }
 
-    /** 圆形首字母头像块:底色按插件名散列从柔和色板里取,同名同色。 */
+    /** 圆角方形首字母头像块(微信头像同款形态):底色按插件名散列,只在克制的深色调里选,同名同色。与微信内管理弹窗同款。 */
     private fun avatarView(name: String): TextView {
         val initial = name.trim().firstOrNull()?.toString() ?: "?"
         val color = AVATAR_COLORS[(name.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
         return TextView(this).apply {
             text = initial
-            textSize = 17f
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(6).toFloat()
                 setColor(color)
             }
             layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
@@ -317,9 +318,9 @@ class MainActivity : AppCompatActivity() {
         const val CARD_RADIUS_DP = 12
         /** 插件行分割线左缩进:头像 40 + 间距 12,与名称文字起点对齐 */
         const val AVATAR_INSET_DP = 52
+        // 头像底色:只在 3 个低饱和深色调里按名散列选,与微信内管理弹窗同色板
         val AVATAR_COLORS = intArrayOf(
-            0xFF5B8DEF.toInt(), 0xFF7FB069.toInt(), 0xFFE0A458.toInt(), 0xFF9B7EBD.toInt(),
-            0xFF5DA9A7.toInt(), 0xFFD17B88.toInt(), 0xFF808A9D.toInt(), 0xFFB08968.toInt()
+            0xFF3E7C59.toInt(), 0xFF3F5C82.toInt(), 0xFF6B6B6B.toInt()
         )
     }
 }

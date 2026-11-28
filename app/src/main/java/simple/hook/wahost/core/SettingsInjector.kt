@@ -1,17 +1,24 @@
 package simple.hook.wahost.core
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.app.Dialog
 import android.content.Context
 import android.content.Intent
 import android.content.res.ColorStateList
 import android.content.res.Configuration
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.Paint
+import android.graphics.PixelFormat
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
@@ -106,33 +113,49 @@ object SettingsInjector {
         val ctx = activity
         fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
         val pal = UiPalette(isNightMode(ctx))
-        var dialog: AlertDialog? = null
+        var dialog: Dialog? = null
 
+        // 全自定义布局:不再用 AlertDialog 的标题/按钮区 —— 系统灰带与自定义内容
+        // 三截颜色对不上、外壳直角内卡圆角,真机看着割裂。整窗一个圆角 14dp 底,
+        // 标题、内容、底部按钮全部放进同一块布局,同底色一气呵成。
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(pal.bg)
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+            background = roundedDrawable(pal.dialogBg, dp(14).toFloat())
         }
+        // 标题(布局内):16sp 中等字重
         root.addView(TextView(ctx).apply {
-            text = "插件目录(优先):${PluginScanner.privateRoot().absolutePath}\n插件目录(备用):${PluginScanner.ROOT.absolutePath}\n启停立即生效;「设置」调用插件的 openSettings()。"
+            text = TITLE
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(pal.textPrimary)
+            setPadding(dp(16), dp(16), dp(16), 0)
+        })
+        // 一行简短说明(裸路径只留在模块设置页,弹窗里不显示)
+        root.addView(TextView(ctx).apply {
+            text = "启停立即生效;点「设置」打开插件设置。"
             textSize = 12f
             setTextColor(pal.textSecondary)
-            setPadding(dp(2), 0, dp(2), dp(12))
+            setPadding(dp(16), dp(6), dp(16), dp(12))
         })
-        // 导入入口:整行微信绿按钮卡(点击行为与旧 Button 一致)
-        root.addView(TextView(ctx).apply {
-            text = "导入插件(zip)"
-            textSize = 16f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+
+        // 中部可滚动区:导入行 + 插件列表卡片,左右边距统一 16dp
+        val content = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), 0, dp(16), dp(16))
+        }
+        // 导入入口:与插件列表同款的卡片行 —— 左侧绿色圆形加号、文字用微信绿,
+        // 不再整块亮绿填充(点击行为与旧按钮完全一致)
+        val importRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = roundedDrawable(pal.cardInner, dp(12).toFloat())
+            foreground = rippleDrawable(ctx)
             isClickable = true
             isFocusable = true
-            background = roundedStateDrawable(GREEN, GREEN_PRESSED, dp(10).toFloat())
-            setPadding(0, dp(12), 0, dp(12))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
+            ).apply { bottomMargin = dp(10) }
             setOnClickListener {
                 dialog?.dismiss()
                 runCatching {
@@ -149,13 +172,33 @@ object SettingsInjector {
                     Toast.makeText(ctx, "拉不起文件选择器:$it", Toast.LENGTH_SHORT).show()
                 }
             }
+        }
+        importRow.addView(View(ctx).apply {
+            background = PlusBadgeDrawable(GREEN)
+            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                marginEnd = dp(10)
+            }
         })
+        importRow.addView(TextView(ctx).apply {
+            text = "导入插件(zip)"
+            textSize = 15f
+            setTextColor(GREEN)
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        importRow.addView(TextView(ctx).apply {
+            text = "›"
+            textSize = 18f
+            setTextColor(pal.textSecondary)
+        })
+        content.addView(importRow)
 
         val pluginsCard = cardLayout(ctx, pal)
         val entries = PluginScanner.scan()
         if (entries.isEmpty()) {
             pluginsCard.addView(TextView(ctx).apply {
-                text = "还没有插件。把插件文件夹(内含 info.prop + main.java)放进上面的目录,重启微信即可。\n仓库附带了一个防撤回示例插件。"
+                text = "还没有插件。把插件文件夹(内含 info.prop + main.java)放进微信目录 WAHost/plugins 下,重启微信即可。\n仓库附带了一个防撤回示例插件。"
                 textSize = 14f
                 setTextColor(pal.textSecondary)
                 gravity = Gravity.CENTER
@@ -163,7 +206,7 @@ object SettingsInjector {
             })
         }
         entries.forEachIndexed { index, entry ->
-            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 52))
+            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 52, color = pal.dividerInner))
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
@@ -194,7 +237,7 @@ object SettingsInjector {
             val settingsBtn = TextView(ctx).apply {
                 text = "设置"
                 textSize = 13f
-                setTextColor(GREEN)
+                setTextColor(GREEN_PRESSED)
                 gravity = Gravity.CENTER
                 isClickable = true
                 isFocusable = true
@@ -221,22 +264,72 @@ object SettingsInjector {
             row.addView(sw)
             pluginsCard.addView(row)
         }
-        root.addView(pluginsCard)
+        content.addView(pluginsCard)
+        root.addView(ScrollView(ctx).apply { addView(content) })
 
-        val scroll = ScrollView(ctx).apply { addView(root) }
-        dialog = AlertDialog.Builder(ctx)
-            .setTitle("WAHost 插件管理")
-            .setView(scroll)
-            .setPositiveButton("打开模块设置页") { _, _ ->
+        // 底部:1px 分割线 + 纯文字按钮行(高约 48dp,与整体同底色)
+        root.addView(View(ctx).apply {
+            setBackgroundColor(pal.divider)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1
+            )
+        })
+        val buttonRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
+            )
+        }
+        buttonRow.addView(TextView(ctx).apply {
+            text = "关闭"
+            textSize = 14f
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            applyRippleBackground(ctx)
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener { dialog?.dismiss() }
+        })
+        buttonRow.addView(TextView(ctx).apply {
+            text = "打开模块设置页"
+            textSize = 14f
+            setTextColor(GREEN)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            applyRippleBackground(ctx)
+            setPadding(dp(12), 0, dp(12), 0)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setOnClickListener {
                 runCatching {
                     val intent = android.content.Intent()
                     intent.setClassName(Prefs.MODULE_PKG, "simple.hook.wahost.ui.MainActivity")
                     intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                     ctx.startActivity(intent)
                 }
+                dialog?.dismiss()
             }
-            .setNegativeButton("关闭", null)
-            .show()
+        })
+        root.addView(buttonRow)
+
+        val dlg = Dialog(ctx)
+        dlg.setContentView(root)
+        // 窗口背景透明,露出 root 自绘的圆角底(否则系统窗背景从四角漏出来)
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
+        dlg.window?.setLayout(
+            (ctx.resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        dialog = dlg
     }
 
     // ---- 管理弹窗视觉辅助(对标微信设置页:浅灰底 + 圆角卡片,跟随夜间模式) ----
@@ -247,14 +340,18 @@ object SettingsInjector {
     private val GREEN_PRESSED: Int = 0xFF06AD56.toInt()
     private val GREEN_TRACK: Int = 0x8007C160.toInt()
     private val GREEN_CHIP_FILL: Int = 0x1A07C160.toInt()
+    // 头像底色:只在 3 个低饱和深色调里按名散列选,深色模式下不刺眼
     private val AVATAR_COLORS = intArrayOf(
-        0xFF5B8DEF.toInt(), 0xFF7FB069.toInt(), 0xFFE0A458.toInt(), 0xFF9B7EBD.toInt(),
-        0xFF5DA9A7.toInt(), 0xFFD17B88.toInt(), 0xFF808A9D.toInt(), 0xFFB08968.toInt()
+        0xFF3E7C59.toInt(), 0xFF3F5C82.toInt(), 0xFF6B6B6B.toInt()
     )
 
     private class UiPalette(night: Boolean) {
         val bg: Int = if (night) 0xFF181818.toInt() else 0xFFEDEDED.toInt()
         val card: Int = if (night) 0xFF2C2C2C.toInt() else 0xFFFFFFFF.toInt()
+        // 弹窗本体底色(整窗一色)与窗内卡片底色(比窗底略浅/略深一档,分出层次)
+        val dialogBg: Int = if (night) 0xFF2C2C2C.toInt() else 0xFFFFFFFF.toInt()
+        val cardInner: Int = if (night) 0xFF383838.toInt() else 0xFFF7F7F7.toInt()
+        val dividerInner: Int = if (night) 0xFF484848.toInt() else 0xFFE6E6E6.toInt()
         val textPrimary: Int = if (night) 0xFFECECEC.toInt() else 0xFF191919.toInt()
         val textSecondary: Int = if (night) 0xFF9A9A9A.toInt() else 0xFF888888.toInt()
         val divider: Int = if (night) 0xFF3A3A3A.toInt() else 0xFFE6E6E6.toInt()
@@ -275,20 +372,13 @@ object SettingsInjector {
             setColor(color)
         }
 
-    /** 带按压态的圆角填充(导入按钮用)。 */
-    private fun roundedStateDrawable(normal: Int, pressed: Int, radiusPx: Float): StateListDrawable =
-        StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_pressed), roundedDrawable(pressed, radiusPx))
-            addState(intArrayOf(), roundedDrawable(normal, radiusPx))
-        }
-
-    /** 「设置」小按钮:绿字 + 绿描边圆角,按压时浅绿填充。 */
+    /** 「设置」小按钮:深绿字 + 深绿描边圆角,按压时浅绿填充。 */
     private fun chipDrawable(ctx: Context): StateListDrawable {
         fun shape(fill: Int) = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(ctx, 14).toFloat()
             setColor(fill)
-            setStroke(dp(ctx, 1), GREEN)
+            setStroke(dp(ctx, 1), GREEN_PRESSED)
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), shape(GREEN_CHIP_FILL))
@@ -296,24 +386,26 @@ object SettingsInjector {
         }
     }
 
+    /** 弹窗内卡片:底色用 cardInner(与弹窗本体底分出一档层次)。 */
     private fun cardLayout(ctx: Context, pal: UiPalette): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedDrawable(pal.card, dp(ctx, 12).toFloat())
+        background = roundedDrawable(pal.cardInner, dp(ctx, 12).toFloat())
         setPadding(dp(ctx, 16), dp(ctx, 4), dp(ctx, 16), dp(ctx, 4))
     }
 
-    /** 圆形首字母头像块:底色按插件名散列从柔和色板里取,同名同色。 */
+    /** 圆角方形首字母头像块(微信头像同款形态):底色按插件名散列,只在克制的深色调里选,同名同色。 */
     private fun avatarView(ctx: Context, name: String): TextView {
         val initial = name.trim().firstOrNull()?.toString() ?: "?"
         val color = AVATAR_COLORS[(name.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
         return TextView(ctx).apply {
             text = initial
-            textSize = 17f
+            textSize = 15f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(ctx, 6).toFloat()
                 setColor(color)
             }
             layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)).apply {
@@ -323,11 +415,65 @@ object SettingsInjector {
     }
 
     /** 卡内分割线:1px 细线,左缩进与文字起点对齐。 */
-    private fun rowDivider(ctx: Context, pal: UiPalette, insetDp: Int): View = View(ctx).apply {
-        setBackgroundColor(pal.divider)
-        layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 1
-        ).apply { marginStart = dp(ctx, insetDp) }
+    private fun rowDivider(ctx: Context, pal: UiPalette, insetDp: Int, color: Int = pal.divider): View =
+        View(ctx).apply {
+            setBackgroundColor(color)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1
+            ).apply { marginStart = dp(ctx, insetDp) }
+        }
+
+    /** 主题水波纹(前景叠加用,不替换已有的圆角背景)。 */
+    private fun rippleDrawable(ctx: Context): Drawable? {
+        val tv = TypedValue()
+        if (!ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true)) {
+            return null
+        }
+        if (tv.resourceId == 0) return null
+        return runCatching { ctx.getDrawable(tv.resourceId) }.getOrNull()
+    }
+
+    /** 给纯文字按钮套主题水波纹背景。 */
+    private fun View.applyRippleBackground(ctx: Context) {
+        val tv = TypedValue()
+        if (ctx.theme.resolveAttribute(android.R.attr.selectableItemBackground, tv, true) &&
+            tv.resourceId != 0
+        ) {
+            setBackgroundResource(tv.resourceId)
+        }
+    }
+
+    /** 绿色圆形加号徽标(导入行左侧):纯代码绘制,不依赖任何图片资源。 */
+    private class PlusBadgeDrawable(private val bgColor: Int) : Drawable() {
+        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+
+        override fun draw(canvas: Canvas) {
+            val b = bounds
+            val cx = b.exactCenterX()
+            val cy = b.exactCenterY()
+            val r = minOf(b.width(), b.height()) / 2f
+            paint.style = Paint.Style.FILL
+            paint.color = bgColor
+            canvas.drawCircle(cx, cy, r, paint)
+            paint.style = Paint.Style.STROKE
+            paint.color = Color.WHITE
+            paint.strokeWidth = r * 0.24f
+            paint.strokeCap = Paint.Cap.ROUND
+            val arm = r * 0.4f
+            canvas.drawLine(cx - arm, cy, cx + arm, cy, paint)
+            canvas.drawLine(cx, cy - arm, cx, cy + arm, paint)
+        }
+
+        override fun setAlpha(alpha: Int) {
+            paint.alpha = alpha
+        }
+
+        override fun setColorFilter(colorFilter: ColorFilter?) {
+            paint.colorFilter = colorFilter
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
     }
 
     /** 微信绿开关配色(原生 Switch 着色):开 = 绿钮 + 半透明绿轨,关 = 灰钮 + 灰轨。 */

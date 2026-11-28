@@ -1,6 +1,8 @@
 package simple.hook.wahost.core
 
+import android.content.ContentValues
 import android.database.Cursor
+import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.info.ContactLabelBean
 import me.hd.wauxv.data.bean.info.FriendInfo
 import me.hd.wauxv.data.bean.info.GroupInfo
@@ -495,6 +497,158 @@ object WeChatContacts {
         } catch (e: Throwable) {
             Logger.w(
                 "WeChatContacts: getContactLabelList 查询失败: ${DbCapture.describe(e)}"
+            )
+            emptyList()
+        }
+    }
+
+    // ===== 第三批:标签反查 / 头像原始值 / 历史消息 =====
+
+    /**
+     * 按标签 ID 取联系人 wxid 列表:rcontact.contactLabelIds 是逗号分隔的
+     * 标签 ID 串,用首尾补逗号的 LIKE 精确命中单个 ID(同 WeKit
+     * WeContactLabelApi.getContactsByLabelId 的 SQL)。
+     */
+    fun getContactByLabelId(labelId: String): List<String> {
+        val id = labelId.trim().toIntOrNull() ?: run {
+            Logger.w("WeChatContacts: getContactByLabelId 标签 ID 非数字: $labelId")
+            return emptyList()
+        }
+        val sql = "SELECT username FROM rcontact WHERE ',' || contactLabelIds || ',' LIKE ?"
+        return try {
+            timedQuery("getContactByLabelId", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf("%,$id,%"))
+                val out = ArrayList<String>()
+                cursor.use { c -> while (c.moveToNext()) out.add(c.str(0)) }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getContactByLabelId 查询失败 labelId=$labelId: " +
+                    DbCapture.describe(e)
+            )
+            emptyList()
+        }
+    }
+
+    /** 按标签名取标签 ID(ContactLabel 表按名精确匹配);不存在返回 null。 */
+    fun getContactLabelIdByName(labelName: String): Int? {
+        if (labelName.isEmpty()) return null
+        val sql = "SELECT labelID FROM ContactLabel WHERE labelName = ?"
+        return try {
+            timedQuery("getContactLabelIdByName", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(labelName))
+                cursor.use { c -> if (!c.moveToFirst()) null else c.getInt(0) }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getContactLabelIdByName 查询失败 name=$labelName: " +
+                    DbCapture.describe(e)
+            )
+            null
+        }
+    }
+
+    /** 按标签名取联系人 wxid 列表:先名→ID 再走 [getContactByLabelId](同 WeKit)。 */
+    fun getContactByLabelName(labelName: String): List<String> {
+        val id = getContactLabelIdByName(labelName) ?: return emptyList()
+        return getContactByLabelId(id.toString())
+    }
+
+    /**
+     * img_flag 原始值(诊断用):返回 "reserved1=<值> reserved2=<值>",
+     * 无行时返回 "reserved1=<无行> reserved2=<无行>"。第二批真机上
+     * getAvatarUrl 对 filehelper 返回空串 —— filehelper 在 img_flag 里
+     * 本就可能没有行/没有 URL,靠本方法在真机日志里区分「无数据」与
+     * 「查询有误」。失败打真实异常并返回空串。
+     */
+    fun imgFlagRaw(username: String): String {
+        if (username.isEmpty()) return ""
+        val sql = "SELECT reserved1, reserved2 FROM img_flag WHERE username = ?"
+        return try {
+            timedQuery("imgFlagRaw", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(username))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        "reserved1=<无行> reserved2=<无行>"
+                    } else {
+                        "reserved1=${c.str(0)} reserved2=${c.str(1)}"
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: imgFlagRaw 查询失败 username=$username: " +
+                    DbCapture.describe(e)
+            )
+            ""
+        }
+    }
+
+    /**
+     * 历史消息查询(WA queryHistoryMsg):message 表按 talker 取消息,
+     * startTime>0 时只取 createTime >= startTime 的(毫秒,与表内单位一致;
+     * WA 文档示例传 0 表示不限),isAsc 控制正/倒序,count 夹在 1..500。
+     * 行经 ContentValues → MsgInfoModel → MsgInfoBean 映射,与 onHandleMsg
+     * 分发的 bean 同形。列名口径同 WeKit WeDatabaseApi.getMessages
+     * (msgId/msgSvrId/type/isSend/createTime/talker/content,另补
+     * imgPath/lvbuffer 供 bean 的子结构解析)。
+     */
+    fun queryHistoryMsg(
+        talker: String,
+        startTime: Long,
+        isAsc: Boolean,
+        count: Int
+    ): List<MsgInfoBean> {
+        if (talker.isEmpty()) return emptyList()
+        val limit = count.coerceIn(1, 500)
+        val timeCond = if (startTime > 0) " AND createTime >= $startTime" else ""
+        val order = if (isAsc) "ASC" else "DESC"
+        val sql = """
+            SELECT msgId, msgSvrId, type, isSend, createTime, talker, content, imgPath, lvbuffer
+            FROM message WHERE talker = ?$timeCond ORDER BY createTime $order LIMIT $limit
+        """.trimIndent()
+        return try {
+            timedQuery("queryHistoryMsg", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(talker))
+                val out = ArrayList<MsgInfoBean>()
+                cursor.use { c ->
+                    val iMsgId = c.getColumnIndex("msgId")
+                    val iSvrId = c.getColumnIndex("msgSvrId")
+                    val iType = c.getColumnIndex("type")
+                    val iIsSend = c.getColumnIndex("isSend")
+                    val iTime = c.getColumnIndex("createTime")
+                    val iTalker = c.getColumnIndex("talker")
+                    val iContent = c.getColumnIndex("content")
+                    val iImgPath = c.getColumnIndex("imgPath")
+                    val iLv = c.getColumnIndex("lvbuffer")
+                    check(iMsgId >= 0 && iType >= 0 && iTalker >= 0) {
+                        "message 查询结果缺关键列 msgId=$iMsgId type=$iType talker=$iTalker"
+                    }
+                    while (c.moveToNext()) {
+                        val values = ContentValues().apply {
+                            put("msgId", if (iMsgId >= 0) c.getLong(iMsgId) else 0L)
+                            put("msgSvrId", if (iSvrId >= 0) c.getLong(iSvrId) else 0L)
+                            put("type", if (iType >= 0) c.getInt(iType) else 0)
+                            put("isSend", if (iIsSend >= 0) c.getInt(iIsSend) else 0)
+                            put("createTime", if (iTime >= 0) c.getLong(iTime) else 0L)
+                            put("talker", c.str(iTalker))
+                            put("content", c.str(iContent))
+                            if (iImgPath >= 0) put("imgPath", c.str(iImgPath))
+                            if (iLv >= 0) {
+                                runCatching { c.getBlob(iLv) }.getOrNull()
+                                    ?.let { put("lvbuffer", it) }
+                            }
+                        }
+                        out.add(MsgInfoBean(MsgInfoModel.fromContentValues(values)))
+                    }
+                }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: queryHistoryMsg 查询失败 talker=$talker: " +
+                    DbCapture.describe(e)
             )
             emptyList()
         }

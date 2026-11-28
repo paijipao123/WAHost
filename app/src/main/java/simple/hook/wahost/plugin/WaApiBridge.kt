@@ -11,6 +11,7 @@ import bsh.Interpreter
 import dalvik.system.InMemoryDexClassLoader
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.info.ContactLabelBean
 import me.hd.wauxv.data.bean.info.FriendInfo
 import me.hd.wauxv.data.bean.info.GroupInfo
@@ -20,6 +21,7 @@ import simple.hook.wahost.core.Logger
 import simple.hook.wahost.core.Reflect
 import simple.hook.wahost.core.SelfInfo
 import simple.hook.wahost.core.WeChatContacts
+import simple.hook.wahost.core.WeChatExtraSender
 import simple.hook.wahost.core.WeChatMediaSender
 import simple.hook.wahost.core.WeChatSender
 import simple.hook.wahost.core.WeChatVoiceSender
@@ -273,6 +275,110 @@ class WaApiBridge(
         return WeChatVoiceSender.sendVoice(talker, sendPath, duration)
     }
 
+    // ===== 第三批:位置 / 名片 / 拍一拍 / 媒体与分享(PluginMsgMethod + PluginMediaMsgMethod) =====
+
+    /**
+     * sendLocation 六参形态(WA 文档):poiName 地点名、label 描述、
+     * x 经度、y 纬度、scale 缩放级别(均字符串)。实现见 WeChatExtraSender
+     * (JSON 走 NetSceneSendMsg 通道,同 WeKit)。坐标非法/talker 空同步
+     * 返回 false,其余返回 true 表示已提交。
+     */
+    fun sendLocation(
+        talker: String, poiName: String, label: String,
+        x: String, y: String, scale: String
+    ): Boolean {
+        return WeChatExtraSender.sendLocation(talker, poiName, label, x, y, scale)
+    }
+
+    /** sendLocation 的 JSONObject 形态(WA 文档):键 poiName/label/x/y/scale。 */
+    fun sendLocationJson(talker: String, jsonObj: org.json.JSONObject): Boolean {
+        return WeChatExtraSender.sendLocation(talker, jsonObj)
+    }
+
+    /**
+     * sendShareCard(talker, wxid):分享联系人名片。异步提交语义同
+     * sendText(显示名查库与组装在发送线程做)。
+     */
+    fun sendShareCard(talker: String, wxid: String): Boolean {
+        return WeChatExtraSender.sendShareCard(talker, wxid)
+    }
+
+    /** sendPat(talker, pattedUser):拍一拍。异步提交语义同 sendText。 */
+    fun sendPat(talker: String, pattedUser: String): Boolean {
+        return WeChatExtraSender.sendPat(talker, pattedUser)
+    }
+
+    /**
+     * sendMediaMsg(talker, mediaMessage, appId):mediaMessage 须为宿主
+     * opensdk 的 WXMediaMessage(插件用 WXWebpageObject 等组装)。
+     * 类名不符同步返回 false。
+     */
+    fun sendMediaMsg(talker: String, mediaMessage: Any?, appId: String?): Boolean {
+        return WeChatExtraSender.sendMediaMsg(talker, mediaMessage, appId)
+    }
+
+    /** shareFile(talker, title, filePath, appId):分享本地文件。文件不存在同步返回 false。 */
+    fun shareFile(talker: String, title: String, filePath: String, appId: String?): Boolean {
+        return WeChatExtraSender.shareFile(talker, title, filePath, appId)
+    }
+
+    /** shareWebpage(talker, title, description, webpageUrl, thumbData, appId)。 */
+    fun shareWebpage(
+        talker: String, title: String, description: String,
+        webpageUrl: String, thumbData: ByteArray?, appId: String?
+    ): Boolean {
+        return WeChatExtraSender.shareWebpage(
+            talker, title, description, webpageUrl, thumbData, appId
+        )
+    }
+
+    /** shareVideo(talker, title, description, videoUrl, thumbData, appId)。 */
+    fun shareVideo(
+        talker: String, title: String, description: String,
+        videoUrl: String, thumbData: ByteArray?, appId: String?
+    ): Boolean {
+        return WeChatExtraSender.shareVideo(
+            talker, title, description, videoUrl, thumbData, appId
+        )
+    }
+
+    /** shareText(talker, text, appId)。 */
+    fun shareText(talker: String, text: String, appId: String?): Boolean {
+        return WeChatExtraSender.shareText(talker, text, appId)
+    }
+
+    /** shareMusic(talker, title, description, musicUrl, musicDataUrl, thumbData, appId)。 */
+    fun shareMusic(
+        talker: String, title: String, description: String,
+        musicUrl: String, musicDataUrl: String, thumbData: ByteArray?, appId: String?
+    ): Boolean {
+        return WeChatExtraSender.shareMusic(
+            talker, title, description, musicUrl, musicDataUrl, thumbData, appId
+        )
+    }
+
+    /** shareMusicVideo(talker, title, description, musicUrl, musicDataUrl, singerName, duration 秒, songLyric, thumbData, appId)。 */
+    fun shareMusicVideo(
+        talker: String, title: String, description: String,
+        musicUrl: String, musicDataUrl: String, singerName: String,
+        duration: Int, songLyric: String, thumbData: ByteArray?, appId: String?
+    ): Boolean {
+        return WeChatExtraSender.shareMusicVideo(
+            talker, title, description, musicUrl, musicDataUrl,
+            singerName, duration, songLyric, thumbData, appId
+        )
+    }
+
+    /** shareMiniProgram(talker, title, description, userName 小程序原始 ID, path 页面路径, thumbData, appId)。 */
+    fun shareMiniProgram(
+        talker: String, title: String, description: String,
+        userName: String, path: String, thumbData: ByteArray?, appId: String?
+    ): Boolean {
+        return WeChatExtraSender.shareMiniProgram(
+            talker, title, description, userName, path, thumbData, appId
+        )
+    }
+
     // ===== 联系人 / 群聊(PluginContactMethod 子集,数据走 WeChatContacts 查库) =====
 
     fun getFriendList(): List<FriendInfo> = WeChatContacts.getFriendList()
@@ -326,6 +432,80 @@ class WaApiBridge(
 
     /** getContactLabelList():当前账号全部标签(ContactLabel 表)。 */
     fun getContactLabelList(): List<ContactLabelBean> = WeChatContacts.getContactLabelList()
+
+    /** getContactByLabelId(labelId):命中该标签的联系人 wxid 列表。 */
+    fun getContactByLabelId(labelId: String): List<String> =
+        WeChatContacts.getContactByLabelId(labelId)
+
+    /** getContactByLabelName(labelName):按标签名取联系人 wxid 列表。 */
+    fun getContactByLabelName(labelName: String): List<String> =
+        WeChatContacts.getContactByLabelName(labelName)
+
+    /**
+     * getImgFlagRaw(username):img_flag 两列的原始值(诊断用,非 WA API)。
+     * 第二批真机 getAvatarUrl 对 filehelper 返回空串,靠它区分「该用户
+     * 本就无头像 URL 数据」与「宿主查询有误」,ApiSmokeTest 在用。
+     */
+    fun getImgFlagRaw(username: String): String = WeChatContacts.imgFlagRaw(username)
+
+    /**
+     * queryHistoryMsg(talker, startTime, isAsc, count):查 message 表历史
+     * 消息(WA 文档签名),返回 MsgInfoBean 列表(与 onHandleMsg 的 bean
+     * 同形)。startTime 毫秒,0=不限;count 夹在 1..500。
+     */
+    fun queryHistoryMsg(
+        talker: String, startTime: Long, isAsc: Boolean, count: Int
+    ): List<MsgInfoBean> {
+        return WeChatContacts.queryHistoryMsg(talker, startTime, isAsc, count)
+    }
+
+    /** verifyUser(wxid, ticket, scene):通过好友申请(WA 三参形态,privacy=0)。 */
+    fun verifyUser(wxid: String, ticket: String, scene: Int) {
+        WeChatExtraSender.verifyUser(wxid, ticket, scene, 0)
+    }
+
+    /** verifyUser(wxid, ticket, scene, privacy):通过好友申请(WA 四参形态)。 */
+    fun verifyUser(wxid: String, ticket: String, scene: Int, privacy: Int) {
+        WeChatExtraSender.verifyUser(wxid, ticket, scene, privacy)
+    }
+
+    // 群成员管理:PRELUDE 按第二参类型(String/List)分发到 One/List 两组
+    // 桥方法,WA 侧仍是同名函数。均为异步提交(构造 NetScene + 入队在
+    // 发送线程),WA 文档返回 void。
+
+    fun addChatroomMemberOne(roomId: String, member: String, reason: String?) {
+        WeChatExtraSender.addChatroomMember(roomId, listOf(member), reason)
+    }
+
+    fun addChatroomMemberList(roomId: String, members: List<String>, reason: String?) {
+        WeChatExtraSender.addChatroomMember(roomId, members, reason)
+    }
+
+    fun inviteChatroomMemberOne(roomId: String, member: String, reason: String?) {
+        WeChatExtraSender.inviteChatroomMember(roomId, listOf(member), reason)
+    }
+
+    fun inviteChatroomMemberList(roomId: String, members: List<String>, reason: String?) {
+        WeChatExtraSender.inviteChatroomMember(roomId, members, reason)
+    }
+
+    fun delChatroomMemberOne(roomId: String, member: String) {
+        WeChatExtraSender.delChatroomMember(roomId, listOf(member))
+    }
+
+    fun delChatroomMemberList(roomId: String, members: List<String>) {
+        WeChatExtraSender.delChatroomMember(roomId, members)
+    }
+
+    /** modifyContactLabelList(username, labelName):整表替换该联系人的标签(单名形态)。 */
+    fun modifyContactLabelList(username: String, labelName: String) {
+        WeChatExtraSender.modifyContactLabelList(username, listOf(labelName))
+    }
+
+    /** modifyContactLabelList 的 List 形态(桥内改名,PRELUDE 按类型分发)。 */
+    fun modifyContactLabelListNames(username: String, labelNames: List<String>) {
+        WeChatExtraSender.modifyContactLabelList(username, labelNames)
+    }
 
     // ===== 网络(PluginHttpMethod 子集:download) =====
 
@@ -408,6 +588,225 @@ class WaApiBridge(
             conn.disconnect()
         }
         return target
+    }
+
+    // ===== 网络(PluginHttpMethod:get / post,第三批) =====
+
+    /** get(url, headerMap, callback):异步 GET,回调 Consumer<String>,失败传 null(WA 文档形态)。 */
+    fun httpGet(url: String, headerMap: Map<*, *>?, callback: Any?) {
+        httpRequest("GET", url, null, headerMap, 30_000L, callback)
+    }
+
+    /** get(url, headerMap, timeout, callback):timeout 口径同 download 的启发式(见 httpRequest)。 */
+    fun httpGet(url: String, headerMap: Map<*, *>?, timeout: Long, callback: Any?) {
+        httpRequest("GET", url, null, headerMap, normalizeTimeoutMs(timeout), callback)
+    }
+
+    /** post(url, paramMap, headerMap, callback):异步 POST,回调 Consumer<String>。 */
+    fun httpPost(url: String, paramMap: Map<*, *>?, headerMap: Map<*, *>?, callback: Any?) {
+        httpRequest("POST", url, paramMap, headerMap, 30_000L, callback)
+    }
+
+    /** post(url, paramMap, headerMap, timeout, callback)。 */
+    fun httpPost(
+        url: String, paramMap: Map<*, *>?, headerMap: Map<*, *>?,
+        timeout: Long, callback: Any?
+    ) {
+        httpRequest("POST", url, paramMap, headerMap, normalizeTimeoutMs(timeout), callback)
+    }
+
+    /**
+     * timeout 归一化:WA 文档对 get/post 写「单位秒、默认 30」,而 download
+     * 的语料实证有传毫秒(10000)的习惯。沿用 download 的启发式:小数值
+     * (<1000)按秒换算,其余按毫秒 —— 文档派(30)与语料派(10000)都不误判。
+     */
+    private fun normalizeTimeoutMs(timeout: Long): Long =
+        if (timeout in 1..999) timeout * 1000 else timeout
+
+    private fun httpRequest(
+        method: String,
+        url: String,
+        paramMap: Map<*, *>?,
+        headerMap: Map<*, *>?,
+        timeoutMs: Long,
+        callback: Any?
+    ) {
+        val consumer = WaAdapters.asConsumer(callback)
+        if (callback != null && consumer == null) {
+            Logger.w("[$pluginId] $method 回调类型不支持/适配失败: ${callback.javaClass.name}")
+            return
+        }
+        downloadPool.execute {
+            val body = runCatching { httpRequestBlocking(method, url, paramMap, headerMap, timeoutMs) }
+                .getOrElse {
+                    Logger.e("[$pluginId] $method 请求失败 url=$url", it)
+                    null
+                }
+            if (consumer != null) {
+                runCatching { consumer.accept(body) }
+                    .onFailure { Logger.e("[$pluginId] $method 回调执行失败", it) }
+            }
+        }
+    }
+
+    private fun httpRequestBlocking(
+        method: String,
+        url: String,
+        paramMap: Map<*, *>?,
+        headerMap: Map<*, *>?,
+        timeoutMs: Long
+    ): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            val t = timeoutMs.coerceIn(1_000L, 600_000L).toInt()
+            conn.connectTimeout = t
+            conn.readTimeout = t
+            conn.instanceFollowRedirects = true
+            conn.requestMethod = method
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) WAHost")
+            var contentType: String? = null
+            headerMap?.forEach { (k, v) ->
+                if (k != null && v != null) {
+                    conn.setRequestProperty(k.toString(), v.toString())
+                    if (k.toString().equals("Content-Type", ignoreCase = true)) {
+                        contentType = v.toString()
+                    }
+                }
+            }
+            if (method == "POST") {
+                val payload: ByteArray = when {
+                    paramMap.isNullOrEmpty() -> ByteArray(0)
+                    contentType?.contains("application/json", ignoreCase = true) == true -> {
+                        val json = org.json.JSONObject()
+                        paramMap.forEach { (k, v) ->
+                            if (k != null && v != null) json.put(k.toString(), v)
+                        }
+                        json.toString().toByteArray(Charsets.UTF_8)
+                    }
+                    else -> paramMap.entries.joinToString("&") { (k, v) ->
+                        val ek = java.net.URLEncoder.encode(k?.toString() ?: "", "UTF-8")
+                        val ev = java.net.URLEncoder.encode(v?.toString() ?: "", "UTF-8")
+                        "$ek=$ev"
+                    }.toByteArray(Charsets.UTF_8)
+                }
+                if (contentType == null) {
+                    conn.setRequestProperty(
+                        "Content-Type", "application/x-www-form-urlencoded; charset=UTF-8"
+                    )
+                }
+                conn.doOutput = true
+                conn.outputStream.use { it.write(payload) }
+            }
+            val code = conn.responseCode
+            // 有响应体就回传(4xx/5xx 的错误 JSON 对插件也有用,如 API 报错),
+            // 只有 IO 异常才算失败回 null。
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            if (code !in 200..299) {
+                Logger.w("[$pluginId] $method HTTP $code url=$url")
+            }
+            return text
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    // ===== 音频(PluginAudioMethod)/ 设备步数 / 图片下载 =====
+
+    /**
+     * getDuration(filePath):音频时长毫秒,走平台 MediaMetadataRetriever
+     * (mp3/wav/m4a 等平台可解格式)。silk 是微信私有格式,平台解析不了,
+     * 失败返回 0 并打日志 —— WeKit 的同名实现是其自带 JNI 库,宿主没有
+     * 对应原生库,不冒充。
+     */
+    fun getDuration(filePath: String): Long {
+        return runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(filePath)
+                retriever.extractMetadata(
+                    android.media.MediaMetadataRetriever.METADATA_KEY_DURATION
+                )?.toLongOrNull() ?: 0L
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrElse {
+            Logger.w("[$pluginId] getDuration 失败 path=$filePath: $it")
+            0L
+        }
+    }
+
+    /** mp3ToSilk 二参形态:未实现桩(见下)。 */
+    fun mp3ToSilk(mp3Path: String, silkPath: String): Int =
+        mp3ToSilk(mp3Path, silkPath, 24000)
+
+    /**
+     * mp3ToSilk:未实现,返回 -1 并打明确日志。silk 编码需要专用编解码库
+     * (WeKit 靠其自带 JNI 原生库,WAHost 未集成),没有可靠路线,不编造
+     * 结果码。插件拿到 -1 即知失败(WA 文档:0 才表示成功)。
+     */
+    fun mp3ToSilk(mp3Path: String, silkPath: String, hz: Int): Int {
+        Logger.w("[$pluginId] mp3ToSilk 未实现:宿主未集成 silk 编解码库,返回 -1")
+        return -1
+    }
+
+    /** silkToMp3 二参形态:未实现桩(见下)。 */
+    fun silkToMp3(silkPath: String, mp3Path: String): Int =
+        silkToMp3(silkPath, mp3Path, 24000)
+
+    /** silkToMp3:未实现,返回 -1 并打明确日志(理由同 mp3ToSilk)。 */
+    fun silkToMp3(silkPath: String, mp3Path: String, hz: Int): Int {
+        Logger.w("[$pluginId] silkToMp3 未实现:宿主未集成 silk 编解码库,返回 -1")
+        return -1
+    }
+
+    /**
+     * uploadDeviceStep(step):上传微信运动步数。同 WeKit 的 WA 兼容层:
+     * 未混淆类 com.tencent.mm.plugin.sport.model.DeviceStepManager,
+     * 静态无参方法拿实例,再调 (long 时间戳秒, long 步数) 方法。
+     * 非正步数视为无效调用直接忽略(ApiSmokeTest 用 0 走校验路径)。
+     */
+    fun uploadDeviceStep(step: Long) {
+        if (step <= 0) {
+            Logger.w("[$pluginId] uploadDeviceStep 忽略非正步数: $step")
+            return
+        }
+        runCatching {
+            val cls = hostLoader.loadClass(
+                "com.tencent.mm.plugin.sport.model.DeviceStepManager"
+            )
+            val getter = Reflect.allMethods(cls).firstOrNull { m ->
+                Modifier.isStatic(m.modifiers) && m.parameterCount == 0
+            } ?: error("DeviceStepManager 无静态无参实例方法")
+            val manager = getter.invoke(null) ?: error("DeviceStepManager 实例为 null")
+            val upload = Reflect.allMethods(cls).firstOrNull { m ->
+                m.parameterCount == 2 &&
+                    m.parameterTypes.all { it == Long::class.javaPrimitiveType }
+            } ?: error("DeviceStepManager 无 (long,long) 上传方法")
+            upload.invoke(manager, System.currentTimeMillis() / 1000, step)
+            Logger.i("[$pluginId] uploadDeviceStep 已提交 step=$step")
+        }.onFailure { Logger.e("[$pluginId] uploadDeviceStep 失败", it) }
+    }
+
+    /**
+     * downloadImg(md5, cdnUrl, aesKey, savePath):未实现桩。WA 语义是从
+     * 微信 CDN 拉 aes 加密的原图并解密落盘;WeKit 的 WA 兼容层对它也只是
+     * 占位(把参数当普通 URL 直下),没有实证的 CDN 解密路线,故只打明确
+     * 日志并忽略,不冒充下载成功。
+     */
+    fun downloadImg(md5: String, cdnUrl: String, aesKey: String, savePath: String) {
+        Logger.w(
+            "[$pluginId] downloadImg 未实现:CDN 加密图片下载无实证路线," +
+                "本次调用已忽略 savePath=$savePath"
+        )
+    }
+
+    /** downloadImg(ImageMsg, savePath):未实现桩(理由同上)。 */
+    fun downloadImgBean(imageMsg: Any?, savePath: String) {
+        Logger.w(
+            "[$pluginId] downloadImg(ImageMsg) 未实现:CDN 加密图片下载无实证路线," +
+                "本次调用已忽略 savePath=$savePath"
+        )
     }
 
     // ===== 身份 =====
