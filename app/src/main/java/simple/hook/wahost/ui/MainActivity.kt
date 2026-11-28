@@ -75,7 +75,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(divider())
 
         root.addView(TextView(this).apply {
-            text = "插件目录\n${PluginScanner.ROOT.absolutePath}\n每个插件一个文件夹,内含 info.prop + main.java。本页启停在微信下次启动时生效;微信内「设置 → WAHost 插件管理」里启停立即生效。"
+            text = "插件目录(优先,微信私有目录)\n${PluginScanner.privateRoot().absolutePath}\n插件目录(备用)\n${PluginScanner.ROOT.absolutePath}\n每个插件一个文件夹,内含 info.prop + main.java;同名插件以私有目录为准。私有目录需用 root 文件管理器把插件放进去。本页启停在微信下次启动时生效;微信内「设置 → WAHost 插件管理」里启停立即生效。"
             textSize = 12f
             setTextColor(0xFF757575.toInt())
             setPadding(0, dp(8), 0, dp(12))

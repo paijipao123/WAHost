@@ -1,5 +1,7 @@
 package simple.hook.wahost.plugin
 
+import simple.hook.wahost.core.DexResolver
+import simple.hook.wahost.core.Logger
 import java.io.File
 
 /**
@@ -53,12 +55,58 @@ data class PluginEntry(
 
 object PluginScanner {
 
-    /** 插件根目录:sdcard,模块进程与微信进程都能访问。 */
+    /**
+     * 备用插件根目录:sdcard 共享存储。
+     * 装了存储重定向/隔离的设备上,微信进程读不到这里(实机已证实扫到 0 个),
+     * 故仅作第二扫描目录保留;没隔离的设备上照常可用。
+     */
     val ROOT: File = File("/storage/emulated/0/WAHost/plugins")
+
+    private const val PKG_WECHAT = "com.tencent.mm"
+
+    /** 微信私有目录字面路径(模块进程算不出微信 filesDir 时的兜底/展示用)。 */
+    private val PRIVATE_ROOT_LITERAL: File =
+        File("/data/data/$PKG_WECHAT/files/WAHost/plugins")
+
+    /**
+     * 主插件根目录:微信自己的私有目录 files/WAHost/plugins(同 WA 的放法),
+     * 在微信进程内用宿主 Application 的 filesDir 拼,不受存储重定向隔离影响。
+     * 微信进程内目录不存在时自动创建;模块进程里只能给出字面路径(无权访问,扫描为空)。
+     */
+    fun privateRoot(): File {
+        val app = DexResolver.hostApp()
+        if (app != null && app.packageName == PKG_WECHAT) {
+            val dir = File(app.filesDir, "WAHost/plugins")
+            runCatching { if (!dir.exists()) dir.mkdirs() }
+            return dir
+        }
+        return PRIVATE_ROOT_LITERAL
+    }
+
+    /** 全部扫描目录,按优先级排序:私有目录在前,同名插件以先扫到的为准。 */
+    fun roots(): List<File> = listOf(privateRoot(), ROOT).distinctBy { it.absolutePath }
 
     const val DISABLED_FLAG = "disabled.flag"
 
-    fun scan(root: File = ROOT): List<PluginEntry> {
+    /** 扫描全部根目录并合并:同名插件以私有目录(高优先级)的为准。 */
+    fun scan(): List<PluginEntry> {
+        val merged = LinkedHashMap<String, PluginEntry>()
+        for (root in roots()) {
+            val subDirs = runCatching {
+                root.listFiles { f -> f.isDirectory }?.size ?: 0
+            }.getOrDefault(0)
+            runCatching {
+                Logger.i(
+                    "PluginScanner: 目录 ${root.absolutePath} " +
+                        "exists=${root.exists()} 子目录=$subDirs"
+                )
+            }
+            scan(root).forEach { entry -> merged.putIfAbsent(entry.id, entry) }
+        }
+        return merged.values.sortedBy { it.id }
+    }
+
+    fun scan(root: File): List<PluginEntry> {
         val dirs = root.listFiles { f -> f.isDirectory } ?: return emptyList()
         return dirs.sortedBy { it.name }.mapNotNull { dir ->
             val infoFile = File(dir, "info.prop")

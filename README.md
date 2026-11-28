@@ -19,15 +19,17 @@
 
 ## 插件怎么装
 
+主目录在**微信自己的私有目录**里（学 WA 的放法，不受存储重定向/隔离影响）：
+
 ```
-/storage/emulated/0/WAHost/plugins/
+/data/data/com.tencent.mm/files/WAHost/plugins/
 └── <插件目录>/
     ├── info.prop     # name/author/version/updateTime(YYYYMMDD)
     ├── main.java     # BeanShell 脚本
     └── config.prop   # 运行时自动生成(插件配置)
 ```
 
-把插件文件夹放进上述目录，重启微信即加载；目录里放 `disabled.flag` 文件即禁用（管理页开关就是干这个的）。
+备用目录 `/storage/emulated/0/WAHost/plugins/`（同样的结构）也会被扫描，两处合并加载，**同名插件以私有目录为准**。注意：装了存储重定向的设备上微信进程读不到备用目录（日志里该目录 `子目录=0`），请优先用主目录；主目录需用 root 文件管理器（或 adb）把插件文件夹放进去，或者直接在微信内「设置页菜单 → WAHost 插件管理 → 导入插件」选插件 zip 导入（自动解压进私有目录并立即加载，zip 里含一层插件文件夹、或根目录直接是 `info.prop + main.java` 都行）。放好后重启微信即加载；目录里放 `disabled.flag` 文件即禁用（管理页开关就是干这个的）。扫描时每个目录的路径、`exists`、子目录数都会打进日志（`[WAHost] PluginScanner: 目录 …`），扫不到插件先看这行定位。
 
 ## 兼容性与验证（8.0.76–8.0.80，主测 8.0.80）
 

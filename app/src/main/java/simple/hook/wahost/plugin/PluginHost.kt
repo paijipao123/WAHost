@@ -16,7 +16,9 @@ import java.util.concurrent.ConcurrentHashMap
  * 注入全局变量与 API prelude → 执行 main.java → 分发生命周期与消息回调。
  *
  * 目录与启停约定与 WA 一致:
- * - 插件根目录 /storage/emulated/0/WAHost/plugins/<插件目录>/;
+ * - 主插件根目录在微信私有目录 files/WAHost/plugins/<插件目录>/(学 WA 的放法,
+ *   不受存储重定向隔离影响);/storage/emulated/0/WAHost/plugins 为备用根目录,
+ *   两处合并扫描,同名插件以私有目录为准(见 PluginScanner);
  * - 每插件含 info.prop + main.java;目录里存在 disabled.flag 表示禁用;
  * - 插件配置落在各自目录的 config.prop。
  *
