@@ -3,6 +3,7 @@ package simple.hook.wahost.plugin
 import bsh.Interpreter
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import me.hd.wauxv.data.bean.ConversationBean
 import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.PayMsgBean
 import org.json.JSONObject
@@ -357,6 +358,121 @@ object PluginHost {
         }
     }
 
+    // ---- 菜单回调分发(第五批 UI 家族) ----
+    /*
+     * WA 菜单语义:菜单构建时宿主逐插件分发 onCreate* 回调,插件在回调内
+     * 同步调 add*MenuItem 登记菜单项(仅登记,不做业务);宿主把收集到的
+     * 菜单项注入微信真实菜单(WeChatUiHooks),点击时才回调登记的 action。
+     *
+     * 收集机制:分发前给该插件的 bridge 挂一个 MenuCollectSession,
+     * WaApiBridge.add*MenuItem 只在会话存在且种类对上时把菜单项写进
+     * 会话(空标题忽略、同插件同次构建同名只留第一项,均按 WA 文档);
+     * 分发结束立即摘除会话,回调外调用 add* 一律忽略并打日志。
+     * onCreate* 走 dispatchLock(invokeCallback),与消息分发同锁模型;
+     * 构建发生在用户长按触发的 UI 线程,回调按 WA 约定只做登记,轻量。
+     */
+
+    /** 分发 onCreateChatItemMenu,收集全部插件登记的聊天菜单项。 */
+    fun collectChatMenuItems(bean: MsgInfoBean): List<CollectedMenuItem> =
+        collectMenuItems(MENU_KIND_CHAT) { loaded ->
+            invokeCallback(
+                loaded, "onCreateChatItemMenu",
+                arrayOf(bean), arrayOf<Class<*>>(Any::class.java)
+            )
+        }
+
+    /** 分发 onCreateHomePopMenu,收集全部插件登记的主页菜单项。 */
+    fun collectHomeMenuItems(): List<CollectedMenuItem> =
+        collectMenuItems(MENU_KIND_HOME) { loaded ->
+            invokeCallback(
+                loaded, "onCreateHomePopMenu",
+                emptyArray(), emptyArray()
+            )
+        }
+
+    /** 分发 onCreateConversationItemMenu,收集全部插件登记的会话菜单项。 */
+    fun collectConversationMenuItems(bean: ConversationBean): List<CollectedMenuItem> =
+        collectMenuItems(MENU_KIND_CONVERSATION) { loaded ->
+            invokeCallback(
+                loaded, "onCreateConversationItemMenu",
+                arrayOf(bean), arrayOf<Class<*>>(Any::class.java)
+            )
+        }
+
+    private fun collectMenuItems(
+        kind: Int,
+        fire: (LoadedPlugin) -> Unit
+    ): List<CollectedMenuItem> {
+        if (plugins.isEmpty()) return emptyList()
+        val out = ArrayList<CollectedMenuItem>()
+        plugins.values.forEach { loaded ->
+            val session = MenuCollectSession(kind)
+            loaded.bridge.menuSession = session
+            try {
+                fire(loaded)
+            } finally {
+                loaded.bridge.menuSession = null
+            }
+            out.addAll(session.items)
+        }
+        return out
+    }
+
+    /**
+     * 菜单项点击回调:在插件的 dispatchLock 内执行登记的 action。
+     * [arg] 非空 = 带参形态(聊天菜单传 MsgInfoBean、会话菜单传
+     * ConversationBean,经 WaAdapters 归一成 Consumer 调用);
+     * [arg] 为空 = 主页菜单的无参形态(action 应为 Runnable;
+     * 退化形态再试 Consumer.accept(null) 与 bsh 脚本对象的
+     * getInterface(Runnable))。
+     */
+    fun dispatchMenuClick(pluginId: String, action: Any?, arg: Any?) {
+        val loaded = plugins[pluginId] ?: run {
+            Logger.w("PluginHost: 菜单点击时插件 $pluginId 已不在,忽略")
+            return
+        }
+        synchronized(loaded.dispatchLock) {
+            runCatching {
+                if (arg != null) {
+                    val consumer = WaAdapters.asConsumer(action)
+                    if (consumer != null) {
+                        consumer.accept(arg)
+                    } else {
+                        Logger.w("PluginHost: 插件 $pluginId 的菜单 action 无法适配为 Consumer: ${action?.javaClass?.name}")
+                    }
+                } else {
+                    runHomeMenuAction(pluginId, action)
+                }
+            }.onFailure { Logger.e("PluginHost: 插件 $pluginId 菜单点击回调执行失败", it) }
+        }
+    }
+
+    private fun runHomeMenuAction(pluginId: String, action: Any?) {
+        when {
+            action == null ->
+                Logger.w("PluginHost: 插件 $pluginId 的主页菜单 action 为空")
+            action is Runnable -> action.run()
+            else -> {
+                // bsh 脚本对象:反射其 getInterface(Runnable) 拿 Proxy 实现
+                // (同 WaAdapters 对脚本对象的适配路数)
+                val asRunnable = runCatching {
+                    val m = action.javaClass.getMethod("getInterface", Class::class.java)
+                    m.invoke(action, Runnable::class.java) as? Runnable
+                }.getOrNull()
+                if (asRunnable != null) {
+                    asRunnable.run()
+                    return
+                }
+                val consumer = WaAdapters.asConsumer(action)
+                if (consumer != null) {
+                    consumer.accept(null)
+                } else {
+                    Logger.w("PluginHost: 插件 $pluginId 的主页菜单 action 无法适配为 Runnable: ${action.javaClass.name}")
+                }
+            }
+        }
+    }
+
     /** 联系人显示名(尽力而为:查 rcontact 昵称,失败回退 wxid 本身)。 */
     private fun displayName(wxid: String): String {
         return runCatching {
@@ -576,7 +692,8 @@ object PluginHost {
         getField(o, n) { return __wahost.getField(o, n); }
         setField(o, n, v) { __wahost.setField(o, n, v); }
         // 第四批:朋友圈 / appmsg XML 变体 / sendText 回调形态 / 快照(桩) /
-        // 菜单(桩) / NetScene 直送。uploadText 单参按 JSONObject 分流
+        // 菜单(第五批已转正,见 collectMenuItems) / NetScene 直送。
+        // uploadText 单参按 JSONObject 分流
         // (bsh 函数只按参数个数重载,与 sendImage 三参同款处理);
         // evalSnapshot 按 String / InputStream 分流。
         sendText(t, c, cb) { return __wahost.sendTextCb(t, c, cb); }
@@ -602,5 +719,32 @@ object PluginHost {
         addConversationItemMenuItem(t, a) { __wahost.addConversationItemMenuItem(t, a); }
         sendNetScene(s) { __wahost.sendNetScene(s); }
         addToQueue(s) { __wahost.sendNetScene(s); }
+        // 第五批:UI 辅助(输入框读写;当前会话的 WA 名是 getTargetTalker,
+        // getCurrentTalker 为同义别名)
+        getInputText() { return __wahost.getInputText(); }
+        setInputText(t) { return __wahost.setInputText(t); }
+        getCurrentTalker() { return __wahost.getCurrentTalker(); }
     """.trimIndent()
+}
+
+/** 菜单种类标识(菜单收集会话与 add* 登记的对应关系)。 */
+const val MENU_KIND_CHAT = 1
+const val MENU_KIND_HOME = 2
+const val MENU_KIND_CONVERSATION = 3
+
+/** 一次菜单构建中,某插件经 add*MenuItem 登记的一个菜单项(action 为脚本回调对象,点击时才经 PluginHost.dispatchMenuClick 调用)。 */
+class CollectedMenuItem(
+    val pluginId: String,
+    val title: String,
+    val icon: String?,
+    val action: Any?
+)
+
+/**
+ * 菜单收集会话:PluginHost 分发 onCreate* 回调期间挂在该插件的
+ * WaApiBridge 上,add*MenuItem 只在会话内登记;分发结束即摘除。
+ * items 只在分发线程(持 dispatchLock)内读写,无需并发容器。
+ */
+class MenuCollectSession(val kind: Int) {
+    val items: MutableList<CollectedMenuItem> = ArrayList()
 }

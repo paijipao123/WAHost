@@ -44,9 +44,19 @@
 //   sendXmlMsg / sendCipherMsg / sendNoteMsg / sendAppBrandMsg ——
 //        空 talker → false
 //   sendText 三参形态 —— 回调应收到 Boolean(已提交)
-//   compileSnapshot / evalSnapshot / 三个菜单注册 —— 桩调用一次
+//   compileSnapshot / evalSnapshot —— 桩调用一次
 //        (宿主打「未实现」日志即可,不应抛异常)
 //   sendNetScene(null) / addToQueue(null) —— 应被忽略
+// 第五批(UI 界面家族):
+//   三个菜单创建回调 onCreateChatItemMenu / onCreateHomePopMenu /
+//        onCreateConversationItemMenu —— 各登记一个「冒烟测试项」
+//        菜单项,点击回调只打日志;真机手测:长按任意消息 / 主页
+//        右上角 + / 长按会话列表,菜单里应出现该项,点它日志里
+//        应有「菜单项被点击」。runSmokeTests 里在回调外直调
+//        add* 应被宿主忽略并打日志(WA 语义)
+//   getInputText / setInputText —— 读当前输入框再把原值写回
+//        (无害往返),不在聊天页时读到空串属正常
+//   getCurrentTalker —— getTargetTalker 别名,只打日志
 // 任一项 FAIL 或 size=-1 即该接口在真机没通,结合宿主侧
 // WeChatContacts / WeChatMediaSender 的日志行定位。
 // 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
@@ -453,7 +463,8 @@ void runSmokeTests() {
         log("ApiSmokeTest: sendTextCb FAIL " + e);
     }
 
-    // ---- 第四批:快照/菜单桩 + NetScene 直送空参(只应打日志,不抛异常) ----
+    // ---- 第四批:快照桩 + NetScene 直送空参(只应打日志,不抛异常) ----
+    // ---- 第五批:菜单 add* 在创建回调外直调,应被宿主忽略并打日志 ----
     try {
         compileSnapshot("extra/Main.java");
         evalSnapshot("extra/Main.java.bshs");
@@ -462,9 +473,20 @@ void runSmokeTests() {
         addConversationItemMenuItem("自测菜单", conv -> {});
         sendNetScene(null);
         addToQueue(null);
-        log("ApiSmokeTest: 快照/菜单桩与 sendNetScene(null) 已调用(宿主应打未实现/忽略日志)");
+        log("ApiSmokeTest: 快照桩、菜单回调外直调与 sendNetScene(null) 已调用(宿主应打未实现/忽略日志)");
     } catch (Throwable e) {
         log("ApiSmokeTest: stubMisc FAIL " + e);
+    }
+
+    // ---- 第五批:输入框读写(读出原值再原样写回,无害往返) ----
+    try {
+        String inputBefore = getInputText();
+        log("ApiSmokeTest: getInputText -> '" + inputBefore + "' (不在聊天页时为空串属正常)");
+        boolean inputSet = setInputText(inputBefore);
+        log("ApiSmokeTest: setInputText(原值写回) -> " + inputSet);
+        log("ApiSmokeTest: getCurrentTalker -> " + getCurrentTalker());
+    } catch (Throwable e) {
+        log("ApiSmokeTest: inputText FAIL " + e);
     }
 
     try {
@@ -473,6 +495,31 @@ void runSmokeTests() {
     } catch (Throwable e) {
         log("ApiSmokeTest: sendText FAIL " + e);
     }
+}
+
+// ---- 第五批:三个菜单创建回调(宿主在菜单构建时分发) ----
+// 回调里只登记一个测试菜单项,点击回调只打日志,不做任何业务动作;
+// 真机需手动长按消息 / 点主页 + / 长按会话验证菜单项出现与点击日志。
+
+void onCreateChatItemMenu(Object msgInfoBean) {
+    log("ApiSmokeTest: onCreateChatItemMenu 触发 talker=" + msgInfoBean.getTalker());
+    addChatItemMenuItem("冒烟测试项", "info", msg -> {
+        log("ApiSmokeTest: 聊天菜单项被点击 msgId=" + msg.getMsgId());
+    });
+}
+
+void onCreateHomePopMenu() {
+    log("ApiSmokeTest: onCreateHomePopMenu 触发");
+    addHomePopMenuItem("冒烟测试项", "info", () -> {
+        log("ApiSmokeTest: 主页菜单项被点击");
+    });
+}
+
+void onCreateConversationItemMenu(Object conversationBean) {
+    log("ApiSmokeTest: onCreateConversationItemMenu 触发 username=" + conversationBean.getUsername());
+    addConversationItemMenuItem("冒烟测试项", conv -> {
+        log("ApiSmokeTest: 会话菜单项被点击 username=" + conv.getUsername());
+    });
 }
 
 void onHandleMsg(Object msgInfoBean) {

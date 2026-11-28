@@ -26,6 +26,7 @@ import simple.hook.wahost.core.WeChatExtraSender
 import simple.hook.wahost.core.WeChatMediaSender
 import simple.hook.wahost.core.WeChatSender
 import simple.hook.wahost.core.WeChatSnsSender
+import simple.hook.wahost.core.WeChatUiHooks
 import simple.hook.wahost.core.WeChatVoiceSender
 import simple.hook.wahost.core.WeChatXmlMsgSender
 import java.io.File
@@ -966,31 +967,60 @@ class WaApiBridge(
         Logger.w("[$pluginId] evalSnapshot(InputStream) 未实现:WA 快照格式为其闭源引擎私有格式,本次调用已忽略")
     }
 
+    // ===== 第五批:菜单注册(转正) + UI 辅助 =====
+
     /**
-     * addChatItemMenuItem / addHomePopMenuItem /
-     * addConversationItemMenuItem:菜单注册本身只是登记,真正生效还需
-     * 宿主在微信菜单构建处分发 onCreateChatItemMenu /
-     * onCreateHomePopMenu / onCreateConversationItemMenu 三个回调 ——
-     * 该分发挂载点在 HookEntry 的菜单 hook 里,本批未接入,先留桩
-     * 打日志,避免插件因方法不存在直接加载失败。
+     * 当前菜单收集会话:由 PluginHost 在分发 onCreateChatItemMenu /
+     * onCreateHomePopMenu / onCreateConversationItemMenu 期间挂上,
+     * 分发结束即摘除。add*MenuItem 只在会话内登记(WA 文档:在其他
+     * 位置调用会被忽略),登记结果由 PluginHost 收集后交给
+     * WeChatUiHooks 注入微信真实菜单,点击时才回调 action。
      */
+    @Volatile
+    var menuSession: MenuCollectSession? = null
+
+    /** addChatItemMenuItem(title, icon, action):只能在 onCreateChatItemMenu 中调用(WA 文档)。icon 为内置图标名,宿主统一用默认图标(与 WA 现行行为一致)。 */
     fun addChatItemMenuItem(title: String, icon: String, action: Any?) {
-        Logger.w("[$pluginId] addChatItemMenuItem 未实现:菜单回调分发未接入,本次注册已忽略 title=$title")
+        collectMenuItem(MENU_KIND_CHAT, title, icon, action, "addChatItemMenuItem")
     }
 
-    /** addHomePopMenuItem:未实现桩(理由同 addChatItemMenuItem)。 */
+    /** addHomePopMenuItem(title, icon, action):只能在 onCreateHomePopMenu 中调用(WA 文档)。 */
     fun addHomePopMenuItem(title: String, icon: String, action: Any?) {
-        Logger.w("[$pluginId] addHomePopMenuItem 未实现:菜单回调分发未接入,本次注册已忽略 title=$title")
+        collectMenuItem(MENU_KIND_HOME, title, icon, action, "addHomePopMenuItem")
     }
 
-    /** addConversationItemMenuItem:未实现桩(理由同 addChatItemMenuItem)。 */
+    /** addConversationItemMenuItem(title, action):只能在 onCreateConversationItemMenu 中调用(WA 文档);该菜单无图标参数。 */
     fun addConversationItemMenuItem(title: String, action: Any?) {
-        Logger.w("[$pluginId] addConversationItemMenuItem 未实现:菜单回调分发未接入,本次注册已忽略 title=$title")
+        collectMenuItem(MENU_KIND_CONVERSATION, title, null, action, "addConversationItemMenuItem")
     }
+
+    private fun collectMenuItem(kind: Int, title: String, icon: String?, action: Any?, api: String) {
+        val session = menuSession
+        if (session == null || session.kind != kind) {
+            Logger.w("[$pluginId] $api 只能在对应的菜单创建回调中调用,本次登记已忽略 title=$title")
+            return
+        }
+        if (title.isBlank()) {
+            Logger.w("[$pluginId] $api 标题为空,已忽略")
+            return
+        }
+        // WA 文档:同一插件在同一次构建中添加相同标题时只保留第一项
+        if (session.items.any { it.title == title }) return
+        session.items.add(CollectedMenuItem(pluginId, title, icon, action))
+    }
+
+    /** getInputText:读当前聊天页输入框文本(不在聊天页/未捕获到输入框时为空串)。 */
+    fun getInputText(): String = WeChatUiHooks.getInputText()
+
+    /** setInputText:把文本写进当前聊天页输入框(经主线程执行);成功返回 true。 */
+    fun setInputText(text: String): Boolean = WeChatUiHooks.setInputText(text)
 
     // ===== 身份 =====
 
     fun getTargetTalker(): String = CurrentConversation.targetTalker
+
+    /** getCurrentTalker:getTargetTalker 的同义别名(WA 文档名为 getTargetTalker)。 */
+    fun getCurrentTalker(): String = CurrentConversation.targetTalker
     fun getLoginWxid(): String = SelfInfo.wxId
 
     /** getLoginAlias:当前账号微信号(ConfigStorage 键 42);未设置时按 WA 文档回退 wxid。 */

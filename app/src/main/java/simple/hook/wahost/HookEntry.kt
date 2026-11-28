@@ -14,6 +14,7 @@ import simple.hook.wahost.core.Prefs
 import simple.hook.wahost.core.SettingsInjector
 import simple.hook.wahost.core.Targets
 import simple.hook.wahost.core.WeChatSender
+import simple.hook.wahost.core.WeChatUiHooks
 import simple.hook.wahost.plugin.PluginHost
 import java.lang.reflect.Method
 import java.util.Collections
@@ -159,6 +160,10 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         runCatching { CurrentConversation.hook(realLoader) }
             .onFailure { Logger.e("HookEntry: CurrentConversation 挂载失败", it) }
         CurrentConversation.sendIntercept = { text -> PluginHost.dispatchClickSendBtn(text) }
+
+        // UI 家族:三组菜单注入 + 聊天输入框读写(第五批,Targets 已定位完成)
+        runCatching { WeChatUiHooks.hook(realLoader) }
+            .onFailure { Logger.e("HookEntry: WeChatUiHooks 挂载失败", it) }
 
         // 消息分发:MsgInfoStorage 入库方法(主/备两条候选,分发点参考 WeKit WeMessageApi)
         val insertMethods = listOfNotNull(Targets.msgInsertMethod, Targets.msgStorageInsertMethod)

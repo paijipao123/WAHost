@@ -213,6 +213,33 @@ object Targets {
     var payMsgMethod: Method? = null
         private set
 
+    // 菜单注入(第五批 UI 家族,定位全部移植 WeKit features/api/ui 三个 Api;
+    // 挂载与分发在 WeChatUiHooks,注册收集在 PluginHost/WaApiBridge)
+    /** 聊天消息长按菜单构建方法(ChattingItem 建菜单,args[0]=菜单对象,args[1]=条目 View)。 */
+    var chatMenuCreateMethod: Method? = null
+        private set
+    /** 聊天消息长按菜单选中方法(args[0]=android.view.MenuItem)。 */
+    var chatMenuSelectMethod: Method? = null
+        private set
+    /** 主页加号菜单构建方法(PlusSubMenuHelper 组装菜单项列表)。 */
+    var homeMenuAddMethod: Method? = null
+        private set
+    /** 主页加号菜单点击处理方法(args[2]=点击位置)。 */
+    var homeMenuClickMethod: Method? = null
+        private set
+    /** 主页菜单项数据类(字段 String,int,int,int,String 共 5 个)。 */
+    var homeMenuItemDataClass: Class<*>? = null
+        private set
+    /** 主页菜单项包装类(字段 boolean + 数据类)。 */
+    var homeMenuItemWrapperClass: Class<*>? = null
+        private set
+    /** 会话列表长按菜单构建方法(ConversationLongClickListener.onCreateContextMenu)。 */
+    var conversationMenuCreateMethod: Method? = null
+        private set
+    /** 会话列表长按菜单选中方法(args[0]=android.view.MenuItem)。 */
+    var conversationMenuSelectMethod: Method? = null
+        private set
+
     @Volatile
     var resolved = false
         private set
@@ -1178,5 +1205,109 @@ object Targets {
             ).firstOrNull { it.parameterCount >= 1 }
             Logger.i("Targets: 收款消息方法=$payMsgMethod")
         }.onFailure { Logger.w("Targets: 收款消息方法定位失败: $it") }
+
+        // ---- 聊天消息长按菜单(构建 + 选中) ----
+        // 依据:WeKit WeChatMessageContextMenuApi ——
+        //   methodCreateMenu:searchPackages(com.tencent.mm.ui.chatting.viewitems)
+        //     + usingEqStrings("MicroMsg.ChattingItem", "msg is null!");
+        //   methodSelectMenuItem:同包
+        //     + usingEqStrings("MicroMsg.ChattingItem",
+        //       "context item select failed, null dataTag")。
+        runCatching {
+            chatMenuCreateMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.ChattingItem", "msg is null!"),
+                onlyPackages = listOf("com.tencent.mm.ui.chatting.viewitems")
+            ).firstOrNull()
+            Logger.i("Targets: 聊天菜单构建方法=$chatMenuCreateMethod")
+        }.onFailure { Logger.w("Targets: 聊天菜单构建方法定位失败: $it") }
+
+        runCatching {
+            chatMenuSelectMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.ChattingItem", "context item select failed, null dataTag"),
+                onlyPackages = listOf("com.tencent.mm.ui.chatting.viewitems")
+            ).firstOrNull()
+            Logger.i("Targets: 聊天菜单选中方法=$chatMenuSelectMethod")
+        }.onFailure { Logger.w("Targets: 聊天菜单选中方法定位失败: $it") }
+
+        // ---- 主页加号菜单(构建 + 点击 + 菜单项数据/包装类) ----
+        // 依据:WeKit WeHomeScreenPopupMenuApi ——
+        //   methodAddItem:searchPackages(com.tencent.mm.ui)
+        //     + usingEqStrings("MicroMsg.PlusSubMenuHelper",
+        //       "dyna plus config is null, we use default one");
+        //   methodHandleItemClick:同包
+        //     + usingEqStrings("MicroMsg.PlusSubMenuHelper", "processOnItemClick");
+        //   classMenuItemData:同包,字段类型依次含
+        //     (String, int, int, int, String)、fieldCount=5,且有方法
+        //     usingEqStrings("");
+        //   classMenuItemWrapper:同包,字段含 (boolean, 数据类)。
+        runCatching {
+            homeMenuAddMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.PlusSubMenuHelper", "dyna plus config is null, we use default one"),
+                onlyPackages = listOf("com.tencent.mm.ui")
+            ).firstOrNull()
+            Logger.i("Targets: 主页菜单构建方法=$homeMenuAddMethod")
+        }.onFailure { Logger.w("Targets: 主页菜单构建方法定位失败: $it") }
+
+        runCatching {
+            homeMenuClickMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.PlusSubMenuHelper", "processOnItemClick"),
+                onlyPackages = listOf("com.tencent.mm.ui")
+            ).firstOrNull()
+            Logger.i("Targets: 主页菜单点击方法=$homeMenuClickMethod")
+        }.onFailure { Logger.w("Targets: 主页菜单点击方法定位失败: $it") }
+
+        runCatching {
+            val dataName = resolver.findClassNamesByFieldTypes(
+                onlyPackages = listOf("com.tencent.mm.ui"),
+                fieldTypeNames = listOf("java.lang.String", "int", "int", "int", "java.lang.String"),
+                fieldCount = 5,
+                methodEqStrings = setOf("")
+            ).firstOrNull()
+            if (dataName != null) {
+                homeMenuItemDataClass = loader.loadClass(dataName)
+                val wrapperName = resolver.findClassNamesByFieldTypes(
+                    onlyPackages = listOf("com.tencent.mm.ui"),
+                    fieldTypeNames = listOf("boolean", dataName)
+                ).firstOrNull { it != dataName }
+                if (wrapperName != null) homeMenuItemWrapperClass = loader.loadClass(wrapperName)
+                Logger.i("Targets: 主页菜单数据类=$dataName 包装类=$wrapperName")
+            } else {
+                Logger.i("Targets: 主页菜单数据类=null 包装类=null")
+            }
+        }.onFailure { Logger.w("Targets: 主页菜单数据/包装类定位失败: $it") }
+
+        // ---- 会话列表长按菜单(构建 + 选中) ----
+        // 依据:WeKit WeConversationContextMenuApi ——
+        //   methodOnCreateMenu:searchPackages(com.tencent.mm.ui.conversation)
+        //     + usingStrings("MicroMsg.ConversationLongClickListener",
+        //       "onCreateContextMenu, contact is null")(包含匹配,非等值);
+        //   methodOnItemSelected:同包
+        //     + usingStrings("yuanbao_set_top", "yuanbao_set_read",
+        //       "yuanbao_set_no_display")。
+        runCatching {
+            conversationMenuCreateMethod = resolver.findMethods(
+                loader,
+                strings = setOf("MicroMsg.ConversationLongClickListener", "onCreateContextMenu, contact is null"),
+                onlyPackages = listOf("com.tencent.mm.ui.conversation")
+            ).firstOrNull()
+            Logger.i("Targets: 会话菜单构建方法=$conversationMenuCreateMethod")
+        }.onFailure { Logger.w("Targets: 会话菜单构建方法定位失败: $it") }
+
+        runCatching {
+            conversationMenuSelectMethod = resolver.findMethods(
+                loader,
+                strings = setOf("yuanbao_set_top", "yuanbao_set_read", "yuanbao_set_no_display"),
+                onlyPackages = listOf("com.tencent.mm.ui.conversation")
+            ).firstOrNull()
+            Logger.i("Targets: 会话菜单选中方法=$conversationMenuSelectMethod")
+        }.onFailure { Logger.w("Targets: 会话菜单选中方法定位失败: $it") }
     }
 }

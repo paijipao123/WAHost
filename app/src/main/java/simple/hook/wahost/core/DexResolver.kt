@@ -346,6 +346,44 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
     ): String? = findClassNames(strings, onlyPackages, eqStrings, methodStrings, methodEqStrings, methodParamCount).firstOrNull()
 
     /**
+     * 按「字段类型组合」找类(WeKit WeHomeScreenPopupMenuApi 的 classMenuItemData /
+     * classMenuItemWrapper 定位方式):目标类须为 [fieldTypeNames] 中每个类型各
+     * 至少声明一个字段(类型名用描述符名,如 "java.lang.String" / "int" /
+     * "boolean");[fieldCount] 非空时再限定字段总数;[methodEqStrings] 非空时
+     * 要求类内某方法使用这些等值串。ClassMatcher.addFieldForType / fieldCount
+     * 已按 DexKit 2.2.0 AAR 的 javap 输出核对存在。
+     */
+    fun findClassNamesByFieldTypes(
+        onlyPackages: List<String>? = null,
+        fieldTypeNames: List<String>,
+        fieldCount: Int? = null,
+        methodEqStrings: Set<String>? = null
+    ): List<String> {
+        val signature = "clsf|" + (onlyPackages?.joinToString(",") ?: "") + "|" +
+            fieldTypeNames.joinToString(",") + "|" + (fieldCount ?: "") + "|" +
+            (methodEqStrings?.sorted()?.joinToString(",") ?: "")
+        cacheGet("cls", signature)?.let { return it.split("\n").filter { s -> s.isNotEmpty() } }
+        val result = runCatching {
+            bridge.findClass {
+                if (onlyPackages != null) searchPackages(onlyPackages)
+                matcher {
+                    fieldTypeNames.forEach { addFieldForType(it) }
+                    if (fieldCount != null) fieldCount(fieldCount)
+                    if (!methodEqStrings.isNullOrEmpty()) {
+                        methods {
+                            add {
+                                usingEqStrings(methodEqStrings)
+                            }
+                        }
+                    }
+                }
+            }.mapNotNull { runCatching { it.name }.getOrNull() }
+        }.getOrElse { emptyList() }
+        if (result.isNotEmpty()) cachePut("cls", signature, result.joinToString("\n"))
+        return result
+    }
+
+    /**
      * 按「方法返回类型类的特征串」找类(WeKit WeServiceApi.classStorageFeatureService
      * 的定位方式):目标类在 [onlyPackages] 内,且对 [methodReturnEqStrings] 的每一组
      * 等值串,都存在一个方法,其返回类型(类)使用了该组全部等值串。DexKit 的
