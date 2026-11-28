@@ -18,11 +18,13 @@
 // 全部能力只用宿主插件 API:findMemberList / hookAfter / unhook /
 // insertSystemMsg / getString / putString / log / toast。
 // 语法按原版 BeanShell 写(无 lambda、无 ${} 插值),与 WA 魔改运行时有差异,
-// 见本目录 README.md 的兼容性说明。
+// 见本目录 README.md 的兼容性说明。回调不用脚本 class 而用脚本对象
+// (makeRecallCallback + return this):stock BeanShell 在 ART 上生成不了
+// 任何脚本定义类,脚本对象经宿主桥 getInterface 适配成 Proxy 才可靠,
+// 细节见下方回调处的注释。
 // ============================================================
 
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 
@@ -40,9 +42,16 @@ String extractSender(String replaceMsg) {
     return "";
 }
 
-// 解析后回调:拦截撤回
-class RecallCallback implements java.util.function.Consumer {
-    void accept(Object param) {
+// 解析后回调:拦截撤回。
+// 用脚本对象(bsh.This)而不是脚本 class:stock BeanShell 2.0b6 在 ART 上
+// 生成不了任何脚本定义类(生成的是 JVM 字节码,ART 加载不了,报
+// "can't load this type of class file";真机实测与实现什么接口无关,
+// 换成无默认方法的接口同样挂)。脚本对象由宿主桥经 getInterface 适配成
+// java.lang.reflect.Proxy(平台原生机制,不需要生成类)再注册给 hook。
+// accept 里用到的 extractSender / getString / insertSystemMsg / log 等
+// 都定义在插件顶层命名空间,本对象的嵌套命名空间会向上解析到它们。
+makeRecallCallback() {
+    accept(param) {
         try {
             Object resultObj = param.getResult();
             if (!(resultObj instanceof Map)) return;
@@ -81,6 +90,7 @@ class RecallCallback implements java.util.function.Consumer {
             log("防撤回回调异常: " + t);
         }
     }
+    return this;
 }
 
 // 在 findMemberList 的候选里精选 XmlParser 解析入口(命中即停,只 hook 一个):
@@ -130,7 +140,7 @@ void onLoad() {
     }
     Object member = pickXmlParserMethod(members);
     log("XmlParser 候选 " + members.size() + " 个,精选: " + member);
-    Object handle = hookAfter(member, new RecallCallback());
+    Object handle = hookAfter(member, makeRecallCallback());
     if (handle == null) {
         log("XmlParser 挂钩失败,防撤回未生效");
         toast("防撤回:挂钩失败");

@@ -219,13 +219,14 @@ class WaApiBridge(
     // ===== Hook(PluginHookMethod) =====
 
     fun hookBefore(member: Any?, callback: Any?): HookHandle {
-        // 回调可能是真 Consumer,也可能是方言改写后的 Wa* 镜像实例
-        // (脚本类 implements java.util.function.Consumer → WaConsumer),
-        // 统一经 WaAdapters 包装成真 Consumer 再分发;两者都不是则打警告,
-        // 避免回调被静默丢弃还无从排查。
+        // 回调形态统一经 WaAdapters 归一成真 Consumer 再分发:真 Consumer
+        // 实例、Wa* 镜像实例、以及 bsh 脚本对象(bsh.This,经 getInterface
+        // 拿 Proxy 实现 —— 真机上唯一可靠的脚本回调形态,见 WaFn.kt 文件头)。
+        // 都不匹配则打警告,避免回调被静默丢弃还无从排查;bsh 适配过程自身
+        // 的失败原因由 WaAdapters 打日志。
         val consumer = WaAdapters.asConsumer(callback)
         if (callback != null && consumer == null) {
-            Logger.w("[$pluginId] hookBefore 回调类型不支持: ${callback.javaClass.name}")
+            Logger.w("[$pluginId] hookBefore 回调类型不支持/适配失败: ${callback.javaClass.name}")
         }
         return doHook(member) { unhook ->
             object : XC_MethodHook() {
@@ -237,9 +238,10 @@ class WaApiBridge(
     }
 
     fun hookAfter(member: Any?, callback: Any?): HookHandle {
+        // 回调适配同 hookBefore(真 Consumer / Wa* 镜像 / bsh 脚本对象)。
         val consumer = WaAdapters.asConsumer(callback)
         if (callback != null && consumer == null) {
-            Logger.w("[$pluginId] hookAfter 回调类型不支持: ${callback.javaClass.name}")
+            Logger.w("[$pluginId] hookAfter 回调类型不支持/适配失败: ${callback.javaClass.name}")
         }
         return doHook(member) { _ ->
             object : XC_MethodHook() {
@@ -251,9 +253,11 @@ class WaApiBridge(
     }
 
     fun hookReplace(member: Any?, function: Any?): HookHandle {
+        // 回调适配同 hookBefore(真 Function / Wa* 镜像 / bsh 脚本对象,
+        // 脚本对象需在命名空间里定义 apply(param) 方法)。
         val fn = WaAdapters.asFunction(function)
         if (function != null && fn == null) {
-            Logger.w("[$pluginId] hookReplace 回调类型不支持: ${function.javaClass.name}")
+            Logger.w("[$pluginId] hookReplace 回调类型不支持/适配失败: ${function.javaClass.name}")
         }
         return doHook(member) { _ ->
             object : XC_MethodHook() {

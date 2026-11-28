@@ -23,6 +23,7 @@ import simple.hook.wahost.plugin.PluginHost
 import simple.hook.wahost.plugin.PluginInfo
 import simple.hook.wahost.plugin.PluginScanner
 import java.io.File
+import java.util.UUID
 import java.util.zip.ZipInputStream
 
 /**
@@ -234,9 +235,35 @@ object SettingsInjector {
     private fun importPluginZip(activity: Activity, uri: Uri): String {
         val zipName = queryDisplayName(activity, uri) ?: "plugin.zip"
         val root = PluginScanner.privateRoot()
-        runCatching { if (!root.exists()) root.mkdirs() }
-        val staging = File(root.parentFile, ".import_${System.currentTimeMillis()}")
-        if (!staging.mkdirs()) throw IllegalStateException("建不了临时目录")
+        // 临时目录建在插件根的父目录(files/WAHost)下。旧实现在这里真机偶发
+        // "建不了临时目录":父链 mkdirs 的结果被 runCatching 吞掉没校验,
+        // 且目录名只有毫秒级唯一性 —— mkdirs() 对"已存在"也返回 false,
+        // 并发导入/残留目录同名即误报失败,还不带任何路径信息无从排查。
+        // 现在:父链逐级确保存在并校验结果;名字带 UUID 防撞;重试 3 次;
+        // 仍失败则把尝试的完整路径与父目录状态写进日志和异常(Toast 会显示)。
+        if (!root.exists() && !root.mkdirs() && !root.exists()) {
+            throw IllegalStateException("建不了插件目录:${root.absolutePath}")
+        }
+        val stagingParent = root.parentFile
+            ?: throw IllegalStateException("插件目录没有父目录:${root.absolutePath}")
+        if (!stagingParent.exists()) stagingParent.mkdirs()
+        var stagingDir: File? = null
+        var lastAttempt = ""
+        for (attempt in 1..3) {
+            val candidate = File(
+                stagingParent,
+                ".import_${System.currentTimeMillis()}_${UUID.randomUUID()}"
+            )
+            if (candidate.mkdirs() || candidate.isDirectory) {
+                stagingDir = candidate
+                break
+            }
+            lastAttempt = "${candidate.absolutePath}" +
+                "(父目录 exists=${stagingParent.exists()}, canWrite=${stagingParent.canWrite()})"
+            Logger.e("SettingsInjector: 建导入临时目录失败(第 $attempt 次): $lastAttempt")
+        }
+        val staging = stagingDir
+            ?: throw IllegalStateException("建不了临时目录,最后一次尝试: $lastAttempt")
         try {
             val input = activity.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("打不开所选文件")
