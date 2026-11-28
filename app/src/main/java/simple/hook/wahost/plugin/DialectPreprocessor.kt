@@ -91,9 +91,7 @@ object DialectPreprocessor {
     )
 
     fun process(source: String, tag: String): Result {
-        if (!Prefs.getBoolean(Prefs.KEY_DIALECT_PREPROCESS, true)) {
-            return Result(source, false, 0, 0)
-        }
+        // WA 方言兼容常开(用户拍板:不设开关、UI 不露出),恒定预处理。
         return runCatching { Transformer(source, tag).run() }.getOrElse {
             Logger.w("DialectPreprocessor: [$tag] 预处理异常,回退原始源码: $it")
             Result(source, false, 0, 0)

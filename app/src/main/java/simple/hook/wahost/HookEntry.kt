@@ -1,6 +1,7 @@
 package simple.hook.wahost
 
 import de.robv.android.xposed.IXposedHookLoadPackage
+import de.robv.android.xposed.IXposedHookZygoteInit
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.callbacks.XC_LoadPackage
@@ -31,7 +32,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * classLoader(补丁版)定位与 hook,故 handleLoadPackage 只挂 onCreate 延迟初始化。
  * 所有初始化只在微信主进程进行。
  */
-class HookEntry : IXposedHookLoadPackage {
+class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
 
     companion object {
         private const val PKG_WECHAT = "com.tencent.mm"
@@ -74,6 +75,22 @@ class HookEntry : IXposedHookLoadPackage {
             "HookEntry: 真实入库参数实证 method=$method 尾部参数=" +
                 args.drop(1).joinToString(prefix = "[", postfix = "]") { "$it" }
         )
+    }
+
+    /**
+     * 框架在 zygote 阶段直给的模块 APK 路径(StartupParam.modulePath)是唯一
+     * 不经 PackageManager / codeSource / classLoader 推断的权威来源 —— 移植
+     * WeKit 的 Xp51HookEntry 做法(其 initZygote 把 modulePath 存静态字段,
+     * 后续 NativeLoader 据此 System.load 已安装目录的 libdexkit.so)。
+     * v14 真机实证:LSPosed 内存加载下 codeSource 为 null、包不可见 PM 抛
+     * NameNotFoundException,旧四级兜底全灭,故本轮以此为第一级(见 DexResolver)。
+     * initZygote 在每个进程 fork 前的 zygote 内执行,只做赋值,不做其他事。
+     */
+    override fun initZygote(startupParam: IXposedHookZygoteInit.StartupParam?) {
+        val path = startupParam?.modulePath
+        if (!path.isNullOrEmpty()) {
+            DexResolver.frameworkModulePath = path
+        }
     }
 
     override fun handleLoadPackage(lpparam: XC_LoadPackage.LoadPackageParam) {
@@ -189,13 +206,10 @@ class HookEntry : IXposedHookLoadPackage {
         runCatching { SettingsInjector.hook(realLoader) }
             .onFailure { Logger.e("HookEntry: 设置页注入失败", it) }
 
-        // 加载插件
-        if (Prefs.getBoolean(Prefs.KEY_PLUGINS, true)) {
-            PluginHost.init(realLoader, resolver)
-            runCatching { PluginHost.loadAll() }
-                .onFailure { Logger.e("HookEntry: 插件加载失败", it) }
-        } else {
-            Logger.i("HookEntry: 插件系统总开关关闭,跳过加载")
-        }
+        // 加载插件:模块被 LSPosed 加载即全开,不设总开关门控(用户拍板:
+        // 不想用的人会在 LSPosed 里停用模块,不会跑来点关闭)。
+        PluginHost.init(realLoader, resolver)
+        runCatching { PluginHost.loadAll() }
+            .onFailure { Logger.e("HookEntry: 插件加载失败", it) }
     }
 }

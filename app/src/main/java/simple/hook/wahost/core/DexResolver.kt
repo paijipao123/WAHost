@@ -66,30 +66,65 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         }
 
         /**
+         * 框架在 zygote 阶段直给的模块 APK 路径,由 HookEntry.initZygote
+         * 写入(移植 WeKit Xp51HookEntry 的 modulePath 静态字段做法)。
+         * 这是唯一不经推断的权威来源,作 [moduleApkPath] 的第一级。
+         */
+        @Volatile
+        @JvmStatic
+        var frameworkModulePath: String? = null
+
+        /**
          * 取模块 APK 路径(在宿主进程内调用,不能只依赖 PackageManager):
          *
-         * v12 为隐藏桌面图标删掉 MainActivity 唯一的 intent-filter 后,
-         * Android 11+ 包可见性规则下模块包对微信进程不可见,
-         * getApplicationInfo(模块包名) 抛 NameNotFoundException,曾导致
-         * libdexkit.so 加载失败、DexKit 定位全灭(v12/v13 真机实锤)。
-         * 清单已加回 MAIN+DEFAULT intent-filter 恢复可见性(PM 路线复活),
-         * 这里再做四级兜底,前两级完全不经 PM:
-         * 1. 模块自身类(DexResolver)的 codeSource —— 模块类由 Xposed 的
-         *    模块 classLoader 从模块 APK 加载,其 codeSource 位置即 APK;
-         * 2. Xposed 入口类(HookEntry)的 codeSource(按类名反射取,避免
-         *    core 反向 import 入口类成环;与 1 同源不同类,防单个为 null);
-         * 3. 原 PackageManager 路线(NameNotFoundException 吃掉继续走);
-         * 4. 模块 classLoader 的 DexPathList 描述里挑含模块包名的条目。
+         * 历史教训:v12 为隐藏桌面图标删掉 MainActivity 唯一的 intent-filter
+         * 后,包可见性规则下模块包对微信进程不可见,getApplicationInfo(模块
+         * 包名)抛 NameNotFoundException。v14 第一轮四级兜底真机全灭:
+         * codeSource 两级为 null(LSPosed 内存加载不设 codeSource)、PM 仍
+         * NameNotFoundException(MAIN+DEFAULT 不足以恢复可见性,v11 时代靠
+         * 的是 MAIN+LAUNCHER)、classLoader.toString 解析无果。
+         *
+         * 第二轮五级兜底(按可靠性排序):
+         * 1. **框架直给**:HookEntry.initZygote 存下的 StartupParam.modulePath
+         *    (WeKit 同款路线,它据此 System.load 已安装目录的 libdexkit.so,
+         *    在同类 LSPosed 环境真机可用);
+         * 2. **「/data/app」文件系统直扫**:安装布局固定为
+         *    /data/app/<pkg>-<rand>/base.apk 或
+         *    /data/app/~~<rand>/<pkg>-<rand>/base.apk,目录名含模块包名即
+         *    命中;微信进程对 /data/app 通常可读,不依赖任何框架 API;
+         * 3. **pathList 反射**:BaseDexClassLoader.pathList → dexElements →
+         *    Element 的 file(旧)/path(新)字段,挑含模块包名者,次选以
+         *    .apk 结尾且存在者(模块 classLoader 的条目只可能是模块 APK;
+         *    内存加载时字段为 null,本级落空属正常);
+         * 4. **codeSource 两级**(DexResolver 自身类 + HookEntry 类):其他
+         *    框架/环境下可能有效,保留;
+         * 5. **PackageManager** 垫底(NameNotFoundException 吃掉)。
          * 每级未命中打 W 日志,命中打 I 日志注明来源。
          */
         @JvmStatic
         fun moduleApkPath(): String? {
+            frameworkModulePath?.takeIf { File(it).isFile }?.let {
+                Logger.i("DexResolver: 模块 APK 路径来源=framework(initZygote): $it")
+                return it
+            }
+            Logger.w("DexResolver: 模块 APK 路径第 1 级(框架直给 modulePath)未命中")
+
+            scanDataApp()?.let {
+                Logger.i("DexResolver: 模块 APK 路径来源=/data/app 直扫: $it")
+                return it
+            }
+            Logger.w("DexResolver: 模块 APK 路径第 2 级(/data/app 直扫)未命中")
+
+            pathListApkPath()?.let {
+                Logger.i("DexResolver: 模块 APK 路径来源=pathList 反射: $it")
+                return it
+            }
+            Logger.w("DexResolver: 模块 APK 路径第 3 级(pathList 反射)未命中")
+
             codeSourcePath(DexResolver::class.java)?.let {
                 Logger.i("DexResolver: 模块 APK 路径来源=codeSource(DexResolver): $it")
                 return it
             }
-            Logger.w("DexResolver: 模块 APK 路径第 1 级(DexResolver codeSource)未命中")
-
             runCatching { Class.forName("simple.hook.wahost.HookEntry") }
                 .getOrNull()
                 ?.let { codeSourcePath(it) }
@@ -97,27 +132,107 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                     Logger.i("DexResolver: 模块 APK 路径来源=codeSource(HookEntry): $it")
                     return it
                 }
-            Logger.w("DexResolver: 模块 APK 路径第 2 级(HookEntry codeSource)未命中")
+            Logger.w("DexResolver: 模块 APK 路径第 4 级(codeSource)未命中")
 
             val pmPath = runCatching {
                 hostApp()?.packageManager
                     ?.getApplicationInfo(Prefs.MODULE_PKG, 0)?.sourceDir
             }.onFailure {
-                Logger.w("DexResolver: 模块 APK 路径第 3 级(PackageManager)失败: $it")
+                Logger.w("DexResolver: 模块 APK 路径第 5 级(PackageManager)失败: $it")
             }.getOrNull()?.takeIf { File(it).isFile }
             if (pmPath != null) {
                 Logger.i("DexResolver: 模块 APK 路径来源=PackageManager: $pmPath")
                 return pmPath
             }
-            Logger.w("DexResolver: 模块 APK 路径第 3 级(PackageManager)未命中")
-
-            classLoaderDexPath()?.let {
-                Logger.i("DexResolver: 模块 APK 路径来源=classLoader(dexPath): $it")
-                return it
-            }
-            Logger.w("DexResolver: 模块 APK 路径四级兜底全部未命中")
+            Logger.w("DexResolver: 模块 APK 路径五级兜底全部未命中")
             return null
         }
+
+        /**
+         * /data/app 直扫:递归两层找目录名含模块包名的安装目录,取其
+         * base.apk(须存在且可读)。命中即返回绝对路径。
+         */
+        private fun scanDataApp(): String? = runCatching {
+            val top = File("/data/app").listFiles()?.filter { it.isDirectory }
+                ?: return@runCatching null
+            var hit: String? = null
+            // 布局一:/data/app/<pkg>-<rand>/base.apk
+            for (dir in top) {
+                if (dir.name.contains(Prefs.MODULE_PKG)) {
+                    val apk = File(dir, "base.apk")
+                    if (apk.isFile && apk.canRead()) {
+                        hit = apk.absolutePath
+                        break
+                    }
+                }
+            }
+            // 布局二:/data/app/~~<rand>/<pkg>-<rand>/base.apk
+            if (hit == null) {
+                for (dir in top) {
+                    val subs = dir.listFiles()?.filter { it.isDirectory } ?: continue
+                    for (sub in subs) {
+                        if (sub.name.contains(Prefs.MODULE_PKG)) {
+                            val apk = File(sub, "base.apk")
+                            if (apk.isFile && apk.canRead()) {
+                                hit = apk.absolutePath
+                                break
+                            }
+                        }
+                    }
+                    if (hit != null) break
+                }
+            }
+            hit
+        }.getOrNull()
+
+        /** 沿类层次找字段(含父类),找不到返回 null。 */
+        private fun findFieldUp(cls: Class<*>, name: String): java.lang.reflect.Field? {
+            var c: Class<*>? = cls
+            while (true) {
+                val cur = c ?: break
+                runCatching { return cur.getDeclaredField(name) }
+                c = cur.superclass
+            }
+            return null
+        }
+
+        /** 读一个 classLoader 的 pathList 字段值(无此字段/读失败返回 null)。 */
+        private fun readPathList(loader: ClassLoader): Any? = runCatching {
+            val f = findFieldUp(loader.javaClass, "pathList") ?: return@runCatching null
+            f.isAccessible = true
+            f.get(loader)
+        }.getOrNull()
+
+        /**
+         * pathList 反射取模块 APK:从模块 classLoader 沿父链找 pathList
+         * 字段,读 dexElements 数组,逐个取 Element 的 file(旧版)或
+         * path(Android 13+)字段。替代旧的 classLoader.toString 正则解析。
+         */
+        private fun pathListApkPath(): String? = runCatching {
+            var cl: ClassLoader? = DexResolver::class.java.classLoader
+                ?: return@runCatching null
+            var pathList: Any? = null
+            while (cl != null && pathList == null) {
+                val curCl: ClassLoader = cl
+                pathList = readPathList(curCl)
+                if (pathList == null) cl = curCl.parent
+            }
+            val pl = pathList ?: return@runCatching null
+            val elementsField = findFieldUp(pl.javaClass, "dexElements")
+                ?: return@runCatching null
+            elementsField.isAccessible = true
+            val elements = elementsField.get(pl) as? Array<*> ?: return@runCatching null
+            val paths = elements.mapNotNull { el ->
+                if (el == null) return@mapNotNull null
+                val f = findFieldUp(el.javaClass, "file")
+                    ?: findFieldUp(el.javaClass, "path")
+                    ?: return@mapNotNull null
+                f.isAccessible = true
+                (f.get(el) as? File)?.absolutePath
+            }
+            paths.firstOrNull { it.contains(Prefs.MODULE_PKG) && File(it).isFile }
+                ?: paths.firstOrNull { it.endsWith(".apk") && File(it).isFile }
+        }.getOrNull()
 
         /** 类的 codeSource 位置路径(要求是已存在的文件,否则视为未命中)。 */
         private fun codeSourcePath(cls: Class<*>): String? = runCatching {
@@ -125,18 +240,6 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
             val path = runCatching { File(loc.toURI()).absolutePath }
                 .getOrElse { loc.path.orEmpty() }
             path.takeIf { it.isNotEmpty() && File(it).isFile }
-        }.getOrNull()
-
-        /**
-         * 从模块 classLoader 的描述里挑模块 APK:BaseDexClassLoader.toString
-         * 含 DexPathList 全部条目,形如 zip file "/data/app/~~xx/
-         * simple.hook.wahost-yy==/base.apk",取引号内含模块包名且存在者。
-         */
-        private fun classLoaderDexPath(): String? = runCatching {
-            val desc = DexResolver::class.java.classLoader?.toString() ?: return null
-            Regex("\"([^\"]+)\"").findAll(desc)
-                .map { it.groupValues[1] }
-                .firstOrNull { it.contains(Prefs.MODULE_PKG) && File(it).isFile }
         }.getOrNull()
 
         fun hostApp(): android.app.Application? = runCatching {
