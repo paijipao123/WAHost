@@ -32,15 +32,31 @@
             android:resource="@xml/xposed_init" />
 
         <!--
-          模块设置页:不带 LAUNCHER intent-filter,桌面不显示图标。
-          只能从微信内「设置 → WAHost 插件管理 → 打开模块设置页」以显式组件名
-          (setClassName)跨进程拉起,故 exported 保持 true;显式启动不依赖
-          intent-filter。模块在 LSPosed 管理器中的显示由上方 xposedmodule
-          meta-data 决定,不受此影响。
+          桩 Activity:只带 MAIN + DEFAULT 的 intent-filter,不带 LAUNCHER,
+          桌面不显示图标(桌面只索引 LAUNCHER 类别)。模块已无独立设置页:
+          MainActivity 只是个桩(弹 Toast 即关闭,不成页、不作入口),唯一
+          管理入口是微信内「设置 → WAHost 插件管理」弹窗(SettingsInjector,
+          同进程)。桩保留 exported=true 仅为让组件可被显式拉起时正常
+          应答,无任何页面功能。模块在 LSPosed 管理器中的显示由上方
+          xposedmodule meta-data 决定,不受此影响。
+
+          为什么必须保留这条 intent-filter(v13 教训):Android 11+ 包可见性
+          规则下,组件上一个 intent-filter 都没有的包对其他应用不可见,
+          微信进程里 PackageManager 按模块包名查 getPackageInfo /
+          getApplicationInfo 会抛 NameNotFoundException。v12 为隐藏图标把
+          intent-filter 整个删掉后,DexResolver 在微信进程内取模块 APK
+          路径失败 → libdexkit.so 加载失败 → DexKit 定位全灭、防撤回失效。
+          MAIN+DEFAULT 能恢复包可见性,又不会上桌面。DexResolver 侧另有
+          codeSource 多级兜底,不再单点依赖 PM(见 DexResolver.moduleApkPath)。
         -->
         <activity
             android:name=".ui.MainActivity"
-            android:exported="true" />
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
 
     </application>
 

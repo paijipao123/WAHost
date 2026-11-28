@@ -45,8 +45,7 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
             }
             return runCatching {
                 val app = hostApp() ?: return false
-                val ai = app.packageManager.getApplicationInfo(Prefs.MODULE_PKG, 0)
-                val apkPath = ai.sourceDir ?: return false
+                val apkPath = moduleApkPath() ?: return false
                 val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: return false
                 val outFile = File(app.cacheDir, "libdexkit.so")
                 ZipFile(apkPath).use { zip ->
@@ -65,6 +64,80 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 false
             }
         }
+
+        /**
+         * 取模块 APK 路径(在宿主进程内调用,不能只依赖 PackageManager):
+         *
+         * v12 为隐藏桌面图标删掉 MainActivity 唯一的 intent-filter 后,
+         * Android 11+ 包可见性规则下模块包对微信进程不可见,
+         * getApplicationInfo(模块包名) 抛 NameNotFoundException,曾导致
+         * libdexkit.so 加载失败、DexKit 定位全灭(v12/v13 真机实锤)。
+         * 清单已加回 MAIN+DEFAULT intent-filter 恢复可见性(PM 路线复活),
+         * 这里再做四级兜底,前两级完全不经 PM:
+         * 1. 模块自身类(DexResolver)的 codeSource —— 模块类由 Xposed 的
+         *    模块 classLoader 从模块 APK 加载,其 codeSource 位置即 APK;
+         * 2. Xposed 入口类(HookEntry)的 codeSource(按类名反射取,避免
+         *    core 反向 import 入口类成环;与 1 同源不同类,防单个为 null);
+         * 3. 原 PackageManager 路线(NameNotFoundException 吃掉继续走);
+         * 4. 模块 classLoader 的 DexPathList 描述里挑含模块包名的条目。
+         * 每级未命中打 W 日志,命中打 I 日志注明来源。
+         */
+        @JvmStatic
+        fun moduleApkPath(): String? {
+            codeSourcePath(DexResolver::class.java)?.let {
+                Logger.i("DexResolver: 模块 APK 路径来源=codeSource(DexResolver): $it")
+                return it
+            }
+            Logger.w("DexResolver: 模块 APK 路径第 1 级(DexResolver codeSource)未命中")
+
+            runCatching { Class.forName("simple.hook.wahost.HookEntry") }
+                .getOrNull()
+                ?.let { codeSourcePath(it) }
+                ?.let {
+                    Logger.i("DexResolver: 模块 APK 路径来源=codeSource(HookEntry): $it")
+                    return it
+                }
+            Logger.w("DexResolver: 模块 APK 路径第 2 级(HookEntry codeSource)未命中")
+
+            val pmPath = runCatching {
+                hostApp()?.packageManager
+                    ?.getApplicationInfo(Prefs.MODULE_PKG, 0)?.sourceDir
+            }.onFailure {
+                Logger.w("DexResolver: 模块 APK 路径第 3 级(PackageManager)失败: $it")
+            }.getOrNull()?.takeIf { File(it).isFile }
+            if (pmPath != null) {
+                Logger.i("DexResolver: 模块 APK 路径来源=PackageManager: $pmPath")
+                return pmPath
+            }
+            Logger.w("DexResolver: 模块 APK 路径第 3 级(PackageManager)未命中")
+
+            classLoaderDexPath()?.let {
+                Logger.i("DexResolver: 模块 APK 路径来源=classLoader(dexPath): $it")
+                return it
+            }
+            Logger.w("DexResolver: 模块 APK 路径四级兜底全部未命中")
+            return null
+        }
+
+        /** 类的 codeSource 位置路径(要求是已存在的文件,否则视为未命中)。 */
+        private fun codeSourcePath(cls: Class<*>): String? = runCatching {
+            val loc = cls.protectionDomain?.codeSource?.location ?: return null
+            val path = runCatching { File(loc.toURI()).absolutePath }
+                .getOrElse { loc.path.orEmpty() }
+            path.takeIf { it.isNotEmpty() && File(it).isFile }
+        }.getOrNull()
+
+        /**
+         * 从模块 classLoader 的描述里挑模块 APK:BaseDexClassLoader.toString
+         * 含 DexPathList 全部条目,形如 zip file "/data/app/~~xx/
+         * simple.hook.wahost-yy==/base.apk",取引号内含模块包名且存在者。
+         */
+        private fun classLoaderDexPath(): String? = runCatching {
+            val desc = DexResolver::class.java.classLoader?.toString() ?: return null
+            Regex("\"([^\"]+)\"").findAll(desc)
+                .map { it.groupValues[1] }
+                .firstOrNull { it.contains(Prefs.MODULE_PKG) && File(it).isFile }
+        }.getOrNull()
 
         fun hostApp(): android.app.Application? = runCatching {
             Class.forName("android.app.ActivityThread")

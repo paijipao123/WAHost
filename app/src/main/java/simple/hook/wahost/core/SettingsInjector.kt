@@ -18,6 +18,7 @@ import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.Menu
@@ -108,12 +109,18 @@ object SettingsInjector {
         }.onFailure { Logger.w("SettingsInjector: 挂载失败: $it") }
     }
 
-    /** 插件管理弹窗:列出全部插件,可启停,可打开插件设置,可导入插件,可打开模块设置页。 */
+    /**
+     * 插件管理弹窗(模块唯一管理入口,独立设置页已砍):宿主总开关
+     * (插件系统 / WA 方言兼容)、插件列表启停、插件设置、导入插件。
+     */
     private fun showPluginManager(activity: Activity) {
         val ctx = activity
         fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
         val pal = UiPalette(isNightMode(ctx))
         var dialog: Dialog? = null
+        // 总开关读写走 Prefs(与旧设置页同一存储);Prefs 写需要模块 Context,
+        // 微信进程里先引导一次(见 ensureModulePrefs)
+        ensureModulePrefs(ctx)
 
         // 全自定义布局:不再用 AlertDialog 的标题/按钮区 —— 系统灰带与自定义内容
         // 三截颜色对不上、外壳直角内卡圆角,真机看着割裂。整窗一个圆角 14dp 底,
@@ -128,23 +135,47 @@ object SettingsInjector {
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(pal.textPrimary)
-            setPadding(dp(16), dp(16), dp(16), 0)
+            setPadding(dp(16), dp(14), dp(16), 0)
         })
-        // 一行简短说明(裸路径只留在模块设置页,弹窗里不显示)
+        // 一行简短说明(目录路径不在弹窗里显示)
         root.addView(TextView(ctx).apply {
             text = "启停立即生效;点「设置」打开插件设置。"
             textSize = 12f
             setTextColor(pal.textSecondary)
-            setPadding(dp(16), dp(6), dp(16), dp(12))
+            setPadding(dp(16), dp(6), dp(16), dp(10))
         })
 
-        // 中部可滚动区:导入行 + 插件列表卡片,左右边距统一 16dp
+        // 中部可滚动区:总开关卡 + 导入行 + 插件列表卡片,左右边距统一 16dp
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(16))
+            setPadding(dp(16), 0, dp(16), dp(14))
         }
-        // 导入入口:与插件列表同款的卡片行 —— 左侧绿色圆形加号、文字用微信绿,
-        // 不再整块亮绿填充(点击行为与旧按钮完全一致)
+        // 宿主总开关卡(原独立设置页的两项,搬进弹窗顶部):读写与旧设置页
+        // 完全同路 —— Prefs 同两个 key、同默认值;插件系统为下次微信启动
+        // 生效,方言兼容在下次加载插件时生效(与旧设置页语义一致)。
+        val settingsCard = cardLayout(ctx, pal)
+        settingsCard.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(10) }
+        settingsCard.addView(globalSwitchRow(
+            ctx, pal,
+            title = "插件系统",
+            desc = "关闭后微信启动时不加载任何插件",
+            checked = Prefs.getBoolean(Prefs.KEY_PLUGINS, true),
+            onChange = { Prefs.setBoolean(Prefs.KEY_PLUGINS, it) }
+        ))
+        settingsCard.addView(rowDivider(ctx, pal, insetDp = 0, color = pal.dividerInner))
+        settingsCard.addView(globalSwitchRow(
+            ctx, pal,
+            title = "WA 方言兼容",
+            desc = "加载插件时自动转换 WA 方言的 lambda 与 \${} 插值",
+            checked = Prefs.getBoolean(Prefs.KEY_DIALECT_PREPROCESS, true),
+            onChange = { Prefs.setBoolean(Prefs.KEY_DIALECT_PREPROCESS, it) }
+        ))
+        content.addView(settingsCard)
+        // 导入入口:与插件列表同款的卡片行 —— 左侧深绿圆角方块加号徽标
+        // (低调,不用亮绿圆)、文字用微信绿,不再整块亮绿填充
+        // (点击行为与旧按钮完全一致)
         val importRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -152,7 +183,7 @@ object SettingsInjector {
             foreground = rippleDrawable(ctx)
             isClickable = true
             isFocusable = true
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(10) }
@@ -174,8 +205,8 @@ object SettingsInjector {
             }
         }
         importRow.addView(View(ctx).apply {
-            background = PlusBadgeDrawable(GREEN)
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+            background = PlusBadgeDrawable(BADGE_GREEN, dp(7).toFloat())
+            layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply {
                 marginEnd = dp(10)
             }
         })
@@ -206,19 +237,21 @@ object SettingsInjector {
             })
         }
         entries.forEachIndexed { index, entry ->
-            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 52, color = pal.dividerInner))
+            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 46, color = pal.dividerInner))
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
+                setPadding(0, dp(8), 0, dp(8))
             }
             row.addView(avatarView(ctx, entry.info.name))
             val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             col.addView(TextView(ctx).apply {
                 text = entry.info.name
-                textSize = 16f
+                textSize = 15f
                 typeface = Typeface.DEFAULT_BOLD
                 setTextColor(pal.textPrimary)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             })
             col.addView(TextView(ctx).apply {
                 val parts = listOfNotNull(
@@ -230,7 +263,10 @@ object SettingsInjector {
                 text = parts.joinToString(" · ")
                 textSize = 12f
                 setTextColor(pal.textSecondary)
-                setPadding(0, dp(3), 0, 0)
+                setPadding(0, dp(2), 0, 0)
+                // 副标题单行省略,不许折行把行高撑乱
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             })
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -296,28 +332,6 @@ object SettingsInjector {
             )
             setOnClickListener { dialog?.dismiss() }
         })
-        buttonRow.addView(TextView(ctx).apply {
-            text = "打开模块设置页"
-            textSize = 14f
-            setTextColor(GREEN)
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            applyRippleBackground(ctx)
-            setPadding(dp(12), 0, dp(12), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setOnClickListener {
-                runCatching {
-                    val intent = android.content.Intent()
-                    intent.setClassName(Prefs.MODULE_PKG, "simple.hook.wahost.ui.MainActivity")
-                    intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                    ctx.startActivity(intent)
-                }
-                dialog?.dismiss()
-            }
-        })
         root.addView(buttonRow)
 
         val dlg = Dialog(ctx)
@@ -326,7 +340,7 @@ object SettingsInjector {
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.show()
         dlg.window?.setLayout(
-            (ctx.resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         dialog = dlg
@@ -334,15 +348,18 @@ object SettingsInjector {
 
     // ---- 管理弹窗视觉辅助(对标微信设置页:浅灰底 + 圆角卡片,跟随夜间模式) ----
     // 本类运行在微信进程内,拿不到模块自身的资源,故颜色全部代码内按 uiMode 取值,
-    // 不引用 R;与模块设置页 MainActivity 共用同一套色板数值。
+    // 不引用 R。
 
     private val GREEN: Int = 0xFF07C160.toInt()
     private val GREEN_PRESSED: Int = 0xFF06AD56.toInt()
     private val GREEN_TRACK: Int = 0x8007C160.toInt()
     private val GREEN_CHIP_FILL: Int = 0x1A07C160.toInt()
-    // 头像底色:只在 3 个低饱和深色调里按名散列选,深色模式下不刺眼
+    // 导入徽标底色:压暗的绿,配圆角方块,不用亮绿圆那么跳
+    private val BADGE_GREEN: Int = 0xFF2E7D4F.toInt()
+    // 头像底色:6 个低饱和色调,按名 FNV-1a 散列选(见 avatarColorIndex)
     private val AVATAR_COLORS = intArrayOf(
-        0xFF3E7C59.toInt(), 0xFF3F5C82.toInt(), 0xFF6B6B6B.toInt()
+        0xFF3E7C59.toInt(), 0xFF7A5C3E.toInt(), 0xFF3F5C82.toInt(),
+        0xFF5E4A7A.toInt(), 0xFF7A4453.toInt(), 0xFF606060.toInt()
     )
 
     private class UiPalette(night: Boolean) {
@@ -393,13 +410,26 @@ object SettingsInjector {
         setPadding(dp(ctx, 16), dp(ctx, 4), dp(ctx, 16), dp(ctx, 4))
     }
 
-    /** 圆角方形首字母头像块(微信头像同款形态):底色按插件名散列,只在克制的深色调里选,同名同色。 */
+    /**
+     * 头像配色下标:对插件名做 FNV-1a 散列再取模。旧实现用 String.hashCode
+     * 对 3 取模,内置三个插件(消息防撤回 / API扩容冒烟自测 / Dex桥自测)
+     * 恰好全撞在同一格绿色上;FNV-1a 分布均匀得多,三者分别落 0 / 3 / 2,互不相同。
+     */
+    private fun avatarColorIndex(name: String): Int {
+        var h = 2166136261L
+        for (c in name) {
+            h = (h xor c.code.toLong()) * 16777619L and 0xFFFFFFFFL
+        }
+        return (h % AVATAR_COLORS.size).toInt()
+    }
+
+    /** 圆角方形首字母头像块(微信头像同款形态):底色按插件名散列在低饱和色板里选,同名同色。 */
     private fun avatarView(ctx: Context, name: String): TextView {
         val initial = name.trim().firstOrNull()?.toString() ?: "?"
-        val color = AVATAR_COLORS[(name.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
+        val color = AVATAR_COLORS[avatarColorIndex(name)]
         return TextView(ctx).apply {
             text = initial
-            textSize = 15f
+            textSize = 14f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
@@ -408,10 +438,68 @@ object SettingsInjector {
                 cornerRadius = dp(ctx, 6).toFloat()
                 setColor(color)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)).apply {
-                marginEnd = dp(ctx, 12)
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 36), dp(ctx, 36)).apply {
+                marginEnd = dp(ctx, 10)
             }
         }
+    }
+
+    /** 宿主总开关行:标题 + 一行说明 + 原生开关(弹窗内不用 SwitchCompat,着色同插件行)。 */
+    private fun globalSwitchRow(
+        ctx: Context,
+        pal: UiPalette,
+        title: String,
+        desc: String,
+        checked: Boolean,
+        onChange: (Boolean) -> Unit
+    ): LinearLayout {
+        fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+        val row = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(10))
+        }
+        val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(TextView(ctx).apply {
+            text = title
+            textSize = 15f
+            setTextColor(pal.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        col.addView(TextView(ctx).apply {
+            text = desc
+            textSize = 12f
+            setTextColor(pal.textSecondary)
+            setPadding(0, dp(2), 0, 0)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        })
+        row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(Switch(ctx).apply {
+            isChecked = checked
+            styleSwitch(this, pal)
+            setOnCheckedChangeListener { _, v -> onChange(v) }
+        })
+        return row
+    }
+
+    /**
+     * Prefs 写入需要模块进程的 Context(旧设置页在 onCreate 里塞的
+     * applicationContext);微信进程里 appContext 为 null 时 setBoolean
+     * 会静默不写。这里用 createPackageContext 取模块自己的 Context 补上,
+     * 仍走 Prefs 同一文件同一批 key,不另设存储。取不到只记日志:
+     * 开关照常按 XSharedPreferences 的现值显示,写入失败保持 Prefs 原有
+     * 的静默语义(与它在微信进程一直的行为一致)。
+     */
+    private fun ensureModulePrefs(ctx: Context) {
+        if (Prefs.appContext != null) return
+        runCatching {
+            Prefs.appContext = ctx.createPackageContext(
+                Prefs.MODULE_PKG, Context.CONTEXT_IGNORE_SECURITY
+            )
+            Prefs.reload()
+        }.onFailure { Logger.w("SettingsInjector: 取模块 Context 失败,总开关写入可能不生效: $it") }
     }
 
     /** 卡内分割线:1px 细线,左缩进与文字起点对齐。 */
@@ -443,8 +531,11 @@ object SettingsInjector {
         }
     }
 
-    /** 绿色圆形加号徽标(导入行左侧):纯代码绘制,不依赖任何图片资源。 */
-    private class PlusBadgeDrawable(private val bgColor: Int) : Drawable() {
+    /** 深绿圆角方块加号徽标(导入行左侧):纯代码绘制,不依赖任何图片资源。 */
+    private class PlusBadgeDrawable(
+        private val bgColor: Int,
+        private val cornerRadius: Float
+    ) : Drawable() {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         override fun draw(canvas: Canvas) {
@@ -454,7 +545,10 @@ object SettingsInjector {
             val r = minOf(b.width(), b.height()) / 2f
             paint.style = Paint.Style.FILL
             paint.color = bgColor
-            canvas.drawCircle(cx, cy, r, paint)
+            canvas.drawRoundRect(
+                b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(),
+                cornerRadius, cornerRadius, paint
+            )
             paint.style = Paint.Style.STROKE
             paint.color = Color.WHITE
             paint.strokeWidth = r * 0.24f

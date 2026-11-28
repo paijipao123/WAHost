@@ -66,7 +66,7 @@
 
 全局变量：`hostContext`、`hostVerName`、`hostVerCode`、`hostVerClient`（空串）、`moduleVer`、`cacheDir`、`pluginDir`、`pluginId`、`pluginName`、`pluginAuthor`、`pluginVersion`、`pluginUpdateTime`、`myWxId`。
 
-回调：`onLoad`、`onUnload`、`onHandleMsg(Object msgInfoBean)`、`onClickSendBtn(String)`、`onMemberChange(type, groupWxid, userWxid, userName)`、`onNewFriend(wxid, ticket, scene, JSONObject info)`、`openSettings`。
+回调：`onLoad`、`onUnload`、`onHandleMsg(Object msgInfoBean)`、`onClickSendBtn(String)`、`onMemberChange(type, groupWxid, userWxid, userName)`、`onNewFriend(wxid, ticket, scene, JSONObject info)`、`onRecvPayMsg(payMsgBean)`（收款分发方法挂钩，payMsgBean 为 WA 同名类 `me.hd.wauxv.data.bean.PayMsgBean`：username/displayName/fee/timestamp/status/statusDesc，字段按类型+声明顺序反射抓取，同 WeKit）、`openSettings`。
 
 `msgInfoBean`（类名与 WA 一致：`me.hd.wauxv.data.bean.MsgInfoBean`）：`getMsgId/getMsgSvrId/getType/getCreateTime/getTalker/getSendTalker/getSender/getContent/getMsgSource/getAtUserList`，`isText/isImage/isVoice/isVideo/isEmoji/isShareCard/isLocation/isApp/isVoip/isVoipVoice/isVoipVideo/isSystem/isRecalled/isLink/isTransfer/isRedBag/isVideoNumberVideo/isNote/isQuote/isPat/isFile`，`isSend/isGroupChat/isChatroom/isImChatroom/isOpenIM/isPrivateChat/isOfficialAccount/isAtMe/isAnnounceAll/isNotifyAll`，子结构 `getImageMsg/getQuoteMsg/getPatMsg/getFileMsg`。
 
@@ -80,6 +80,9 @@
 - 联系人/群（第三批）：`getContactByLabelId(labelId)` / `getContactByLabelName(labelName)`（rcontact.contactLabelIds 匹配，同 WeKit `WeContactLabelApi`）、`modifyContactLabelList(username, labelName | labelNames)`（整表替换语义：标签名→ID 组装 ContactLabelPb + NetSceneModifyContactLabelList 入队，同 WeKit `modifyLabel`）、`verifyUser(wxid, ticket, scene[, privacy])`（NetSceneVerifyUser 入队，同 WeKit `verifyUser`）、`addChatroomMember/inviteChatroomMember(chatroomId, wxid | List[, reason])` / `delChatroomMember(chatroomId, wxid | List)`（三个 NetScene 入队，同 WeKit `WeGroupApi`；add 的 reason 映射构造器 sceneNote 参，invite 的构造器无 reason 槽位、非空时打日志忽略）
 - 网络：`download(url, path, headerMap, callback)` / `download(url, path, headerMap, timeout, callback)`（异步 HttpURLConnection，回调 Consumer\<File>，失败传 null；timeout 语料口径为毫秒）、`get(url, headerMap[, timeout], callback)` / `post(url, paramMap, headerMap[, timeout], callback)`（异步 HttpURLConnection，回调 Consumer\<String>，IO 失败传 null；POST 默认表单编码、Content-Type 含 json 时按 JSON 发送；timeout 小数值按秒、大数值按毫秒，与 download 的启发式一致）
 - 音频/杂项（第三批）：`getDuration(filePath)`（平台 MediaMetadataRetriever，毫秒；silk 私有格式解析不了，失败返回 0）、`uploadDeviceStep(step)`（DeviceStepManager 未混淆类反射调用，同 WeKit 兼容层；非正步数忽略）
+- 朋友圈（PluginSnsMethod，第四批）：`uploadText(content[, sdkId, sdkAppName])` / `uploadText(JSONObject)`、`uploadTextAndPicList(content, picPathList[, sdkId, sdkAppName])` / `uploadTextAndPicList(JSONObject)`（UploadPackHelper 组装：纯文字 typeFlag=2、图文 typeFlag=1，图文按 WeKit `postTextAndImages2` 用 snsMediaObj 的 (路径, 2) 构造组装列表，同 WeKit `WeMomentsApi`；内容为空/图片不存在同步返回 false）
+- appmsg XML 变体（第四批）：`sendXmlMsg(talker, xml)`（WeKit 兼容层同名项：AppMessage 静态解析 + AppMsgLogic 静态发送，同 WeKit `sendXmlAppMsg`）、`sendCipherMsg(talker, title, content)`（type=1 + `|WA|` 前缀，正文转义，同 WeKit 模板）、`sendNoteMsg(talker, content)`（type=53 接龙，同 WeKit 模板）、`sendAppBrandMsg(talker, title, pagePath, ghName)`（type=33 小程序，同 WeKit 模板）；`sendText(talker, content, callback)` 三参形态（回调收到 Boolean「已提交」——WA 文档称回调参数为服务端 msgId，但宿主发送通道拿不到 svrId，WeKit 兼容层同样回传 Boolean，这里与 WeKit 对齐）
+- NetScene 直送（WeKit 兼容层额外项，非 WA 文档）：`sendNetScene(scene)` / `addToQueue(scene)`（经 MMKernel 队列入队，同 verifyUser 通道；null 忽略）
 - 诊断（非 WA API）：`getImgFlagRaw(username)`（img_flag 的 reserved1/reserved2 原始值，供排查头像问题）
 - 身份：`getTargetTalker`（hook ChatFooter.setUserName，同 WeKit `WeCurrentConversationApi`）、`getLoginWxid`（MMKernel→ConfigStorage 键 2）、`getLoginAlias`（ConfigStorage 键 42 自定义微信号，无则回退 wxid）
 - DexKit：`findClassList(usingStrings)`、`findMemberList(usingStrings)`（只含方法，不含构造器）
@@ -88,14 +91,13 @@
 
 未实现/桩（不硬凑，需要时按 WA 文档扩展宿主）：
 
-- 消息：`sendText` 的回调重载、图片/表情引用（sendImage/sendEmoji 的 msgId 重载仅降级发送）、密文/小程序/笔记消息 `sendCipherMsg/sendAppBrandMsg/sendNoteMsg`（语料 0 调用）
+- 消息：图片/表情引用（sendImage/sendEmoji 的 msgId 重载仅降级发送）
 - 图片下载：`downloadImg`（两形态均为**日志桩**：WA 语义是 CDN 拉 aes 加密原图并解密，WeKit 兼容层亦只是占位，无实证路线）
 - 音频转换：`mp3ToSilk/silkToMp3`（**桩，返回 -1**：silk 编解码需专用原生库，WeKit 靠其自带 JNI 库，宿主未集成）
-- 联系人/群：`getGroupMemberDisplayName/getGroupNickName`（已有 getFriendDisplayName 群内形态可替代）
-- 朋友圈：PluginSnsMethod（`uploadText/uploadTextAndPicList` 等，涉及 Sns 协议对象组装，无紧凑实证路线）
-- 菜单回调：`onCreateChatItemMenu/onCreateHomePopMenu/onCreateConversationItemMenu` 及 `addXxxMenuItem`
-- 收款回调 `onRecvPayMsg`
-- `compileSnapshot/evalSnapshot`（WA 魔改 BeanShell 的快照机制）
+- 联系人/群：`getGroupMemberDisplayName/getGroupNickName`（WA 文档无此二名，为 WeKit 自有命名；宿主以 WA 文档的 `getFriendDisplayName(wxid, roomId)` 群内形态对应）
+- 朋友圈：`uploadPic`（文档无此名、WeKit 亦无；图文走 `uploadTextAndPicList`）
+- 菜单：`addChatItemMenuItem/addHomePopMenuItem/addConversationItemMenuItem` 及回调 `onCreateChatItemMenu/onCreateHomePopMenu/onCreateConversationItemMenu`（**日志桩**：注册方法只打日志，菜单回调分发需在宿主菜单构建 hook 里接入，本批未做）
+- `compileSnapshot/evalSnapshot`（**日志桩**：WA 快照 `.bshs` 是其闭源引擎的私有格式，宿主 BeanShell 无快照能力，WeKit 的快照反编译亦依赖其私有密钥，无兼容路线）
 
 ## ⚠️ BeanShell 方言差异与自动预处理
 

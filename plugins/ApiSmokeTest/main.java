@@ -36,6 +36,17 @@
 //   get / post —— 回调里打一行;getDuration / mp3ToSilk /
 //        silkToMp3 / uploadDeviceStep(0) / downloadImg —— 校验与
 //        桩行为(时长 0、转换 -1、步数 0 被忽略、下载图仅日志)
+// 第四批(宿主扫尾批):
+//   uploadText —— 只测参数校验(空内容 / 空 JSONObject → false),
+//        绝不真发朋友圈
+//   uploadTextAndPicList —— 图片不存在(String / List / JSONObject
+//        三种入参)→ false
+//   sendXmlMsg / sendCipherMsg / sendNoteMsg / sendAppBrandMsg ——
+//        空 talker → false
+//   sendText 三参形态 —— 回调应收到 Boolean(已提交)
+//   compileSnapshot / evalSnapshot / 三个菜单注册 —— 桩调用一次
+//        (宿主打「未实现」日志即可,不应抛异常)
+//   sendNetScene(null) / addToQueue(null) —— 应被忽略
 // 任一项 FAIL 或 size=-1 即该接口在真机没通,结合宿主侧
 // WeChatContacts / WeChatMediaSender 的日志行定位。
 // 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
@@ -399,6 +410,61 @@ void runSmokeTests() {
         log("ApiSmokeTest: downloadImg 已调用(未实现桩,宿主侧应有明确日志)");
     } catch (Throwable e) {
         log("ApiSmokeTest: audioMisc FAIL " + e);
+    }
+
+    // ---- 第四批:朋友圈只测参数校验(绝不真发朋友圈) ----
+    try {
+        boolean snsEmpty = uploadText("");
+        log("ApiSmokeTest: uploadText(empty) -> " + snsEmpty + " (期望 false)");
+        boolean snsJson = uploadText(new org.json.JSONObject());
+        log("ApiSmokeTest: uploadText(emptyJson) -> " + snsJson + " (期望 false)");
+        boolean picStr = uploadTextAndPicList("自测", cacheDir + "/smoke_no_such_pic.jpg");
+        log("ApiSmokeTest: uploadTextAndPicList(str nonexistent) -> " + picStr + " (期望 false)");
+        boolean picList = uploadTextAndPicList("自测",
+            java.util.Arrays.asList(cacheDir + "/smoke_no_such_pic.jpg"));
+        log("ApiSmokeTest: uploadTextAndPicList(list nonexistent) -> " + picList + " (期望 false)");
+        boolean picJson = uploadTextAndPicList(new org.json.JSONObject());
+        log("ApiSmokeTest: uploadTextAndPicList(emptyJson) -> " + picJson + " (期望 false)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sns FAIL " + e);
+    }
+
+    // ---- 第四批:appmsg XML 变体只测参数校验(空 talker) ----
+    try {
+        boolean xmlEmpty = sendXmlMsg("", "<msg></msg>");
+        log("ApiSmokeTest: sendXmlMsg(emptyTalker) -> " + xmlEmpty + " (期望 false)");
+        boolean cipherEmpty = sendCipherMsg("", "标题", "内容");
+        log("ApiSmokeTest: sendCipherMsg(emptyTalker) -> " + cipherEmpty + " (期望 false)");
+        boolean noteEmpty = sendNoteMsg("", "接龙内容");
+        log("ApiSmokeTest: sendNoteMsg(emptyTalker) -> " + noteEmpty + " (期望 false)");
+        boolean brandEmpty = sendAppBrandMsg("", "标题", "pages/index", "gh_test");
+        log("ApiSmokeTest: sendAppBrandMsg(emptyTalker) -> " + brandEmpty + " (期望 false)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: xmlMsg FAIL " + e);
+    }
+
+    // ---- 第四批:sendText 三参回调形态(只发 filehelper,无害) ----
+    try {
+        boolean cbSubmitted = sendText("filehelper", "ApiSmokeTest ping2", ok -> {
+            log("ApiSmokeTest: sendText cb ok=" + ok + " (期望 true)");
+        });
+        log("ApiSmokeTest: sendText(带回调) -> " + cbSubmitted + " (期望 true)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendTextCb FAIL " + e);
+    }
+
+    // ---- 第四批:快照/菜单桩 + NetScene 直送空参(只应打日志,不抛异常) ----
+    try {
+        compileSnapshot("extra/Main.java");
+        evalSnapshot("extra/Main.java.bshs");
+        addChatItemMenuItem("自测菜单", "info", msg -> {});
+        addHomePopMenuItem("自测菜单", "info", () -> {});
+        addConversationItemMenuItem("自测菜单", conv -> {});
+        sendNetScene(null);
+        addToQueue(null);
+        log("ApiSmokeTest: 快照/菜单桩与 sendNetScene(null) 已调用(宿主应打未实现/忽略日志)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: stubMisc FAIL " + e);
     }
 
     try {

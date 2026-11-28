@@ -1,13 +1,17 @@
 package simple.hook.wahost.plugin
 
 import bsh.Interpreter
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
 import me.hd.wauxv.data.bean.MsgInfoBean
+import me.hd.wauxv.data.bean.PayMsgBean
 import org.json.JSONObject
 import simple.hook.wahost.core.DbCapture
 import simple.hook.wahost.core.DexResolver
 import simple.hook.wahost.core.Logger
 import simple.hook.wahost.core.MsgInfoModel
 import simple.hook.wahost.core.SelfInfo
+import simple.hook.wahost.core.Targets
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -93,6 +97,33 @@ object PluginHost {
         resolver = dexResolver
         // 注册 dex 桥:让补丁版 bsh 在 ART 上能定义脚本类(见 DexClassBridge)
         DexClassBridge.register()
+        // 收款消息分发(onRecvPayMsg):init 在 Targets 定位完成后才被
+        // HookEntry 调用,此时 payMsgMethod 已就绪(挂载点同 WeKit
+        // JavaScriptingHook:分发方法的 beforeHook)
+        hookPayMsg()
+    }
+
+    @Volatile
+    private var payMsgHooked = false
+
+    /** 挂载收款消息分发:取分发方法 args[0] 反射成 PayMsgBean 后分发给插件。 */
+    private fun hookPayMsg() {
+        if (payMsgHooked) return
+        val method = Targets.payMsgMethod ?: run {
+            Logger.i("PluginHost: 收款消息方法未定位,onRecvPayMsg 不可用")
+            return
+        }
+        runCatching {
+            XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val origin = param.args.getOrNull(0) ?: return
+                    runCatching { dispatchRecvPayMsg(PayMsgBean(origin)) }
+                        .onFailure { Logger.w("PluginHost: onRecvPayMsg 分发异常: $it") }
+                }
+            })
+            payMsgHooked = true
+            Logger.i("PluginHost: 收款消息分发已挂载($method)")
+        }.onFailure { Logger.e("PluginHost: 收款消息挂载失败", it) }
     }
 
     fun isLoaded(id: String): Boolean = plugins.containsKey(id)
@@ -306,6 +337,23 @@ object PluginHost {
                 arrayOf(wxid, ticket, scene, info),
                 arrayOf(String::class.java, String::class.java, Integer.TYPE, JSONObject::class.java)
             )
+        }
+    }
+
+    /** 分发收款消息回调:onRecvPayMsg(payMsgBean)。 */
+    fun dispatchRecvPayMsg(bean: PayMsgBean) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!invokeCallback(
+                    loaded, "onRecvPayMsg",
+                    arrayOf(bean), arrayOf<Class<*>>(Any::class.java)
+                )
+            ) {
+                invokeCallback(
+                    loaded, "onRecvPayMsg",
+                    arrayOf(bean), arrayOf(PayMsgBean::class.java)
+                )
+            }
         }
     }
 
@@ -527,5 +575,32 @@ object PluginHost {
         createInstance(o, pc, ps) { return __wahost.createInstance(o, pc, ps); }
         getField(o, n) { return __wahost.getField(o, n); }
         setField(o, n, v) { __wahost.setField(o, n, v); }
+        // 第四批:朋友圈 / appmsg XML 变体 / sendText 回调形态 / 快照(桩) /
+        // 菜单(桩) / NetScene 直送。uploadText 单参按 JSONObject 分流
+        // (bsh 函数只按参数个数重载,与 sendImage 三参同款处理);
+        // evalSnapshot 按 String / InputStream 分流。
+        sendText(t, c, cb) { return __wahost.sendTextCb(t, c, cb); }
+        sendXmlMsg(t, x) { return __wahost.sendXmlMsg(t, x); }
+        sendCipherMsg(t, ti, c) { return __wahost.sendCipherMsg(t, ti, c); }
+        sendNoteMsg(t, c) { return __wahost.sendNoteMsg(t, c); }
+        sendAppBrandMsg(t, ti, p, g) { return __wahost.sendAppBrandMsg(t, ti, p, g); }
+        uploadText(x) {
+            if (x instanceof org.json.JSONObject) { return __wahost.uploadTextJson(x); }
+            return __wahost.uploadText(x);
+        }
+        uploadText(c, s, n) { return __wahost.uploadText(c, s, n); }
+        uploadTextAndPicList(j) { return __wahost.uploadTextAndPicListJson(j); }
+        uploadTextAndPicList(c, p) { return __wahost.uploadTextAndPicList(c, p, null, null); }
+        uploadTextAndPicList(c, p, s, n) { return __wahost.uploadTextAndPicList(c, p, s, n); }
+        compileSnapshot(p) { __wahost.compileSnapshot(p); }
+        evalSnapshot(p) {
+            if (p instanceof java.io.InputStream) { __wahost.evalSnapshotStream(p); }
+            else { __wahost.evalSnapshot(p); }
+        }
+        addChatItemMenuItem(t, i, a) { __wahost.addChatItemMenuItem(t, i, a); }
+        addHomePopMenuItem(t, i, a) { __wahost.addHomePopMenuItem(t, i, a); }
+        addConversationItemMenuItem(t, a) { __wahost.addConversationItemMenuItem(t, a); }
+        sendNetScene(s) { __wahost.sendNetScene(s); }
+        addToQueue(s) { __wahost.sendNetScene(s); }
     """.trimIndent()
 }

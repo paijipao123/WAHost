@@ -15,6 +15,7 @@ import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.info.ContactLabelBean
 import me.hd.wauxv.data.bean.info.FriendInfo
 import me.hd.wauxv.data.bean.info.GroupInfo
+import org.json.JSONObject
 import simple.hook.wahost.core.CurrentConversation
 import simple.hook.wahost.core.DexResolver
 import simple.hook.wahost.core.Logger
@@ -24,7 +25,9 @@ import simple.hook.wahost.core.WeChatContacts
 import simple.hook.wahost.core.WeChatExtraSender
 import simple.hook.wahost.core.WeChatMediaSender
 import simple.hook.wahost.core.WeChatSender
+import simple.hook.wahost.core.WeChatSnsSender
 import simple.hook.wahost.core.WeChatVoiceSender
+import simple.hook.wahost.core.WeChatXmlMsgSender
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -807,6 +810,182 @@ class WaApiBridge(
             "[$pluginId] downloadImg(ImageMsg) 未实现:CDN 加密图片下载无实证路线," +
                 "本次调用已忽略 savePath=$savePath"
         )
+    }
+
+    // ===== 第四批:朋友圈(PluginSnsMethod,实现见 WeChatSnsSender) =====
+
+    /** uploadText(content):发纯文字朋友圈。 */
+    fun uploadText(content: String): Boolean =
+        WeChatSnsSender.uploadText(content, null, null)
+
+    /** uploadText(content, sdkId, sdkAppName):带 SDK 标识的纯文字朋友圈。 */
+    fun uploadText(content: String, sdkId: String?, sdkAppName: String?): Boolean =
+        WeChatSnsSender.uploadText(content, sdkId, sdkAppName)
+
+    /**
+     * uploadText(JSONObject):键 content / sdkId / sdkAppName
+     * (WA 文档的 JSONObject 形态)。content 为空返回 false。
+     */
+    fun uploadTextJson(jsonObj: JSONObject): Boolean {
+        val content = jsonObj.optString("content", "")
+        if (content.isEmpty()) {
+            Logger.w("[$pluginId] uploadText(JSONObject) content 为空")
+            return false
+        }
+        return WeChatSnsSender.uploadText(
+            content,
+            jsonObj.optString("sdkId", "").ifEmpty { null },
+            jsonObj.optString("sdkAppName", "").ifEmpty { null }
+        )
+    }
+
+    /**
+     * uploadTextAndPicList(content, picPathList[, sdkId, sdkAppName]):
+     * picPathList 接受 List 或单个 String 路径(PRELUDE 只按参数个数
+     * 分发,这里做归一化)。图片不存在同步返回 false。
+     */
+    fun uploadTextAndPicList(
+        content: String,
+        pics: Any?,
+        sdkId: String?,
+        sdkAppName: String?
+    ): Boolean {
+        val paths = when (pics) {
+            null -> emptyList()
+            is String -> listOf(pics)
+            is Collection<*> -> pics.map { it?.toString() ?: "" }
+            else -> {
+                Logger.w("[$pluginId] uploadTextAndPicList 图片参数类型不支持: ${pics.javaClass.name}")
+                return false
+            }
+        }
+        return WeChatSnsSender.uploadTextAndPics(content, paths, sdkId, sdkAppName)
+    }
+
+    /**
+     * uploadTextAndPicList(JSONObject):键 content / picPathList /
+     * sdkId / sdkAppName(WA 文档的 JSONObject 形态)。
+     */
+    fun uploadTextAndPicListJson(jsonObj: JSONObject): Boolean {
+        val content = jsonObj.optString("content", "")
+        val arr = jsonObj.optJSONArray("picPathList")
+        val paths = ArrayList<String>()
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val p = arr.optString(i, "")
+                if (p.isNotEmpty()) paths.add(p)
+            }
+        }
+        if (paths.isEmpty()) {
+            Logger.w("[$pluginId] uploadTextAndPicList(JSONObject) picPathList 为空")
+            return false
+        }
+        return WeChatSnsSender.uploadTextAndPics(
+            content,
+            paths,
+            jsonObj.optString("sdkId", "").ifEmpty { null },
+            jsonObj.optString("sdkAppName", "").ifEmpty { null }
+        )
+    }
+
+    // ===== 第四批:appmsg XML 变体(PluginMsgMethod,实现见 WeChatXmlMsgSender) =====
+
+    /** sendXmlMsg(talker, xml):发送任意 appmsg XML(WeKit 兼容层同名项)。 */
+    fun sendXmlMsg(talker: String, xml: String): Boolean =
+        WeChatXmlMsgSender.sendXmlAppMsg(talker, xml)
+
+    /** sendCipherMsg(talker, title, content):密文消息。 */
+    fun sendCipherMsg(talker: String, title: String, content: String): Boolean =
+        WeChatXmlMsgSender.sendCipherMsg(talker, title, content)
+
+    /** sendNoteMsg(talker, content):接龙消息。 */
+    fun sendNoteMsg(talker: String, content: String): Boolean =
+        WeChatXmlMsgSender.sendNoteMsg(talker, content)
+
+    /** sendAppBrandMsg(talker, title, pagePath, ghName):小程序消息。 */
+    fun sendAppBrandMsg(talker: String, title: String, pagePath: String, ghName: String): Boolean =
+        WeChatXmlMsgSender.sendAppBrandMsg(talker, title, pagePath, ghName)
+
+    /**
+     * sendText(talker, content, callback):WA 文档的三参形态。
+     * 回调经 WaAdapters 适配(脚本对象/Consumer 均可),收到的是
+     * 「是否已提交」的 Boolean —— WA 文档称回调参数为服务端 msgId,
+     * 但宿主发送通道是 fire-and-forget、拿不到 svrId,WeKit 的 WA
+     * 兼容层同样回传其 sendText 的 Boolean 结果,这里与 WeKit 对齐。
+     * 返回值同普通 sendText:true=已提交到发送线程。
+     */
+    fun sendTextCb(talker: String, content: String, callback: Any?): Boolean {
+        val submitted = WeChatSender.sendText(talker, content)
+        val consumer = WaAdapters.asConsumer(callback)
+        if (callback != null && consumer == null) {
+            Logger.w("[$pluginId] sendText 回调类型不支持/适配失败: ${callback.javaClass.name}")
+        }
+        if (consumer != null) {
+            runCatching { consumer.accept(submitted) }
+                .onFailure { Logger.e("[$pluginId] sendText 回调执行失败", it) }
+        }
+        return submitted
+    }
+
+    // ===== 第四批:NetScene 直送(WeKit 兼容层额外项,非 WA 文档) =====
+
+    /**
+     * sendNetScene(scene) / addToQueue(scene):把已组装的 NetScene
+     * 对象入队到微信 MMKernel 队列(同 verifyUser 的入队通道)。
+     * null 直接忽略并打日志。
+     */
+    fun sendNetScene(scene: Any?) {
+        if (scene == null) {
+            Logger.w("[$pluginId] sendNetScene 忽略 null 参数")
+            return
+        }
+        WeChatSender.runAsync("sendNetScene") {
+            val ok = WeChatSender.enqueueScene(scene)
+            Logger.i("[$pluginId] sendNetScene 入队=$ok scene=${scene.javaClass.name}")
+        }
+    }
+
+    // ===== 第四批:未实现桩(调用只打日志,不静默失败) =====
+
+    /**
+     * compileSnapshot / evalSnapshot:WA 的 bshs 快照是其闭源引擎的
+     * 私有格式,宿主的补丁版 BeanShell 无快照编译/求值能力,WeKit 的
+     * 快照反编译亦依赖其私有密钥 —— 无兼容路线,留桩打日志。
+     */
+    fun compileSnapshot(path: String) {
+        Logger.w("[$pluginId] compileSnapshot 未实现:WA 快照格式为其闭源引擎私有格式,本次调用已忽略 path=$path")
+    }
+
+    /** evalSnapshot(path):未实现桩(理由同 compileSnapshot)。 */
+    fun evalSnapshot(path: String) {
+        Logger.w("[$pluginId] evalSnapshot 未实现:WA 快照格式为其闭源引擎私有格式,本次调用已忽略 path=$path")
+    }
+
+    /** evalSnapshot(InputStream):未实现桩(理由同 compileSnapshot)。 */
+    fun evalSnapshotStream(input: java.io.InputStream) {
+        Logger.w("[$pluginId] evalSnapshot(InputStream) 未实现:WA 快照格式为其闭源引擎私有格式,本次调用已忽略")
+    }
+
+    /**
+     * addChatItemMenuItem / addHomePopMenuItem /
+     * addConversationItemMenuItem:菜单注册本身只是登记,真正生效还需
+     * 宿主在微信菜单构建处分发 onCreateChatItemMenu /
+     * onCreateHomePopMenu / onCreateConversationItemMenu 三个回调 ——
+     * 该分发挂载点在 HookEntry 的菜单 hook 里,本批未接入,先留桩
+     * 打日志,避免插件因方法不存在直接加载失败。
+     */
+    fun addChatItemMenuItem(title: String, icon: String, action: Any?) {
+        Logger.w("[$pluginId] addChatItemMenuItem 未实现:菜单回调分发未接入,本次注册已忽略 title=$title")
+    }
+
+    /** addHomePopMenuItem:未实现桩(理由同 addChatItemMenuItem)。 */
+    fun addHomePopMenuItem(title: String, icon: String, action: Any?) {
+        Logger.w("[$pluginId] addHomePopMenuItem 未实现:菜单回调分发未接入,本次注册已忽略 title=$title")
+    }
+
+    /** addConversationItemMenuItem:未实现桩(理由同 addChatItemMenuItem)。 */
+    fun addConversationItemMenuItem(title: String, action: Any?) {
+        Logger.w("[$pluginId] addConversationItemMenuItem 未实现:菜单回调分发未接入,本次注册已忽略 title=$title")
     }
 
     // ===== 身份 =====

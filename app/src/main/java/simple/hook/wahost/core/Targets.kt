@@ -184,6 +184,35 @@ object Targets {
     var contactLabelPbClass: Class<*>? = null
         private set
 
+    // AppMsg XML 解析方法(密文/接龙/小程序等 XML 信封组装,同 WeKit
+    // WeAppMsgApi.methodParseXml:AppMessage 内容类自身的静态解析方法)
+    var appMsgParseXmlMethod: Method? = null
+        private set
+
+    // 朋友圈上传(UploadPackHelper 路线,同 WeKit WeMomentsApi 的
+    // classUploadPackHelper 一组目标:postText / postTextAndImages2 用)
+    var snsUploadPackHelperClass: Class<*>? = null
+        private set
+    var snsUploadPackHelperCtor: Constructor<*>? = null
+        private set
+    var snsSetContentDesMethod: Method? = null
+        private set
+    var snsSetSdkIdMethod: Method? = null
+        private set
+    var snsSetSdkAppNameMethod: Method? = null
+        private set
+    var snsSetUploadListMethod: Method? = null
+        private set
+    var snsCommitMethod: Method? = null
+        private set
+    /** setUploadList 的列表元素类(postTextAndImages2 按 (路径, 2) 构造)。 */
+    var snsMediaObjClass: Class<*>? = null
+        private set
+
+    // 收款消息分发方法(onRecvPayMsg,同 WeKit JavaScriptingHook.methodPayMsg)
+    var payMsgMethod: Method? = null
+        private set
+
     @Volatile
     var resolved = false
         private set
@@ -1036,5 +1065,118 @@ object Targets {
             if (pbName != null) contactLabelPbClass = loader.loadClass(pbName)
             Logger.i("Targets: ContactLabelPb 类=$pbName 候选=${candidateNames.size}")
         }.onFailure { Logger.w("Targets: ContactLabelPb 定位失败: $it") }
+
+        // ---- AppMsg XML 解析方法 ----
+        // 依据:WeKit WeAppMsgApi.methodParseXml —— 声明类为 AppMessage 内容
+        //   类本身、PUBLIC STATIC、(String)->同类、usingStrings
+        //   ("parse msg failed")。与 appMsgSendMethod 配套:先 parse 出
+        //   内容对象,再经 AppMsgLogic 的静态方法发出(见 WeChatXmlMsgSender)。
+        runCatching {
+            val appMsgName = appMessageClass?.name
+            if (appMsgName != null) {
+                appMsgParseXmlMethod = resolver.findMethods(
+                    loader,
+                    strings = emptySet(),
+                    declaredClassName = appMsgName,
+                    paramCount = 1,
+                    paramTypeNames = listOf("java.lang.String"),
+                    returnTypeName = appMsgName,
+                    eqStrings = setOf("parse msg failed")
+                ).firstOrNull { m ->
+                    Modifier.isStatic(m.modifiers) && Modifier.isPublic(m.modifiers)
+                }
+            }
+            Logger.i("Targets: AppMsg XML 解析方法=$appMsgParseXmlMethod")
+        }.onFailure { Logger.w("Targets: AppMsg XML 解析方法定位失败: $it") }
+
+        // ---- 朋友圈上传组件(UploadPackHelper) ----
+        // 依据:WeKit WeMomentsApi ——
+        //   classUploadPackHelper:searchPackages
+        //     (com.tencent.mm.plugin.sns.model) + usingEqStrings
+        //     ("MicroMsg.UploadPackHelper",
+        //      "commit sns info ret %d, typeFlag %d sightMd5 %s");
+        //   ctorUploadPackHelper:该类 2 参构造,实例化 (typeFlag, null),
+        //     纯文字 typeFlag=2、图文 typeFlag=1;
+        //   methodCommit / methodSetContentDes / methodSetSdkId /
+        //     methodSetSdkAppName / methodSetUploadList:声明类为 helper 类,
+        //     各自 usingEqStrings(方法名日志串,
+        //       "com.tencent.mm.plugin.sns.model.UploadPackHelper"),
+        //     再按参数/返回结构收窄(commit 为 ()->int,set* 为单参);
+        //   classSnsMediaObj:usingEqStrings("MicroMsg.snsMediaStorage",
+        //     "convertImg2WxamWithoutZip origPath:%s OutOfMemoryError! rollback"),
+        //     setUploadList 的元素按 (String 路径, int 2) 构造。
+        runCatching {
+            val helperName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.UploadPackHelper",
+                    "commit sns info ret %d, typeFlag %d sightMd5 %s"
+                ),
+                onlyPackages = listOf("com.tencent.mm.plugin.sns.model")
+            )
+            if (helperName != null) {
+                snsUploadPackHelperClass = loader.loadClass(helperName)
+                snsUploadPackHelperCtor = resolver.findConstructors(
+                    loader, helperName, emptySet(), paramCount = 2
+                ).firstOrNull()
+                val helperFqn = "com.tencent.mm.plugin.sns.model.UploadPackHelper"
+                fun snsMethod(
+                    tag: String,
+                    paramCount: Int?,
+                    paramTypeNames: List<String>?,
+                    returnTypeName: String?
+                ): Method? = resolver.findMethods(
+                    loader,
+                    strings = emptySet(),
+                    declaredClassName = helperName,
+                    paramCount = paramCount,
+                    paramTypeNames = paramTypeNames,
+                    returnTypeName = returnTypeName,
+                    eqStrings = setOf(tag, helperFqn)
+                ).firstOrNull()
+                snsCommitMethod = snsMethod("commit", 0, null, "int")
+                snsSetContentDesMethod =
+                    snsMethod("setContentDes", 1, listOf("java.lang.String"), null)
+                snsSetSdkIdMethod =
+                    snsMethod("setSdkId", 1, listOf("java.lang.String"), null)
+                snsSetSdkAppNameMethod =
+                    snsMethod("setSdkAppName", 1, listOf("java.lang.String"), null)
+                snsSetUploadListMethod = resolver.findMethods(
+                    loader,
+                    strings = emptySet(),
+                    declaredClassName = helperName,
+                    paramCount = 1,
+                    eqStrings = setOf("setUploadList", helperFqn)
+                ).firstOrNull { m ->
+                    m.parameterTypes[0].isAssignableFrom(java.util.ArrayList::class.java)
+                }
+            }
+            val mediaName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.snsMediaStorage",
+                    "convertImg2WxamWithoutZip origPath:%s OutOfMemoryError! rollback"
+                )
+            )
+            if (mediaName != null) snsMediaObjClass = loader.loadClass(mediaName)
+            Logger.i(
+                "Targets: 朋友圈 helper=$helperName 构造=$snsUploadPackHelperCtor " +
+                    "commit=$snsCommitMethod 内容=$snsSetContentDesMethod " +
+                    "列表=$snsSetUploadListMethod mediaObj=$mediaName"
+            )
+        }.onFailure { Logger.w("Targets: 朋友圈上传组件定位失败: $it") }
+
+        // ---- 收款消息分发方法(onRecvPayMsg) ----
+        // 依据:WeKit JavaScriptingHook.methodPayMsg —— usingEqStrings
+        //   ("[onRecv PayerMsg]，newMsg.msgType：%s")(逗号/冒号均为全角标点),
+        //   hookBefore 取 args[0](收款信息对象)反射成 PayMsgBean 分发。
+        runCatching {
+            payMsgMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("[onRecv PayerMsg]，newMsg.msgType：%s")
+            ).firstOrNull { it.parameterCount >= 1 }
+            Logger.i("Targets: 收款消息方法=$payMsgMethod")
+        }.onFailure { Logger.w("Targets: 收款消息方法定位失败: $it") }
     }
 }
