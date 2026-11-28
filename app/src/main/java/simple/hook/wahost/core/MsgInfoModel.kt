@@ -17,7 +17,7 @@ class MsgInfoModel private constructor(
     val msgId: Long,
     val msgSvrId: Long,
     val isSend: Int,
-    /** 秒级时间戳 */
+    /** 毫秒级时间戳(message 表 createTime 与 System.currentTimeMillis() 同单位) */
     val createTime: Long,
     val talker: String,
     val content: String,
@@ -97,6 +97,41 @@ class MsgInfoModel private constructor(
                 imgPath = Reflect.getField(instance, "field_imgPath") as? String,
                 lvBuffer = Reflect.getField(instance, "field_lvbuffer") as? ByteArray
             )
+        }
+
+        /**
+         * 由 ContentValues 构造一个微信 MsgInfo 实例(WeKit
+         * WeMessageApi.convertMsgInfoInstanceFromContentValues 的对应物):
+         * 无参构造 MsgInfo 类,再调其存储基类上的 convertFrom(ContentValues, boolean)
+         * 把字段灌进去(布尔参传 true,同 WeKit)。失败返回 null。
+         */
+        fun createMsgInfoInstance(values: ContentValues): Any? {
+            val cls = Targets.msgInfoClass ?: return null
+            return runCatching {
+                val ctor = cls.getDeclaredConstructor().apply { isAccessible = true }
+                val instance = ctor.newInstance()
+                val candidates = Reflect.allMethods(cls).filter {
+                    it.name == "convertFrom" && it.parameterCount >= 1 &&
+                        it.parameterTypes[0] == ContentValues::class.java
+                }
+                val twoArg = candidates.firstOrNull {
+                    it.parameterCount == 2 &&
+                        (it.parameterTypes[1] == Boolean::class.javaPrimitiveType ||
+                            it.parameterTypes[1] == Boolean::class.java)
+                }
+                when {
+                    twoArg != null -> twoArg.invoke(instance, values, true)
+                    else -> {
+                        val oneArg = candidates.firstOrNull { it.parameterCount == 1 }
+                            ?: return null
+                        oneArg.invoke(instance, values)
+                    }
+                }
+                instance
+            }.getOrElse {
+                Logger.w("MsgInfoModel: createMsgInfoInstance 失败: $it")
+                null
+            }
         }
 
         fun fromContentValues(values: ContentValues): MsgInfoModel {

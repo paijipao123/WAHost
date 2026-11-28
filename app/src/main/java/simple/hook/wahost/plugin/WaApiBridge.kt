@@ -172,12 +172,12 @@ class WaApiBridge(
 
     /**
      * insertSystemMsg:WA 文档的 createTime 传毫秒(System.currentTimeMillis()),
-     * 宿主内部换算为 message 表的秒级 createTime。成功返回 1,失败返回 0
-     * (WA 返回插入后的 msgId,宿主直插 WCDB 拿不到微信分配的 msgId,故用 1/0 近似)。
+     * 微信 message 表的 createTime 本就是毫秒,原样往下传。旧实现误换算成秒,
+     * 消息被排到聊天记录最顶端,表现为插入了却看不见。成功返回 1,失败返回 0
+     * (WA 返回插入后的 msgId,宿主用 1/0 表示成败)。
      */
     fun insertSystemMsg(talker: String, content: String, createTimeMs: Long): Long {
-        val sec = if (createTimeMs > 100000000000L) createTimeMs / 1000 else createTimeMs
-        return if (WeChatSender.insertSystemMsg(talker, content, sec)) 1L else 0L
+        return if (WeChatSender.insertSystemMsg(talker, content, createTimeMs)) 1L else 0L
     }
 
     // ===== 身份 =====

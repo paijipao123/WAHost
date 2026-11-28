@@ -54,6 +54,17 @@ import simple.hook.wahost.core.Prefs
  *    脚本常省略 public,bsh 生成的包私有方法不构成接口实现(跨包分发
  *    IllegalAccessError、ART 加载失败)。变量声明类型、强转里的同名
  *    类型不改(语料零例)。
+ * 9. varargs 展开调用改写:bsh 2.0b6 没有 varargs 调用语义,展开形态
+ *    (`String.format("%d", 42)`、`m.invoke(obj, x)`、
+ *    `Arrays.asList("a", "b")`)与空 varargs 调用(`m.invoke(obj)`、
+ *    `cls.getMethod("x")`)都报 method not found,只有传数组的形态能调
+ *    (本地探针实测)。把已知 varargs 方法(清单来自 WA 语料普查)的
+ *    尾部参数打包成数组字面量:`new Object[]{...}`,反射取方法族
+ *    (getMethod 等)的参数类型是 Class[],用 `new Class[]{...}`;
+ *    尾参为空时补 `new Object[0]`/`new Class[0]`。已是数组形态
+ *    (数组创建表达式、已知数组类型变量)不动;单尾参形态拿不准
+ *    (未知类型变量、普通方法调用返回值等)时跳过并计数。改写是
+ *    token 插入式(原参数 token 全部保留),不影响 lambda 捕获分析。
  *
  * 安全原则:
  * - 源码里没有方言写法时,输出与输入逐字一致(changed=false),普通插件零影响;
@@ -74,7 +85,9 @@ object DialectPreprocessor {
         val captures: Int = 0,
         val generics: Int = 0,
         val modifiers: Int = 0,
-        val ifaceRewrites: Int = 0
+        val ifaceRewrites: Int = 0,
+        val varargs: Int = 0,
+        val varargsSkipped: Int = 0
     )
 
     fun process(source: String, tag: String): Result {
@@ -226,6 +239,9 @@ object DialectPreprocessor {
         private var genericCount = 0
         private var modifierCount = 0
         private var ifaceRewriteCount = 0
+        private var varargCount = 0
+        private var varargsSkippedCount = 0
+        private var varKinds: Map<String, Int> = emptyMap()
         private val classDefs = ArrayList<String>()
         private val warnings = ArrayList<String>()
 
@@ -253,6 +269,9 @@ object DialectPreprocessor {
             }
             // 1.5 泛型擦除(bsh 2.0b6 不支持泛型语法,WA 运行时按擦除处理)
             stripGenerics(tokens)
+            // 变量数组/标量类型普查(varargs 单尾参判读用;须在泛型擦除后,
+            // 声明里的尖括号已被置空,类型链可直接读)
+            varKinds = scanVarKinds(tokens)
             // 1.6 参数位 final 与 val 声明剥离(bsh 在这两个位置不认)
             stripParamFinalAndVal(tokens)
             // 1.7 注解剥离(bsh 2.0b6 不支持注解语法;脚本里注解无语义)
@@ -264,10 +283,16 @@ object DialectPreprocessor {
             val (lambdaOut, _) = transformLambdas(tokens, emptyList(), insideLambda = false)
             // 3. 集合字面量(lambda 体之外的部分)
             val out = transformCollections(lambdaOut)
+            // 4. varargs 展开调用改写(lambda 体内的在 tryConvertLambda 里处理)
+            val outFinal = rewriteVarargsCalls(out)
             var changed = interpolationCount > 0 || lambdaCount > 0 ||
                 methodRefCount > 0 || collectionCount > 0 || genericCount > 0 ||
-                modifierCount > 0 || ifaceRewriteCount > 0
-            var result = renderAll(out)
+                modifierCount > 0 || ifaceRewriteCount > 0 || varargCount > 0
+            if (varargsSkippedCount > 0) {
+                warnings += "[$tag] varargs 展开调用有 $varargsSkippedCount 处" +
+                    "单尾参形态拿不准,已跳过(保持原样)"
+            }
+            var result = renderAll(outFinal)
             if (classDefs.isNotEmpty()) {
                 result = insertClassDefs(result)
                 changed = true
@@ -278,14 +303,15 @@ object DialectPreprocessor {
                     "DialectPreprocessor: [$tag] 已转换 插值×$interpolationCount " +
                         "lambda×$lambdaCount 方法引用×$methodRefCount " +
                         "集合字面量×$collectionCount 捕获变量×$captureCount " +
-                        "泛型×$genericCount 修饰×$modifierCount 接口改写×$ifaceRewriteCount" +
+                        "泛型×$genericCount 修饰×$modifierCount 接口改写×$ifaceRewriteCount " +
+                        "varargs×$varargCount" +
                         if (warnings.isNotEmpty()) ",另有 ${warnings.size} 处未转换(见警告)" else ""
                 )
             }
             return Result(
                 result, changed, interpolationCount, lambdaCount,
                 methodRefCount, collectionCount, captureCount, genericCount,
-                modifierCount, ifaceRewriteCount
+                modifierCount, ifaceRewriteCount, varargCount, varargsSkippedCount
             )
         }
 
@@ -1005,7 +1031,7 @@ object DialectPreprocessor {
             val inner = if (isBlock) rawBody.subList(1, rawBody.size - 1) else rawBody
             val innerPrefix = prefix + out.toList()
             val (innerTx, nestedReferenced) = transformLambdas(inner, innerPrefix, insideLambda = true)
-            val bodyTx = transformCollections(innerTx)
+            val bodyTx = rewriteVarargsCalls(transformCollections(innerTx))
             val hasValueReturn = isBlock && hasTopLevelValueReturn(bodyTx)
 
             // ---- 捕获分析:外层局部变量 + this ----
@@ -1447,6 +1473,433 @@ object DialectPreprocessor {
             }
             parts += cur
             return parts
+        }
+
+        // ---------- varargs 展开调用改写 ----------
+
+        private val KIND_UNKNOWN = 0
+        private val KIND_ARRAY = 1
+        private val KIND_SCALAR = 2
+
+        /** varargs 方法规格:fixed = varargs 之前的固定参数个数。 */
+        private data class VarargSpec(
+            val fixed: Int,
+            val arrayType: String,
+            val localeAware: Boolean = false
+        )
+
+        /** 任意接收者的 varargs 方法(反射惯用法,方法名本身足够 distinctive)。 */
+        private val VARARG_ANY_RECEIVER = mapOf(
+            "invoke" to VarargSpec(1, "Object"),
+            "getMethod" to VarargSpec(1, "Class"),
+            "getDeclaredMethod" to VarargSpec(1, "Class"),
+            "getConstructor" to VarargSpec(1, "Class"),
+            "getDeclaredConstructor" to VarargSpec(1, "Class")
+        )
+
+        /** 锚定接收者链的 varargs 方法,键为 "全链.方法名"。 */
+        private val VARARG_ANCHORED = mapOf(
+            "Arrays.asList" to VarargSpec(0, "Object"),
+            "java.util.Arrays.asList" to VarargSpec(0, "Object"),
+            "String.format" to VarargSpec(1, "Object", localeAware = true),
+            "java.lang.String.format" to VarargSpec(1, "Object", localeAware = true),
+            "Objects.hash" to VarargSpec(0, "Object"),
+            "java.util.Objects.hash" to VarargSpec(0, "Object"),
+            "XposedHelpers.callMethod" to VarargSpec(2, "Object"),
+            "de.robv.android.xposed.XposedHelpers.callMethod" to VarargSpec(2, "Object"),
+            "XposedHelpers.callStaticMethod" to VarargSpec(2, "Object"),
+            "de.robv.android.xposed.XposedHelpers.callStaticMethod" to VarargSpec(2, "Object"),
+            "XposedHelpers.newInstance" to VarargSpec(1, "Object"),
+            "de.robv.android.xposed.XposedHelpers.newInstance" to VarargSpec(1, "Object"),
+            "XposedHelpers.findAndHookMethod" to VarargSpec(2, "Object"),
+            "de.robv.android.xposed.XposedHelpers.findAndHookMethod" to VarargSpec(2, "Object"),
+            "XposedHelpers.findAndHookConstructor" to VarargSpec(2, "Object"),
+            "de.robv.android.xposed.XposedHelpers.findAndHookConstructor" to VarargSpec(2, "Object")
+        )
+
+        private val VARARG_METHOD_NAMES =
+            VARARG_ANY_RECEIVER.keys + VARARG_ANCHORED.keys.map { it.substringAfterLast('.') }
+
+        /** 有效 token 导航:跳过注释与已被前面 pass 置空的 token。 */
+        private fun sigPrevIdx(tokens: List<Token>, idx: Int): Int {
+            var k = idx - 1
+            while (k >= 0 && (tokens[k].kind == Kind.COMMENT || tokens[k].replacement == "")) k--
+            return k
+        }
+
+        private fun sigNextIdx(tokens: List<Token>, idx: Int): Int {
+            var k = idx + 1
+            while (k < tokens.size &&
+                (tokens[k].kind == Kind.COMMENT || tokens[k].replacement == "")
+            ) k++
+            return if (k < tokens.size) k else -1
+        }
+
+        private fun sigOf(group: List<Token>): List<Token> =
+            group.filter { it.kind != Kind.COMMENT && it.replacement != "" }
+
+        /** 括号深度增量:只认源码符号 token(字符串/合成 token 内部不计数)。 */
+        private fun bracketDelta(t: Token): Int {
+            if (t.kind != Kind.SYMBOL) return 0
+            return when (text(t)) {
+                "(", "[", "{" -> 1
+                ")", "]", "}" -> -1
+                else -> 0
+            }
+        }
+
+        private fun findCloseParen(tokens: List<Token>, openIdx: Int): Int {
+            var depth = 0
+            var j = openIdx
+            while (j < tokens.size) {
+                depth += bracketDelta(tokens[j])
+                if (depth == 0) return j
+                j++
+            }
+            return -1
+        }
+
+        /** 把 (openIdx, closeIdx) 之间的 token 按顶层逗号切成参数组 + 分隔逗号。 */
+        private fun splitCallArgs(
+            tokens: List<Token>,
+            openIdx: Int,
+            closeIdx: Int
+        ): Pair<List<List<Token>>, List<Token>> {
+            val groups = ArrayList<List<Token>>()
+            val seps = ArrayList<Token>()
+            var cur = ArrayList<Token>()
+            var depth = 0
+            for (j in openIdx + 1 until closeIdx) {
+                val t = tokens[j]
+                val d = bracketDelta(t)
+                if (d == 0 && t.kind == Kind.SYMBOL && text(t) == "," && depth == 0) {
+                    groups += cur; seps += t; cur = ArrayList()
+                } else {
+                    depth += d; cur += t
+                }
+            }
+            groups += cur
+            return groups to seps
+        }
+
+        private fun rewriteVarargsCalls(tokens: List<Token>): List<Token> {
+            val out = ArrayList<Token>()
+            var i = 0
+            while (i < tokens.size) {
+                val t = tokens[i]
+                val consumed = if (t.kind == Kind.IDENT && text(t) in VARARG_METHOD_NAMES) {
+                    tryRewriteVarargsCall(tokens, i, out)
+                } else null
+                if (consumed != null) {
+                    i = consumed
+                } else {
+                    out += t; i++
+                }
+            }
+            return out
+        }
+
+        /**
+         * tokens[nameIdx] 是候选 varargs 方法名。命中目标调用时把
+         * (名 + 括号 + 处理后参数)写入 out 并返回 `)` 之后下标;
+         * 不是目标调用返回 null(out 不动,调用方照常逐 token 输出)。
+         * 接收者 token 在此之前已由主循环写入 out,本函数不碰。
+         */
+        private fun tryRewriteVarargsCall(
+            tokens: List<Token>,
+            nameIdx: Int,
+            out: ArrayList<Token>
+        ): Int? {
+            val dotIdx = sigPrevIdx(tokens, nameIdx)
+            if (dotIdx < 0 || text(tokens[dotIdx]) != ".") return null
+            val openIdx = sigNextIdx(tokens, nameIdx)
+            if (openIdx < 0 || text(tokens[openIdx]) != "(") return null
+            val spec = resolveVarargSpec(tokens, dotIdx, text(tokens[nameIdx])) ?: return null
+            val closeIdx = findCloseParen(tokens, openIdx)
+            if (closeIdx < 0) return null
+            val (rawGroups, seps) = splitCallArgs(tokens, openIdx, closeIdx)
+            var groups = rawGroups
+            if (groups.isNotEmpty() && sigOf(groups.last()).isEmpty()) {
+                groups = groups.dropLast(1)   // 尾随逗号/空参组
+            }
+            if (groups.size == 1 && sigOf(groups[0]).isEmpty()) groups = emptyList()
+            if (groups.size < spec.fixed) return null
+            var effFixed = spec.fixed
+            if (spec.localeAware && groups.size >= 3 &&
+                isLocaleArg(groups[0]) &&
+                sigOf(groups[1]).firstOrNull()?.kind == Kind.STRING
+            ) {
+                effFixed = 2   // String.format(Locale, fmt, ...) 形态
+            }
+            if (groups.size < effFixed) return null
+            // 先递归处理每个参数内部的嵌套调用
+            val procArgs = groups.map { rewriteVarargsCalls(it) }
+            val tail = procArgs.drop(effFixed)
+            var wrap = false
+            var appendEmpty = false
+            when {
+                tail.isEmpty() -> appendEmpty = true
+                tail.size >= 2 -> wrap = true
+                else -> when (classifyArg(tail[0])) {
+                    KIND_SCALAR -> wrap = true
+                    KIND_UNKNOWN -> varargsSkippedCount++
+                    else -> Unit   // 已是数组形态,不动
+                }
+            }
+            out += tokens[nameIdx]
+            out += tokens[openIdx]
+            for (g in procArgs.indices) {
+                if (g > 0) out += seps[g - 1]
+                if (wrap && g == effFixed) {
+                    val pos = sigOf(procArgs[g]).firstOrNull() ?: procArgs[g].first()
+                    out += Token(
+                        Kind.SYNTHETIC, pos.start, pos.start, pos.line,
+                        "new ${spec.arrayType}[]{"
+                    )
+                }
+                out += procArgs[g]
+                if (wrap && g == procArgs.lastIndex) {
+                    val pos = sigOf(procArgs[g]).lastOrNull() ?: procArgs[g].last()
+                    out += Token(Kind.SYNTHETIC, pos.end, pos.end, pos.line, "}")
+                }
+            }
+            if (appendEmpty) {
+                val close = tokens[closeIdx]
+                val txt = if (procArgs.isEmpty()) {
+                    "new ${spec.arrayType}[0]"
+                } else {
+                    ", new ${spec.arrayType}[0]"
+                }
+                out += Token(Kind.SYNTHETIC, close.start, close.start, close.line, txt)
+            }
+            if (wrap || appendEmpty) varargCount++
+            out += tokens[closeIdx]
+            return closeIdx + 1
+        }
+
+        /** 定位方法规格:任意接收者表优先,其次按接收者链全名查锚定表。 */
+        private fun resolveVarargSpec(
+            tokens: List<Token>,
+            dotIdx: Int,
+            name: String
+        ): VarargSpec? {
+            VARARG_ANY_RECEIVER[name]?.let { return it }
+            var j = sigPrevIdx(tokens, dotIdx)
+            if (j < 0 || tokens[j].kind != Kind.IDENT) return null
+            val segments = ArrayList<String>()
+            while (true) {
+                segments.add(0, text(tokens[j]))
+                val d = sigPrevIdx(tokens, j)
+                if (d < 0 || text(tokens[d]) != ".") break
+                val prev = sigPrevIdx(tokens, d)
+                if (prev < 0 || tokens[prev].kind != Kind.IDENT) break
+                j = prev
+            }
+            val before = sigPrevIdx(tokens, j)
+            if (before >= 0 && text(tokens[before]) == ".") return null   // 更长链,不锚定
+            return VARARG_ANCHORED[segments.joinToString(".") + "." + name]
+        }
+
+        private fun isLocaleArg(group: List<Token>): Boolean =
+            sigOf(group).any { it.kind == Kind.IDENT && text(it) == "Locale" }
+
+        /**
+         * 单尾参分类:它到底是「已打包的数组」(不动)、「一个标量值」
+         * (展开形态,要打包)还是「拿不准」(跳过计数)。
+         */
+        private fun classifyArg(group: List<Token>): Int {
+            val sig = sigOf(group)
+            if (sig.isEmpty()) return KIND_UNKNOWN
+            if (sig.size == 1) {
+                val t = sig[0]
+                return when {
+                    t.kind == Kind.SYNTHETIC -> KIND_SCALAR
+                    t.kind == Kind.STRING || t.kind == Kind.CHAR ||
+                        t.kind == Kind.NUMBER -> KIND_SCALAR
+                    t.kind == Kind.IDENT -> when (text(t)) {
+                        "true", "false", "null" -> KIND_SCALAR
+                        else -> varKinds[text(t)] ?: KIND_UNKNOWN
+                    }
+                    else -> KIND_UNKNOWN
+                }
+            }
+            val first = sig[0]
+            when {
+                text(first) == "new" -> {
+                    for (k in 1 until sig.size) {
+                        val s = text(sig[k])
+                        if (s == "[") return KIND_ARRAY
+                        if (s == "(") return KIND_SCALAR
+                        if (sig[k].kind != Kind.IDENT && s != ".") break
+                    }
+                    return KIND_UNKNOWN
+                }
+                text(first) == "(" -> {
+                    var depth = 0
+                    var close = -1
+                    for (k in sig.indices) {
+                        depth += bracketDelta(sig[k])
+                        if (depth == 0) { close = k; break }
+                    }
+                    if (close < 0) return KIND_UNKNOWN
+                    if (close == sig.lastIndex) return classifyArg(sig.subList(1, close))
+                    val inside = sig.subList(1, close)
+                    return if (inside.any { text(it) == "[" }) KIND_ARRAY else KIND_SCALAR
+                }
+            }
+            // 尾部是方法调用:split/toArray 返回数组(已打包形态),其余调用
+            // 返回单个值(语料实证:optDouble/snsIdKey 等尾参调用全是标量)
+            if (text(sig.last()) == ")") {
+                var depth = 0
+                var open = -1
+                for (k in sig.indices.reversed()) {
+                    depth -= bracketDelta(sig[k])
+                    if (depth == 0) { open = k; break }
+                }
+                if (open > 0) {
+                    val nameTok = sig[open - 1]
+                    if (nameTok.kind == Kind.IDENT) {
+                        if (text(nameTok) == "split" || text(nameTok) == "toArray") {
+                            return KIND_ARRAY
+                        }
+                    }
+                }
+                return KIND_SCALAR
+            }
+            if (first.kind == Kind.STRING || first.kind == Kind.CHAR ||
+                first.kind == Kind.NUMBER
+            ) return KIND_SCALAR
+            // 纯点号链以 class/TYPE 结尾的是类字面量(标量);其余字段链拿不准
+            if (sig.all { it.kind == Kind.IDENT || text(it) == "." }) {
+                val last = text(sig.last())
+                return if (last == "class" || last == "TYPE") KIND_SCALAR else KIND_UNKNOWN
+            }
+            // 复合表达式:顶层三元拿不准;顶层二元运算/下标取值是标量
+            var depth = 0
+            var hasBinary = false
+            for (tk in sig) {
+                if (tk.kind != Kind.SYMBOL) continue
+                val s = text(tk)
+                depth += bracketDelta(tk)
+                if (depth == 0) {
+                    if (s == "?") return KIND_UNKNOWN
+                    if (s in BINARY_OPS) hasBinary = true
+                }
+            }
+            if (hasBinary) return KIND_SCALAR
+            if (text(sig.last()) == "]") return KIND_SCALAR
+            return KIND_UNKNOWN
+        }
+
+        private val BINARY_OPS = setOf(
+            "+", "-", "*", "/", "%", "&", "|", "^",
+            "==", "!=", "<", ">", "<=", ">=", "&&", "||"
+        )
+
+        /**
+         * 全文件变量类型普查(只记两类证据,冲突或无证据的不记 = 拿不准):
+         * - 单段类型名声明 `Type name (=|;|,|:|))`、`Type[] name`、`Type name[]`
+         *   (含方法形参、for-each 变量);
+         * - 裸赋值 RHS 推断:`new X[...]`/`.split(...)` 结果是数组,
+         *   `new X(...)`、字面量、集合字面量是标量。
+         * 点号类型链声明(java.util.List x = ...)不收录,保持保守。
+         */
+        private fun scanVarKinds(tokens: List<Token>): Map<String, Int> {
+            val sig = sigOf(tokens)
+            val kinds = HashMap<String, Int>()
+            val conflicts = HashSet<String>()
+            fun put(name: String, kind: Int) {
+                if (name in KEYWORDS || name in conflicts) return
+                val old = kinds[name]
+                if (old != null && old != kind) {
+                    kinds.remove(name); conflicts += name
+                } else {
+                    kinds[name] = kind
+                }
+            }
+            val boundary = setOf(";", "{", "}", "(", ",")
+            val modifiers = setOf(
+                "static", "final", "public", "private", "protected",
+                "transient", "volatile"
+            )
+            val after = setOf("=", ";", ",", ")", ":")
+            for (p in sig.indices) {
+                val t = sig[p]
+                if (t.kind != Kind.IDENT || text(t) in KEYWORDS) continue
+                val prev = sig.getOrNull(p - 1)
+                val prevTxt = prev?.let { text(it) }
+                // (a) 单段类型声明
+                val boundaryOk = prev == null ||
+                    (prev.kind == Kind.SYMBOL && prevTxt in boundary) ||
+                    (prev.kind == Kind.IDENT && prevTxt in modifiers)
+                if (boundaryOk) {
+                    var r = p + 1
+                    var nb = 0
+                    while (text(sig.getOrNull(r) ?: t) == "[" &&
+                        text(sig.getOrNull(r + 1) ?: t) == "]"
+                    ) { r += 2; nb++ }
+                    val nameTok = sig.getOrNull(r)
+                    if (nameTok != null && nameTok.kind == Kind.IDENT &&
+                        text(nameTok) !in KEYWORDS
+                    ) {
+                        val afterTok = sig.getOrNull(r + 1)
+                        val afterTxt = afterTok?.let { text(it) }
+                        if (afterTxt == "[" &&
+                            text(sig.getOrNull(r + 2) ?: t) == "]" &&
+                            (sig.getOrNull(r + 3)?.let { text(it) } in after)
+                        ) {
+                            put(text(nameTok), KIND_ARRAY)
+                        } else if (afterTxt in after) {
+                            put(text(nameTok), if (nb > 0) KIND_ARRAY else KIND_SCALAR)
+                        }
+                    }
+                }
+                // (b) 裸赋值 RHS 推断
+                if (text(sig.getOrNull(p + 1) ?: t) == "=") {
+                    val assignBoundaryOk = prev == null ||
+                        (prev.kind == Kind.SYMBOL && prevTxt in boundary)
+                    if (!assignBoundaryOk) continue
+                    val rhs = p + 2
+                    val r0 = sig.getOrNull(rhs) ?: continue
+                    when {
+                        text(r0) == "new" -> {
+                            var k = rhs + 1
+                            while (k < sig.size) {
+                                val s = text(sig[k])
+                                if (s == "[") { put(text(t), KIND_ARRAY); break }
+                                if (s == "(") { put(text(t), KIND_SCALAR); break }
+                                if (sig[k].kind == Kind.IDENT || s == ".") { k++; continue }
+                                break
+                            }
+                        }
+                        text(r0) == "{" -> put(text(t), KIND_SCALAR)
+                        r0.kind == Kind.STRING || r0.kind == Kind.NUMBER ||
+                            r0.kind == Kind.CHAR -> put(text(t), KIND_SCALAR)
+                        else -> {
+                            var depth = 0
+                            var k = rhs
+                            while (k < sig.size) {
+                                val tk = sig[k]
+                                if (tk.kind == Kind.SYMBOL) {
+                                    val s = text(tk)
+                                    if (s == "." && depth == 0 &&
+                                        text(sig.getOrNull(k + 1) ?: tk) == "split" &&
+                                        text(sig.getOrNull(k + 2) ?: tk) == "("
+                                    ) {
+                                        put(text(t), KIND_ARRAY); break
+                                    }
+                                    val d = bracketDelta(tk)
+                                    if (d < 0 && depth == 0) break
+                                    depth += d
+                                    if (depth == 0 && (s == ";" || s == ",")) break
+                                }
+                                k++
+                            }
+                        }
+                    }
+                }
+            }
+            return kinds
         }
 
         /**
