@@ -1,10 +1,12 @@
 name: Build APK
 
+
 on:
   push:
     branches: [ master, main ]
   pull_request:
   workflow_dispatch:
+
 
 jobs:
   build:
@@ -13,12 +15,14 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
           cache: gradle
+
 
       - name: Generate Gradle wrapper (if missing)
         run: |
@@ -30,23 +34,29 @@ jobs:
           fi
         shell: bash
 
+
       - name: Grant execute permission
         run: chmod +x gradlew || true
+
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug --stacktrace --no-daemon
 
+
       - name: Upload Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: wahost-debug
+          name: webox-debug
           path: app/build/outputs/apk/debug/*.apk
+
 
       - name: Build Release APK
         run: ./gradlew assembleRelease --stacktrace --no-daemon
 
+
       - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: wahost-release
+          name: webox-release
           path: app/build/outputs/apk/release/*.apk
+
