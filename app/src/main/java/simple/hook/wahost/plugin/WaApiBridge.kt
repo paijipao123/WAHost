@@ -24,8 +24,6 @@ import java.lang.reflect.Method
 import java.lang.reflect.Modifier
 import java.net.URLClassLoader
 import java.nio.ByteBuffer
-import java.util.function.Consumer
-import java.util.function.Function
 
 /**
  * WA 全局 API 的宿主实现(桥对象)。
@@ -221,33 +219,45 @@ class WaApiBridge(
     // ===== Hook(PluginHookMethod) =====
 
     fun hookBefore(member: Any?, callback: Any?): HookHandle {
+        // 回调可能是真 Consumer,也可能是方言改写后的 Wa* 镜像实例
+        // (脚本类 implements java.util.function.Consumer → WaConsumer),
+        // 统一经 WaAdapters 包装成真 Consumer 再分发;两者都不是则打警告,
+        // 避免回调被静默丢弃还无从排查。
+        val consumer = WaAdapters.asConsumer(callback)
+        if (callback != null && consumer == null) {
+            Logger.w("[$pluginId] hookBefore 回调类型不支持: ${callback.javaClass.name}")
+        }
         return doHook(member) { unhook ->
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    @Suppress("UNCHECKED_CAST")
-                    (callback as? Consumer<MethodHookParam>)?.accept(param)
+                    consumer?.accept(param)
                 }
             }
         }
     }
 
     fun hookAfter(member: Any?, callback: Any?): HookHandle {
+        val consumer = WaAdapters.asConsumer(callback)
+        if (callback != null && consumer == null) {
+            Logger.w("[$pluginId] hookAfter 回调类型不支持: ${callback.javaClass.name}")
+        }
         return doHook(member) { _ ->
             object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
-                    @Suppress("UNCHECKED_CAST")
-                    (callback as? Consumer<MethodHookParam>)?.accept(param)
+                    consumer?.accept(param)
                 }
             }
         }
     }
 
     fun hookReplace(member: Any?, function: Any?): HookHandle {
+        val fn = WaAdapters.asFunction(function)
+        if (function != null && fn == null) {
+            Logger.w("[$pluginId] hookReplace 回调类型不支持: ${function.javaClass.name}")
+        }
         return doHook(member) { _ ->
             object : XC_MethodHook() {
                 override fun beforeHookedMethod(param: MethodHookParam) {
-                    @Suppress("UNCHECKED_CAST")
-                    val fn = function as? Function<MethodHookParam, Any?>
                     if (fn != null) param.result = fn.apply(param)
                 }
             }

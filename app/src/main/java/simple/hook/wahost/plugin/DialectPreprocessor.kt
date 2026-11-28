@@ -44,6 +44,16 @@ import simple.hook.wahost.core.Prefs
  * 6. 参数位 `final`(形参/for-each 变量前)与 `val name = ...` 声明:
  *    bsh 在这两个位置不认,按 token 位置判据剥离(见 stripParamFinalAndVal)。
  * 7. 注解 `@Override` 等整体剥离:bsh 2.0b6 无注解语法,脚本里注解无语义。
+ * 8. 脚本类声明 `implements java.util.function.*` 改写:bsh 2.0b6 在
+ *    Android 上的类生成器处理不了带 default 方法的接口,生成类加载时报
+ *    "can't load this type of class file"(真机实测 AntiRecall 的
+ *    RecallCallback)。把 implements 列表里的函数式接口(全限定名,或经
+ *    `import java.util.function.X` / 通配导入的短名)换成无默认方法的
+ *    Wa* 镜像接口(见 WaFn.kt),桥接层再经 WaAdapters 包装回真接口
+ *    分发,脚本侧无感知。同时把被改写类的 SAM 实现方法提升为 public:
+ *    脚本常省略 public,bsh 生成的包私有方法不构成接口实现(跨包分发
+ *    IllegalAccessError、ART 加载失败)。变量声明类型、强转里的同名
+ *    类型不改(语料零例)。
  *
  * 安全原则:
  * - 源码里没有方言写法时,输出与输入逐字一致(changed=false),普通插件零影响;
@@ -63,7 +73,8 @@ object DialectPreprocessor {
         val collections: Int = 0,
         val captures: Int = 0,
         val generics: Int = 0,
-        val modifiers: Int = 0
+        val modifiers: Int = 0,
+        val ifaceRewrites: Int = 0
     )
 
     fun process(source: String, tag: String): Result {
@@ -214,6 +225,7 @@ object DialectPreprocessor {
         private var captureCount = 0
         private var genericCount = 0
         private var modifierCount = 0
+        private var ifaceRewriteCount = 0
         private val classDefs = ArrayList<String>()
         private val warnings = ArrayList<String>()
 
@@ -245,13 +257,16 @@ object DialectPreprocessor {
             stripParamFinalAndVal(tokens)
             // 1.7 注解剥离(bsh 2.0b6 不支持注解语法;脚本里注解无语义)
             stripAnnotations(tokens)
+            // 1.8 函数式接口 implements 改写(java.util.function.* → Wa* 镜像,
+            //     须在泛型擦除之后:implements Consumer<String> 已无尖括号)
+            rewriteFunctionalImplements(tokens)
             // 2. 方法引用 + lambda(递归处理嵌套,lambda 体内顺带处理集合字面量)
             val (lambdaOut, _) = transformLambdas(tokens, emptyList(), insideLambda = false)
             // 3. 集合字面量(lambda 体之外的部分)
             val out = transformCollections(lambdaOut)
             var changed = interpolationCount > 0 || lambdaCount > 0 ||
                 methodRefCount > 0 || collectionCount > 0 || genericCount > 0 ||
-                modifierCount > 0
+                modifierCount > 0 || ifaceRewriteCount > 0
             var result = renderAll(out)
             if (classDefs.isNotEmpty()) {
                 result = insertClassDefs(result)
@@ -263,14 +278,14 @@ object DialectPreprocessor {
                     "DialectPreprocessor: [$tag] 已转换 插值×$interpolationCount " +
                         "lambda×$lambdaCount 方法引用×$methodRefCount " +
                         "集合字面量×$collectionCount 捕获变量×$captureCount " +
-                        "泛型×$genericCount 修饰×$modifierCount" +
+                        "泛型×$genericCount 修饰×$modifierCount 接口改写×$ifaceRewriteCount" +
                         if (warnings.isNotEmpty()) ",另有 ${warnings.size} 处未转换(见警告)" else ""
                 )
             }
             return Result(
                 result, changed, interpolationCount, lambdaCount,
                 methodRefCount, collectionCount, captureCount, genericCount,
-                modifierCount
+                modifierCount, ifaceRewriteCount
             )
         }
 
@@ -426,6 +441,238 @@ object DialectPreprocessor {
                 modifierCount++
                 i = j
             }
+        }
+
+        // ---------- 函数式接口 implements 改写 ----------
+
+        /** java.util.function 函数式接口 → 无默认方法的 Wa* 镜像(WaFn.kt)。 */
+        private val FUNCTIONAL_IFACE_MAP = mapOf(
+            "java.util.function.Consumer" to "simple.hook.wahost.plugin.WaConsumer",
+            "java.util.function.BiConsumer" to "simple.hook.wahost.plugin.WaBiConsumer",
+            "java.util.function.Supplier" to "simple.hook.wahost.plugin.WaSupplier",
+            "java.util.function.Function" to "simple.hook.wahost.plugin.WaFunction",
+            "java.util.function.BiFunction" to "simple.hook.wahost.plugin.WaBiFunction",
+            "java.util.function.Predicate" to "simple.hook.wahost.plugin.WaPredicate",
+            "java.util.function.BiPredicate" to "simple.hook.wahost.plugin.WaBiPredicate",
+            // UnaryOperator/BinaryOperator 的 SAM 与 Function/BiFunction 相同
+            "java.util.function.UnaryOperator" to "simple.hook.wahost.plugin.WaFunction",
+            "java.util.function.BinaryOperator" to "simple.hook.wahost.plugin.WaBiFunction"
+        )
+
+        private val FUNCTIONAL_SHORT_NAMES =
+            FUNCTIONAL_IFACE_MAP.keys.map { it.substringAfterLast('.') }.toSet()
+
+        /**
+         * 把脚本类声明 implements 列表里的 java.util.function.* 接口换成
+         * Wa* 镜像:bsh 2.0b6 在 Android 上生成实现带 default 方法接口的
+         * 脚本类会加载失败("can't load this type of class file")。
+         * 识别三种写法:全限定名、`import java.util.function.X` 的短名、
+         * `import java.util.function.*` 通配下的短名。短名无导入依据时
+         * 不动(可能是脚本自有同名类),只打警告。混合 implements 只替换
+         * 命中的那一段,其余接口原样保留。
+         */
+        private fun rewriteFunctionalImplements(tokens: MutableList<Token>) {
+            // 1) 收集 java.util.function 的导入(短名→全名 / 通配标记)
+            val imported = HashMap<String, String>()
+            var wildcard = false
+            var i = 0
+            while (i < tokens.size) {
+                val t = tokens[i]
+                if (t.kind == Kind.IDENT && text(t) == "import") {
+                    val segs = ArrayList<String>()
+                    var star = false
+                    var j = i + 1
+                    while (j < tokens.size && text(tokens[j]) != ";") {
+                        val tk = tokens[j]
+                        if (tk.kind == Kind.IDENT) segs += text(tk)
+                        if (text(tk) == "*") star = true
+                        j++
+                    }
+                    if (star) {
+                        if (segs.joinToString(".") == "java.util.function") wildcard = true
+                    } else if (segs.size >= 4 &&
+                        segs.subList(0, 3) == listOf("java", "util", "function")
+                    ) {
+                        imported[segs.last()] = segs.joinToString(".")
+                    }
+                    i = j
+                }
+                i++
+            }
+            // 2) 扫描 class 声明头部,定位 implements 列表逐段改写
+            i = 0
+            while (i < tokens.size) {
+                val t = tokens[i]
+                if (t.kind != Kind.IDENT || text(t) != "class") { i++; continue }
+                var p = i - 1
+                while (p >= 0 && tokens[p].kind == Kind.COMMENT) p--
+                if (p >= 0 && text(tokens[p]) == ".") { i++; continue }   // Foo.class 字面量
+                var implIdx = -1
+                var braceIdx = -1
+                var j = i + 1
+                while (j < tokens.size) {
+                    val s = text(tokens[j])
+                    if (s == "{") { braceIdx = j; break }
+                    if (s == ";") break
+                    if (tokens[j].kind == Kind.IDENT && s == "implements") implIdx = j
+                    j++
+                }
+                if (braceIdx < 0 || implIdx < 0) { i++; continue }
+                var segStart = implIdx + 1
+                var k = segStart
+                val samNames = LinkedHashSet<String>()
+                while (k <= braceIdx) {
+                    if (k == braceIdx || text(tokens[k]) == ",") {
+                        val wa = rewriteImplementsSegment(
+                            tokens, segStart, k - 1, imported, wildcard
+                        )
+                        if (wa != null) WA_SAM_NAMES[wa]?.let { samNames += it }
+                        segStart = k + 1
+                    }
+                    k++
+                }
+                if (samNames.isNotEmpty()) {
+                    // 找到类体配对的 },把 SAM 实现方法提升为 public
+                    var depth = 0
+                    var closeIdx = -1
+                    var m = braceIdx
+                    while (m < tokens.size) {
+                        when (text(tokens[m])) {
+                            "{" -> depth++
+                            "}" -> { depth--; if (depth == 0) { closeIdx = m; break } }
+                        }
+                        m++
+                    }
+                    if (closeIdx > braceIdx) {
+                        promoteSamVisibility(tokens, braceIdx, closeIdx, samNames)
+                    }
+                }
+                i = braceIdx
+            }
+        }
+
+        /** Wa* 镜像接口 → 其 SAM 方法名(可见性提升用)。 */
+        private val WA_SAM_NAMES = mapOf(
+            "simple.hook.wahost.plugin.WaConsumer" to "accept",
+            "simple.hook.wahost.plugin.WaBiConsumer" to "accept",
+            "simple.hook.wahost.plugin.WaSupplier" to "get",
+            "simple.hook.wahost.plugin.WaFunction" to "apply",
+            "simple.hook.wahost.plugin.WaBiFunction" to "apply",
+            "simple.hook.wahost.plugin.WaPredicate" to "test",
+            "simple.hook.wahost.plugin.WaBiPredicate" to "test"
+        )
+
+        /**
+         * 把类体内(仅直接成员层)SAM 实现方法的可见性提升为 public。
+         * 脚本常写 `void accept(Object o) {...}` 不带 public,bsh 据此生成
+         * 包私有方法 —— 它不构成对接口方法的实现:JVM 上跨包经接口分发
+         * 抛 IllegalAccessError,ART 上类加载直接失败。已是 public 的
+         * 不动;private/protected 替换为 public;无修饰符的在声明头前
+         * 插入 public。判据:方法名后紧跟 `(`,且向左回溯修饰符/返回类型
+         * 链后是成员边界({ } ;),排除字段初始化里的同名调用。
+         */
+        private fun promoteSamVisibility(
+            tokens: MutableList<Token>,
+            openBrace: Int,
+            closeBrace: Int,
+            samNames: Set<String>
+        ) {
+            val modifiers = setOf(
+                "public", "private", "protected", "static", "final",
+                "abstract", "synchronized", "native"
+            )
+            fun sigNext(idx: Int): Int {
+                var j = idx + 1
+                while (j < tokens.size &&
+                    (tokens[j].kind == Kind.COMMENT || tokens[j].replacement == "")
+                ) j++
+                return j
+            }
+            var depth = 1
+            var i = openBrace + 1
+            while (i < closeBrace) {
+                val t = tokens[i]
+                val s = text(t)
+                when {
+                    s == "{" -> { depth++; i++; continue }
+                    s == "}" -> { depth--; i++; continue }
+                    depth != 1 || t.kind != Kind.IDENT || s !in samNames -> { i++; continue }
+                }
+                val paren = sigNext(i)
+                if (paren >= tokens.size || text(tokens[paren]) != "(") { i++; continue }
+                // 向左回溯:修饰符 + 返回类型链(IDENT/./[/]),跳过注释与置空 token
+                var accessIdx = -1
+                var declStart = -1
+                var j = i - 1
+                while (j > openBrace) {
+                    val tk = tokens[j]
+                    if (tk.kind == Kind.COMMENT || tk.replacement == "") { j--; continue }
+                    val ts = text(tk)
+                    if (tk.kind == Kind.IDENT || ts == "." || ts == "[" || ts == "]") {
+                        if (ts == "public" || ts == "private" || ts == "protected") {
+                            accessIdx = j
+                        }
+                        declStart = j
+                        j--
+                    } else break
+                }
+                if (declStart < 0) { i++; continue }
+                val boundary = tokens[j]
+                if (text(boundary) !in setOf("{", "}", ";")) { i++; continue }
+                when {
+                    accessIdx >= 0 && text(tokens[accessIdx]) == "public" -> Unit
+                    accessIdx >= 0 -> {
+                        tokens[accessIdx].replacement = "public"
+                        modifierCount++
+                    }
+                    else -> {
+                        tokens[declStart].replacement = "public " + render(tokens[declStart])
+                        modifierCount++
+                    }
+                }
+                i++
+            }
+        }
+
+        /** 改写 implements 列表的一段(from..to 下标范围,一段 = 一个接口名)。改写成功返回 Wa* 接口全名。 */
+        private fun rewriteImplementsSegment(
+            tokens: MutableList<Token>,
+            from: Int,
+            to: Int,
+            imported: Map<String, String>,
+            wildcard: Boolean
+        ): String? {
+            if (from > to) return null
+            // 有效 token:去掉注释与已被前面 pass 置空的(泛型尖括号组)
+            val sig = (from..to).filter {
+                tokens[it].kind != Kind.COMMENT && tokens[it].replacement != ""
+            }
+            if (sig.isEmpty()) return null
+            // 形态必须是 IDENT (. IDENT)*
+            for (m in sig.indices) {
+                val tk = tokens[sig[m]]
+                val ok = if (m % 2 == 0) tk.kind == Kind.IDENT else text(tk) == "."
+                if (!ok) return null
+            }
+            val idents = sig.filter { tokens[it].kind == Kind.IDENT }
+            val name = idents.joinToString(".") { text(tokens[it]) }
+            val fq = when {
+                name.contains('.') -> name
+                imported.containsKey(name) -> imported.getValue(name)
+                wildcard -> "java.util.function.$name"
+                else -> {
+                    if (name in FUNCTIONAL_SHORT_NAMES) {
+                        warnings += "[$tag] 第 ${tokens[sig.first()].line} 行:" +
+                            "implements $name 无 java.util.function 导入依据,未改写"
+                    }
+                    return null
+                }
+            }
+            val wa = FUNCTIONAL_IFACE_MAP[fq] ?: return null
+            tokens[sig.first()].replacement = wa
+            for (idx in sig.drop(1)) tokens[idx].replacement = ""
+            ifaceRewriteCount++
+            return wa
         }
 
         // ---------- 字符串插值 ----------
@@ -1094,7 +1341,11 @@ object DialectPreprocessor {
             braceIdx: Int,
             out: List<Token>
         ): Pair<Token, Int>? {
-            val prev = out.lastOrNull { it.kind != Kind.COMMENT } ?: return null
+            // prev 须跳过注释与已被置空的 token(泛型尖括号组/注解):它们的
+            // 原文仍可读,如擦除后残留的 ">" 会被误判成比较符表达式位置,
+            // 把 class Foo<T> {...} 的类体错当集合字面量
+            val prev = out.lastOrNull { it.kind != Kind.COMMENT && it.replacement != "" }
+                ?: return null
             val prevText = text(prev)
             val exprPosition = prevText in setOf(
                 "(", ",", "=", "[", "?", ":", "&&", "||", "!",
@@ -1105,6 +1356,7 @@ object DialectPreprocessor {
             // 本语句段里出现过 `[` 就保守跳过
             if (prevText == "=" || prevText == ",") {
                 for (k in out.indices.reversed()) {
+                    if (out[k].replacement == "") continue
                     val s = text(out[k])
                     if (s == ";" || s == "{" || s == "}") break
                     if (s == "[") return null

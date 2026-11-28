@@ -92,6 +92,7 @@ WA 官方运行时是**魔改 BeanShell**，支持 Java lambda、`${}` 字符串
 - `{...}` 集合字面量：只在能明确判断是表达式位置（方法实参、赋值右侧、`return` 后、括号内等）且内容不含语句时转换。无顶层冒号 → `new ArrayList(Arrays.asList(new Object[]{...}))`（WA 语义为 List，如 `findMemberList({"a", "b"})`）；元素全是 `k: v` → `WaCollections.mapOf(...)` 组装 `LinkedHashMap`。带类型数组初始化（`String[] a = {...}`）、代码块、switch 块不碰。
 - **泛型擦除**：`List<String>`、`Map<String, List<Integer>>`、`new HashMap<>()` 等的 `<...>` 在保守条件下整体置空（左邻首字母大写的类型名、尖括号内只含类型字符、其后是变量名或括号等）——bsh 2.0b6 没有泛型语法，运行时本就按擦除处理，语义一致。
 - **参数位 `final` / `val` / 注解剥离**：形参、for-each 变量前的 `final`（bsh 只在局部声明处认 final）、个别作者的 Kotlin 风 `val name = ...` 声明、`@Override` 等注解（bsh 无注解语法，脚本里无语义），均按 token 位置判据剥离。
+- **脚本类 `implements java.util.function.*` 改写**：bsh 2.0b6 在 Android 上生成实现带 default 方法接口的脚本类会加载失败（`can't load this type of class file`，附带插件 AntiRecall 的 `RecallCallback implements Consumer` 即中招）。implements 列表里的函数式接口（全限定名，或 `import java.util.function.X` / 通配导入的短名；含泛型形态）改写为无默认方法的 Wa* 镜像接口（`WaConsumer`/`WaBiConsumer`/`WaSupplier`/`WaFunction`/`WaBiFunction`/`WaPredicate`/`WaBiPredicate`，`UnaryOperator`→`WaFunction`、`BinaryOperator`→`WaBiFunction`），同时把该类 SAM 实现方法提升为 `public`（脚本常省略 public，bsh 生成的包私有方法不构成接口实现）。桥接层 `hookBefore/hookAfter/hookReplace` 经 `WaAdapters` 把 Wa* 实例包装回真 `Consumer`/`Function` 分发，脚本侧无感知。
 - 开关：模块设置页「WA 方言兼容」（`feat_dialect_preprocess`，默认开）。关掉后源码完全直通。
 
 **安全兜底**

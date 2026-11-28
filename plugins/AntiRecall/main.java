@@ -117,7 +117,12 @@ Object pickXmlParserMethod(List members) {
 }
 
 void onLoad() {
-    List members = findMemberList(Arrays.asList("MicroMsg.SDK.XmlParser", "[ %s ]"));
+    // 注意:原版 BeanShell 调不了展开形式的 varargs 方法(Arrays.asList(a, b) 会挂),
+    // 故手工组 List,不用 Arrays.asList
+    List feats = new ArrayList();
+    feats.add("MicroMsg.SDK.XmlParser");
+    feats.add("[ %s ]");
+    List members = findMemberList(feats);
     if (members == null || members.size() == 0) {
         log("未定位到 XmlParser 方法,防撤回未生效");
         toast("防撤回:未定位到 XmlParser");
