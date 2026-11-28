@@ -1230,6 +1230,41 @@ class ApiBridge(
         return WeChatConversationState.getChatInfo(talker)
     }
 
+    // ===== 第七批:聊天界面家族补项(群信息页 / 发朋友圈 / 当前聊天信息 / 键盘) =====
+
+    /** openChatroomInfo(talker):打开群聊信息页;空 talker 或非群 id 返回 false(该页只接受群 id)。 */
+    fun openChatroomInfo(talker: String): Boolean {
+        if (talker.isBlank()) {
+            Logger.w("[$pluginId] openChatroomInfo 忽略空 talker")
+            return false
+        }
+        if (!talker.endsWith("@chatroom") && !talker.endsWith("@im.chatroom")) {
+            Logger.w("[$pluginId] openChatroomInfo 忽略非群 id: $talker")
+            return false
+        }
+        return WeChatUiExt.openChatroomInfo(talker)
+    }
+
+    /** openSnsPost():打开发朋友圈编辑页(空白图文编辑)。 */
+    fun openSnsPost(): Boolean = WeChatUiExt.openSnsPost()
+
+    /**
+     * getCurrentChatInfo():当前聊天会话的信息包(自创打包:
+     * getChatInfo(getTargetTalker()));不在聊天页(无当前会话或
+     * 当前界面不是聊天页)返回 null。
+     */
+    fun getCurrentChatInfo(): Map<String, Any?>? {
+        val talker = CurrentConversation.targetTalker
+        if (talker.isBlank() || !WeChatUiExt.isInChat()) return null
+        return getChatInfo(talker)
+    }
+
+    /** showKeyboard():弹出软键盘(聚焦当前聊天输入框);不在聊天页返回 false。 */
+    fun showKeyboard(): Boolean = WeChatUiHooks.showKeyboard()
+
+    /** hideKeyboard():收起软键盘;不在聊天页返回 false。 */
+    fun hideKeyboard(): Boolean = WeChatUiHooks.hideKeyboard()
+
     fun getLoginWxid(): String = SelfInfo.wxId
 
     /** getLoginAlias:当前账号微信号(ConfigStorage 键 42);未设置时按 生态文档回退 wxid。 */

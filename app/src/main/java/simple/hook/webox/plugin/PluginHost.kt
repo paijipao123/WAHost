@@ -56,6 +56,14 @@ object PluginHost {
          * 锁模型见 invokeCallbackInternal 上方的说明。
          */
         val dispatchLock = Any()
+
+        /**
+         * 该插件是否声明了 onBindChatItem(第七批):首次分发时按
+         * 命名空间探测并缓存(插件方法表在加载后即固定,运行时再
+         * eval 新增方法的极端情况不刷新此标记)。
+         */
+        @Volatile
+        var bindChatItemDeclared: Boolean? = null
     }
 
     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
@@ -354,6 +362,79 @@ object PluginHost {
                     loaded, "onRecvPayMsg",
                     arrayOf(bean), arrayOf(PayMsgBean::class.java)
                 )
+            }
+        }
+    }
+
+    // ---- 聊天条目绑定回调分发(第七批聊天界面家族) ----
+    /*
+     * onBindChatItem(view, msgInfoBean):聊天页每条消息的 item
+     * view 绑定完成时由 WeChatChatItemHooks 分发。与其他事件回调
+     * 的两点关键差异:
+     * - **不走 dispatchLock**:绑定发生在列表滚动的主线程高频路径
+     *   上,持锁串行会把慢插件的耗时摊到滚动帧里;且回调契约只许
+     *   轻量 view 操作。代价:同一解释器可能与另一线程上的事件
+     *   回调并发执行(BeanShell 每次 invoke 有独立调用帧,风险限于
+     *   插件自有全局变量的竞态),插件文档已注明不要在此回调里
+     *   依赖跨回调共享状态、不要做查库/网络/同步发送等重活。
+     * - **先探测后分发**:hasBindChatItemListeners 供挂载层做快速
+     *   路径判断——没有任何插件声明该回调时,挂载层连 View/消息
+     *   对象的反射解出都不做。探测结果按插件缓存(bindChatItem
+     *   Declared),签名形态与 dispatchHandleMsg 同序:先
+     *   (Object, Object) 再 (View, MsgInfoBean)。
+     */
+
+    private val bindFailCounts = ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicLong>()
+
+    /** 插件是否声明了 onBindChatItem(结果缓存进 LoadedPlugin)。 */
+    private fun declaresBindChatItem(loaded: LoadedPlugin): Boolean {
+        loaded.bindChatItemDeclared?.let { return it }
+        val declared = runCatching {
+            val ns = loaded.interpreter.nameSpace
+            ns.getMethod(
+                "onBindChatItem",
+                arrayOf<Class<*>>(Any::class.java, Any::class.java)
+            ) != null || ns.getMethod(
+                "onBindChatItem",
+                arrayOf<Class<*>>(android.view.View::class.java, MsgInfoBean::class.java)
+            ) != null
+        }.getOrDefault(false)
+        loaded.bindChatItemDeclared = declared
+        return declared
+    }
+
+    /** 是否有任一已加载插件声明了 onBindChatItem(挂载层快速路径)。 */
+    fun hasBindChatItemListeners(): Boolean {
+        if (plugins.isEmpty()) return false
+        return plugins.values.any { declaresBindChatItem(it) }
+    }
+
+    /** 分发 onBindChatItem:只发给声明了该回调的插件,不持 dispatchLock,异常吞掉并按插件节流打日志。 */
+    fun dispatchBindChatItem(view: android.view.View, bean: MsgInfoBean) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!declaresBindChatItem(loaded)) return@forEach
+            runCatching {
+                val ns = loaded.interpreter.nameSpace
+                val method = ns.getMethod(
+                    "onBindChatItem",
+                    arrayOf<Class<*>>(Any::class.java, Any::class.java)
+                ) ?: ns.getMethod(
+                    "onBindChatItem",
+                    arrayOf<Class<*>>(android.view.View::class.java, MsgInfoBean::class.java)
+                ) ?: return@forEach
+                method.invoke(arrayOf(view, bean), loaded.interpreter)
+            }.onFailure {
+                val counter = bindFailCounts.getOrPut(loaded.entry.id) {
+                    java.util.concurrent.atomic.AtomicLong(0)
+                }
+                val n = counter.incrementAndGet()
+                if (n == 1L || n % 100L == 0L) {
+                    Logger.e(
+                        "PluginHost: 插件 ${loaded.entry.id} 回调 onBindChatItem 执行失败(第 $n 次)",
+                        it
+                    )
+                }
             }
         }
     }
@@ -794,6 +875,13 @@ object PluginHost {
         getUnreadCount(t) { return __webox.getUnreadCount(t); }
         getTotalUnreadCount() { return __webox.getTotalUnreadCount(); }
         getChatInfo(t) { return __webox.getChatInfo(t); }
+        // 第七批:聊天界面家族补项 —— 群信息页 / 发朋友圈编辑页 /
+        // 当前聊天信息打包 / 键盘弹收(onBindChatItem 为回调,无转发)
+        openChatroomInfo(t) { return __webox.openChatroomInfo(t); }
+        openSnsPost() { return __webox.openSnsPost(); }
+        getCurrentChatInfo() { return __webox.getCurrentChatInfo(); }
+        showKeyboard() { return __webox.showKeyboard(); }
+        hideKeyboard() { return __webox.hideKeyboard(); }
     """.trimIndent()
 }
 

@@ -267,13 +267,84 @@ object Targets {
     /** 联系人免打扰关闭方法(同上,另一特征串)。 */
     var convSetNoDndMethod: Method? = null
         private set
-    /** 微信自带对话框类 MMAlert(静态方法 (Context, String, String, String, String, OnClickListener, OnClickListener))。 */
+    /** 微信自带对话框类 MMAlert(判据见 [mmAlertMatchLevel],方法与类同批定位)。 */
     var mmAlertClass: Class<*>? = null
+        private set
+    /** MMAlert 的静态弹窗方法(与 [mmAlertClass] 同批定位,调用侧 WeChatUiExt 直接用)。 */
+    var mmAlertMethod: Method? = null
+        private set
+
+    // 聊天条目绑定(第七批聊天界面家族,定位移植 WeKit
+    // WeChatMessageViewApi / WeMessageApi;挂载与分发在
+    // WeChatChatItemHooks,回调分发在 PluginHost.dispatchBindChatItem)
+    /** 聊天条目绑定方法(MvvmChattingItem 的 onBindView,hookAfter 取 args[0]=holder、args[2]=位置)。 */
+    var chatItemBindMethod: Method? = null
+        private set
+    /** 聊天数据适配器类(ChattingDataAdapterV3;绑定方法 thisObject 上按此类型取字段,调其 getItem(位置) 得 MsgInfo 实例)。 */
+    var chattingDataAdapterClass: Class<*>? = null
         private set
 
     @Volatile
     var resolved = false
         private set
+
+    /** MMAlert 定位命中项(类 + 方法 + 命中级别,见 [mmAlertMatchLevel])。 */
+    private class MmAlertHit(val cls: Class<*>, val method: Method, val level: Int)
+
+    /**
+     * MMAlert 静态弹窗方法的命中级别(定位与调用侧 WeChatUiExt 共用
+     * 同一套判据,只认静态方法):
+     * - 1 = (a) WeKit WeAlertDialogApi 原形态:(Context, String,
+     *   String, String, String, OnClickListener, OnClickListener)。
+     *   WeKit 源码逐字核对:它以 reflekt firstMethod 按
+     *   (Context::class, BString, BString, BString, BString,
+     *   OnClickListener, OnClickListener) 挑方法,BString 经核即
+     *   String::class.java(WeKit utils/reflection/Classes.kt:37),
+     *   不是 CharSequence 别名;实参序为 (ctx, content, title,
+     *   okText, cancelText, okListener, cancelListener)。
+     * - 2 = (b) 等价放宽:7 参、首参 Context、末两参 OnClickListener,
+     *   中间 4 个文本参为 String/CharSequence 混排。
+     * - 3 = (c) 宽松形态:6–8 参、首参为 Context 或其子类(如
+     *   Activity)、含至少 2 个 OnClickListener,其余参数只允许
+     *   String/CharSequence/int/boolean。
+     * 0 = 不命中。方法集合经 [Reflect.allMethods] 沿父类链收集:
+     * 声明在父类上或非 public 的静态方法同样参与(reflekt 亦穿透
+     * 查找);二修只查本类 declaredMethods 且要求 public + 精确
+     * String 签名,真机 8.0.80 候选类 1 个却 0 命中,故本轮三修。
+     */
+    fun mmAlertMatchLevel(m: Method): Int {
+        if (!Modifier.isStatic(m.modifiers)) return 0
+        val p = m.parameterTypes
+        val listener = DialogInterface.OnClickListener::class.java
+        val ctx = Context::class.java
+        val str = String::class.java
+        val cs = CharSequence::class.java
+        if (p.size == 7 && p[0] == ctx && p[5] == listener && p[6] == listener) {
+            if ((1..4).all { p[it] == str }) return 1
+            if ((1..4).all { p[it] == str || p[it] == cs }) return 2
+        }
+        if (p.size in 6..8 && ctx.isAssignableFrom(p[0]) &&
+            p.count { it == listener } >= 2 &&
+            p.drop(1).all {
+                it == str || it == cs || it == listener ||
+                    it == Integer.TYPE || it == Integer::class.java ||
+                    it == java.lang.Boolean.TYPE || it == java.lang.Boolean::class.java
+            }
+        ) return 3
+        return 0
+    }
+
+    /**
+     * 在 [cls](含父类链)里按 [mmAlertMatchLevel] 挑 MMAlert 弹窗
+     * 方法:级别低者优先,同级取参数个数最接近 7 的。定位与调用
+     * 共用,不要另写一份判据。
+     */
+    fun pickMmAlertMethod(cls: Class<*>): Method? =
+        Reflect.allMethods(cls)
+            .mapNotNull { m -> mmAlertMatchLevel(m).takeIf { it > 0 }?.let { lv -> m to lv } }
+            .minWithOrNull(
+                compareBy({ it.second }, { kotlin.math.abs(it.first.parameterCount - 7) })
+            )?.first
 
     /** 在候选方法里挑「首参为 MsgInfo」的方法:入库方法的结构特征,跨版本稳定。 */
     private fun pickInsertMethod(
@@ -1426,51 +1497,103 @@ object Targets {
             Logger.i("Targets: 免打扰开=$convSetDndMethod 关=$convSetNoDndMethod")
         }.onFailure { Logger.w("Targets: 免打扰方法定位失败: $it") }
 
-        // ---- 微信对话框类 MMAlert(第六批,第七批回修结构过滤) ----
+        // ---- 微信对话框类 MMAlert(第六批首版误中充值页,加精确签名
+        // 过滤后真机 8.0.80 候选仅 1 个但签名命中 0,本轮三修) ----
         // 依据:WeKit WeAlertDialogApi —— dexClass usingEqStrings
-        //   ("MicroMsg.MMAlert")。但该串在微信里不止 MMAlert 本体引用:
-        //   第六批首版取候选首个,真机 8.0.80 误中
-        //   com.tencent.mm.plugin.recharge.ui.PhoneRechargeUI(充值页只是
-        //   调用了 MMAlert)。本次改为枚举全部候选 + 结构过滤:候选类必须
-        //   自身声明 WeKit 调用同款的 public static 方法
-        //   (Context, String, String, String, String,
-        //    DialogInterface.OnClickListener, DialogInterface.OnClickListener)
-        //   才算中;多命中时按「非 Activity 工具类优先、类名含 MMAlert
-        //   优先」择优。调用侧 WeChatUiExt.tryShowMmAlert 还会再按同签名
-        //   复核一遍,挑不到就退系统 AlertDialog,不会硬调错类。
-        // 置信度:高(等值串圈候选 + 精确签名过滤,误中需候选类恰好也
-        //   声明同款 7 参静态方法,概率极低)。
+        //   ("MicroMsg.MMAlert") 圈候选类,再 reflekt firstMethod 按
+        //   (Context, BString×4, OnClickListener×2) 挑静态方法;判据
+        //   细节与实参序见 mmAlertMatchLevel 的文档。三修定位:枚举
+        //   全部候选,逐个用共享挑法 pickMmAlertMethod 找方法,按
+        //   「级别低优先 → 非 Activity 工具类优先 → 类名含 MMAlert
+        //   优先」择优,类与方法一并落 mmAlertClass/mmAlertMethod。
+        // 全灭时把每个候选类的全部 public static 方法签名逐行打
+        //   日志(诊断行),下轮按图索骥。
         runCatching {
             val alertCandidates = resolver.findClassNames(
                 strings = emptySet(),
                 eqStrings = setOf("MicroMsg.MMAlert")
             )
-            val alertSig = listOf(
-                Context::class.java, String::class.java, String::class.java,
-                String::class.java, String::class.java,
-                DialogInterface.OnClickListener::class.java,
-                DialogInterface.OnClickListener::class.java
-            )
-            val alertMatched = alertCandidates.mapNotNull { name ->
+            val alertHits = alertCandidates.mapNotNull { name ->
                 runCatching {
                     val cls = loader.loadClass(name)
-                    val hasSig = cls.declaredMethods.any { m ->
-                        Modifier.isPublic(m.modifiers) && Modifier.isStatic(m.modifiers) &&
-                            m.parameterTypes.toList() == alertSig
+                    pickMmAlertMethod(cls)?.let { m ->
+                        MmAlertHit(cls, m, mmAlertMatchLevel(m))
                     }
-                    if (hasSig) cls else null
                 }.getOrNull()
             }
-            mmAlertClass = alertMatched.sortedWith(
-                compareBy<Class<*>>(
-                    { if (Activity::class.java.isAssignableFrom(it)) 1 else 0 },
-                    { if (it.simpleName.contains("MMAlert")) 0 else 1 }
+            val alertBest = alertHits.sortedWith(
+                compareBy<MmAlertHit>(
+                    { it.level },
+                    { if (Activity::class.java.isAssignableFrom(it.cls)) 1 else 0 },
+                    { if (it.cls.simpleName.contains("MMAlert")) 0 else 1 }
                 )
             ).firstOrNull()
-            Logger.i(
-                "Targets: MMAlert 类=${mmAlertClass?.name}" +
-                    "(候选 ${alertCandidates.size} 个,签名命中 ${alertMatched.size} 个)"
-            )
+            mmAlertClass = alertBest?.cls
+            mmAlertMethod = alertBest?.method
+            if (alertBest != null) {
+                Logger.i(
+                    "Targets: MMAlert 类=${alertBest.cls.name} 方法=${alertBest.method}" +
+                        "(候选 ${alertCandidates.size} 个,级别 ${"abc"[alertBest.level - 1]} 命中)"
+                )
+            } else {
+                Logger.i(
+                    "Targets: MMAlert 类=null(候选 ${alertCandidates.size} 个,签名命中 0 个)"
+                )
+                alertCandidates.forEach { name ->
+                    runCatching {
+                        val cls = loader.loadClass(name)
+                        val statics = cls.methods.filter { Modifier.isStatic(it.modifiers) }
+                        if (statics.isEmpty()) {
+                            Logger.i("Targets: MMAlert 候选 $name 无 public static 方法")
+                        }
+                        statics.forEach { m ->
+                            Logger.i("Targets: MMAlert 候选 $name 静态方法: $m")
+                        }
+                    }.onFailure { Logger.w("Targets: MMAlert 候选 $name 诊断失败: $it") }
+                }
+            }
         }.onFailure { Logger.w("Targets: MMAlert 类定位失败: $it") }
+
+        // ---- 聊天条目绑定方法 + 数据适配器类(第七批) ----
+        // 依据:WeKit WeChatMessageViewApi.methodChatItemOnBindView ——
+        //   matcher usingStrings("MicroMsg.MvvmChattingItem",
+        //   "[onBindView]")(包含匹配,非等值);挂钩点为 Mvvm 聊天条目
+        //   的 onBindView:args[0] 为 ViewHolder(其父类链上有 View 类型
+        //   字段即条目根 View),args[2] 为条目位置(int)。
+        //   消息对象取法(WeKit getMsgInfoFromParam):绑定方法
+        //   thisObject 上按类型取 ChattingDataAdapter 字段,调其
+        //   getItem(位置) 得 MsgInfo 实例;适配器类依据 WeKit
+        //   WeMessageApi.classChattingDataAdapter —— usingEqStrings
+        //   ("MicroMsg.ChattingDataAdapterV3",
+        //   "[handleMsgChange] isLockNotify:")。
+        // 置信度:中高(WeKit 同串同形态;结构过滤「3 参 + 末参 int」
+        //   与 WeKit 挂钩点的实参形态一致;WeKit dex-test 门只到
+        //   8.0.78,8.0.80 的 Mvvm 条目体系待真机复核)。
+        runCatching {
+            val adapterName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.ChattingDataAdapterV3", "[handleMsgChange] isLockNotify:")
+            )
+            if (adapterName != null) {
+                chattingDataAdapterClass = runCatching { loader.loadClass(adapterName) }.getOrNull()
+            }
+            Logger.i("Targets: 聊天数据适配器类=$adapterName")
+        }.onFailure { Logger.w("Targets: 聊天数据适配器类定位失败: $it") }
+
+        runCatching {
+            val candidates = resolver.findMethods(
+                loader,
+                strings = setOf("MicroMsg.MvvmChattingItem", "[onBindView]")
+            )
+            chatItemBindMethod = candidates.firstOrNull { m ->
+                m.parameterCount == 3 &&
+                    (m.parameterTypes[2] == Int::class.javaPrimitiveType ||
+                        m.parameterTypes[2] == Int::class.java)
+            } ?: candidates.firstOrNull { it.parameterCount >= 3 }
+            Logger.i(
+                "Targets: 聊天条目绑定方法=$chatItemBindMethod" +
+                    "(候选 ${candidates.size} 个)"
+            )
+        }.onFailure { Logger.w("Targets: 聊天条目绑定方法定位失败: $it") }
     }
 }

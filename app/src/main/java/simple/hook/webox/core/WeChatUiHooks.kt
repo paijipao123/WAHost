@@ -10,6 +10,7 @@ import android.view.ContextMenu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.BaseAdapter
 import android.widget.EditText
@@ -471,6 +472,40 @@ object WeChatUiHooks {
                 edit.setText(text)
                 edit.setSelection(edit.text?.length ?: 0)
             }.onFailure { Logger.w("WeChatUiHooks: setInputText 执行失败: $it") }
+        }
+        return true
+    }
+
+    // ---- 软键盘弹收(第七批) ----
+    // 基于已捕获的 ChatFooter 输入框 + 系统 InputMethodManager:
+    // 弹出前先让输入框拿焦点(微信聊天页的常规弹键盘路径),收起用
+    // 输入框的 windowToken。均切主线程执行;不在聊天页返回 false。
+
+    /** 弹出软键盘(聚焦当前聊天输入框);不在聊天页/实例已失效返回 false。 */
+    fun showKeyboard(): Boolean {
+        val footer = chatFooterRef?.get() ?: return false
+        val edit = runCatching { findEditText(footer) }.getOrNull() ?: return false
+        mainHandler.post {
+            runCatching {
+                edit.requestFocus()
+                val imm = edit.context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                    as? InputMethodManager
+                imm?.showSoftInput(edit, InputMethodManager.SHOW_IMPLICIT)
+            }.onFailure { Logger.w("WeChatUiHooks: showKeyboard 执行失败: $it") }
+        }
+        return true
+    }
+
+    /** 收起软键盘;不在聊天页/实例已失效返回 false。 */
+    fun hideKeyboard(): Boolean {
+        val footer = chatFooterRef?.get() ?: return false
+        val edit = runCatching { findEditText(footer) }.getOrNull() ?: return false
+        mainHandler.post {
+            runCatching {
+                val imm = edit.context.getSystemService(Context.INPUT_METHOD_SERVICE)
+                    as? InputMethodManager
+                imm?.hideSoftInputFromWindow(edit.windowToken, 0)
+            }.onFailure { Logger.w("WeChatUiHooks: hideKeyboard 执行失败: $it") }
         }
         return true
     }

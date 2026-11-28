@@ -11,7 +11,7 @@ import android.widget.EditText
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
-import java.lang.reflect.Modifier
+import java.lang.reflect.Method
 
 /**
  * UI 界面家族扩容(第六批):页面打开 / 当前界面查询 / 对话框。
@@ -29,8 +29,9 @@ import java.lang.reflect.Modifier
  * getTopActivity 的 ActivityThread 反射读法与 ApiBridge 既有实现
  * 同法,作跟踪未就绪时的兜底。
  *
- * 对话框:showDialog 优先走微信自带 MMAlert(WeKit WeAlertDialogApi
- * 同款静态方法结构,Targets.mmAlertClass),未定位时退回系统
+ * 对话框:showDialog 优先走微信自带 MMAlert(方法由 Targets 用
+ * [Targets.pickMmAlertMethod] 三级判据与定位共用同一套挑法挑好,
+ * 存 Targets.mmAlertMethod),未定位/调用失败时退回系统
  * AlertDialog;showConfirmDialog/showInputDialog 走系统 AlertDialog
  * (MMAlert 无输入形态)。全部切主线程执行,按钮回调由调用方
  * (ApiBridge)经 PluginHost 分发,不在这里直接跑插件代码。
@@ -48,6 +49,8 @@ object WeChatUiExt {
     private const val CLS_FAVORITE_UI = "com.tencent.mm.plugin.fav.ui.FavoriteIndexUI"
     private const val CLS_FINDER_UI = "com.tencent.mm.plugin.finder.ui.FinderHomeAffinityUI"
     private const val CLS_ADD_FRIENDS_UI = "com.tencent.mm.plugin.subapp.ui.pluginapp.AddMoreFriendsUI"
+    private const val CLS_CHATROOM_INFO_UI = "com.tencent.mm.chatroom.ui.ChatroomInfoUI"
+    private const val CLS_SNS_UPLOAD_UI = "com.tencent.mm.plugin.sns.ui.SnsUploadUI"
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -201,6 +204,24 @@ object WeChatUiExt {
     /** 打开添加朋友页(WeKit HomeSidePanelActions 类名 AddMoreFriendsUI)。 */
     fun openAddFriends(): Boolean = openActivity(CLS_ADD_FRIENDS_UI, emptyMap())
 
+    /**
+     * 打开群聊信息页(第七批):类名 com.tencent.mm.chatroom.ui.
+     * ChatroomInfoUI 不混淆(WeKit WeContactPrefsScreenApi 以编译期
+     * 桩类直接引用并 hook 其 initView);extra RoomInfo_Id 是微信
+     * 页面间传群 id 的标准键(WeKit ActivityUtils.currentWxId 即
+     * 从页面 Intent 的 RoomInfo_Id 读当前群)。置信度:中高。
+     */
+    fun openChatroomInfo(talker: String): Boolean =
+        openActivity(CLS_CHATROOM_INFO_UI, mapOf("RoomInfo_Id" to talker))
+
+    /**
+     * 打开发朋友圈编辑页(第七批):类名 com.tencent.mm.plugin.sns.
+     * ui.SnsUploadUI 不混淆(WeKit WeMomentsApi 的 MOMENTS_CLASS
+     * 常量,且以 "MicroMsg.SnsUploadUI" 串定位其 initView);无
+     * extra 直开即空白图文编辑页。置信度:中高。
+     */
+    fun openSnsPost(): Boolean = openActivity(CLS_SNS_UPLOAD_UI, emptyMap())
+
     // ---- 对话框 ----
 
     /**
@@ -244,7 +265,12 @@ object WeChatUiExt {
         }
     }
 
-    /** MMAlert 路线(WeKit WeAlertDialogApi 同款结构):静态 (Context, String, String, String, String, OnClickListener, OnClickListener)。 */
+    /**
+     * MMAlert 路线:方法优先用定位时已挑好的 [Targets.mmAlertMethod];
+     * 缺方法时(旧定位结果)再用 [Targets.pickMmAlertMethod] 同一套
+     * 判据补挑一次,不在这里另写判据。实参按目标方法签名逐位组装
+     * (见 [buildMmAlertArgs]),组装/调用失败退回系统对话框。
+     */
     private fun tryShowMmAlert(
         ctx: Context,
         title: String,
@@ -255,30 +281,60 @@ object WeChatUiExt {
         onCancel: () -> Unit
     ): Boolean {
         val cls = Targets.mmAlertClass ?: return false
-        val method = Reflect.allMethods(cls).firstOrNull { m ->
-            Modifier.isStatic(m.modifiers) && m.parameterCount == 7 &&
-                m.parameterTypes[0] == Context::class.java &&
-                m.parameterTypes[1] == String::class.java &&
-                m.parameterTypes[2] == String::class.java &&
-                m.parameterTypes[3] == String::class.java &&
-                m.parameterTypes[4] == String::class.java &&
-                m.parameterTypes[5] == DialogInterface.OnClickListener::class.java &&
-                m.parameterTypes[6] == DialogInterface.OnClickListener::class.java
-        } ?: run {
+        val method = Targets.mmAlertMethod ?: Targets.pickMmAlertMethod(cls) ?: run {
             Logger.w("WeChatUiExt: MMAlert 上未找到目标静态方法,退回系统对话框")
             return false
         }
         return runCatching {
             method.invoke(
-                null, ctx, content, title, okText, cancelText,
-                DialogInterface.OnClickListener { _, _ -> onOk() },
-                DialogInterface.OnClickListener { _, _ -> onCancel() }
+                null,
+                *buildMmAlertArgs(method, ctx, title, content, okText, cancelText, onOk, onCancel)
             )
             true
         }.getOrElse {
             Logger.w("WeChatUiExt: MMAlert 调用失败,退回系统对话框: $it")
             false
         }
+    }
+
+    /**
+     * 依目标方法签名逐位组装实参:Context 位传 [ctx];String/
+     * CharSequence 位按 WeKit WeAlertDialogApi 的实参序
+     * (content, title, okText, cancelText) 依次消耗,多出的文本位
+     * 填空串;OnClickListener 位首个为确定、其余为取消;宽松形态
+     * 多出的 int/boolean 位填 0/false;其余类型填 null。
+     */
+    private fun buildMmAlertArgs(
+        method: Method,
+        ctx: Context,
+        title: String,
+        content: String,
+        okText: String,
+        cancelText: String,
+        onOk: () -> Unit,
+        onCancel: () -> Unit
+    ): Array<Any?> {
+        val texts = listOf(content, title, okText, cancelText)
+        var textIdx = 0
+        var listenerSeen = 0
+        return method.parameterTypes.map { t ->
+            when {
+                Context::class.java.isAssignableFrom(t) -> ctx
+                t == String::class.java || t == CharSequence::class.java ->
+                    texts.getOrElse(textIdx++) { "" }
+                t == DialogInterface.OnClickListener::class.java -> {
+                    listenerSeen++
+                    if (listenerSeen == 1) {
+                        DialogInterface.OnClickListener { _, _ -> onOk() }
+                    } else {
+                        DialogInterface.OnClickListener { _, _ -> onCancel() }
+                    }
+                }
+                t == Integer.TYPE || t == Integer::class.java -> 0
+                t == java.lang.Boolean.TYPE || t == java.lang.Boolean::class.java -> false
+                else -> null
+            }
+        }.toTypedArray()
     }
 
     /** 确认框(系统 AlertDialog):确定回调 [onResult](true),取消/关闭回调 [onResult](false)。 */

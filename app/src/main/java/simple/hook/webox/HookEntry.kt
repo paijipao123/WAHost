@@ -13,6 +13,7 @@ import simple.hook.webox.core.MsgInfoModel
 import simple.hook.webox.core.Prefs
 import simple.hook.webox.core.SettingsInjector
 import simple.hook.webox.core.Targets
+import simple.hook.webox.core.WeChatChatItemHooks
 import simple.hook.webox.core.WeChatSender
 import simple.hook.webox.core.WeChatUiExt
 import simple.hook.webox.core.WeChatUiHooks
@@ -169,6 +170,11 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // UI 家族扩容:当前 Activity 跟踪(第六批,供当前界面查询/页面打开/对话框)
         runCatching { WeChatUiExt.hook() }
             .onFailure { Logger.e("HookEntry: WeChatUiExt 挂载失败", it) }
+
+        // 聊天界面家族:条目绑定分发 onBindChatItem(第七批,Targets 已定位完成;
+        // 无插件声明该回调时挂载层走快速路径,零额外开销)
+        runCatching { WeChatChatItemHooks.hook() }
+            .onFailure { Logger.e("HookEntry: WeChatChatItemHooks 挂载失败", it) }
 
         // 消息分发:MsgInfoStorage 入库方法(主/备两条候选,分发点参考 WeKit WeMessageApi)
         val insertMethods = listOfNotNull(Targets.msgInsertMethod, Targets.msgStorageInsertMethod)

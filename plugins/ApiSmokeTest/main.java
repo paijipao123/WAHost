@@ -57,6 +57,16 @@
 //   getInputText / setInputText —— 读当前输入框再把原值写回
 //        (无害往返),不在聊天页时读到空串属正常
 //   getCurrentTalker —— getTargetTalker 别名,只打日志
+// 第七批(聊天界面家族):
+//   onBindChatItem(view, msgInfoBean) —— 只统计触发次数并打前
+//        3 次日志,绝不修改 view(条目装饰效果由 ChatTimeTag
+//        插件在真机验证);真机手测:进任意聊天页滚动,日志里
+//        应有触发行
+//   openChatroomInfo —— 只测校验(空 talker / 非群 id → false),
+//        绝不用真群 id 调用(会真的打开群信息页)
+//   getCurrentChatInfo —— 只读直调(不在聊天页时为 null 属正常)
+//   openSnsPost / showKeyboard / hideKeyboard —— 都会扰动当前
+//        界面(打开编辑页 / 弹收键盘),冒烟不调用,真机手测
 // 任一项 FAIL 或 size=-1 即该接口在真机没通,结合宿主侧
 // WeChatContacts / WeChatMediaSender 的日志行定位。
 // 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
@@ -516,11 +526,35 @@ void runSmokeTests() {
         log("ApiSmokeTest: uiExt FAIL " + e);
     }
 
+    // ---- 第七批:群信息页只测校验(空/非群 → false,绝不真打开);
+    // 当前聊天信息只读直调;openSnsPost/键盘弹收会扰动界面,不调用 ----
+    try {
+        log("ApiSmokeTest: openChatroomInfo(empty) -> " + openChatroomInfo("") + " (期望 false)");
+        log("ApiSmokeTest: openChatroomInfo(nonRoom) -> " + openChatroomInfo("filehelper") + " (期望 false)");
+        log("ApiSmokeTest: getCurrentChatInfo -> " + getCurrentChatInfo() + " (不在聊天页时为 null 属正常)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: chatUi FAIL " + e);
+    }
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");
     } catch (Throwable e) {
         log("ApiSmokeTest: sendText FAIL " + e);
+    }
+}
+
+// ---- 第七批:聊天条目绑定回调(宿主在每条消息 item 绑定时分发) ----
+// 只统计触发次数、打前 3 次日志,绝不修改 view(宿主契约:此回调
+// 只许轻量 view 操作;条目装饰的真机效果由 ChatTimeTag 插件验证)。
+
+int bindChatItemCount = 0;
+
+void onBindChatItem(Object view, Object msgInfoBean) {
+    bindChatItemCount++;
+    if (bindChatItemCount <= 3) {
+        log("ApiSmokeTest: onBindChatItem 触发 #" + bindChatItemCount
+            + " talker=" + msgInfoBean.getTalker() + " msgId=" + msgInfoBean.getMsgId());
     }
 }
 
