@@ -1,0 +1,31 @@
+--- a/bsh/classpath/ClassManagerImpl.java
++++ b/bsh/classpath/ClassManagerImpl.java
+@@ -523,6 +523,28 @@
+ 	public Class defineClass( String name, byte [] code ) 
+ 	{
+ //System.out.println( "defineClass: "+name );
++		// WAHost dex bridge: on Android, ART cannot define JVM bytecode
++		// directly. If the host registered a DexBridge handler, let it
++		// convert the bytecode to dex and define the class instead.
++		// Without a handler this method is stock 2.0b6 behavior.
++		DexBridge.Handler dexHandler = DexBridge.getHandler();
++		if ( dexHandler != null )
++		{
++			try {
++				Class c = dexHandler.defineClass(
++					name, code, externalClassLoader );
++				if ( c == null )
++					throw new bsh.InterpreterError(
++						"defineClass(dexbridge): handler returned null for "
++						+ name );
++				return c;
++			} catch ( bsh.InterpreterError e ) {
++				throw e;
++			} catch ( Exception e ) {
++				throw new bsh.InterpreterError(
++					"defineClass(dexbridge): " + name + ": " + e );
++			}
++		}
+ 		baseClassPath.setClassSource( name, new GeneratedClassSource( code ) );
+ 		try {
+ 			reloadClasses( new String [] { name } );

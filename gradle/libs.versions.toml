@@ -6,15 +6,15 @@ xposed = "82"
 dexkit = "2.2.0"
 material = "1.11.0"
 appcompat = "1.6.1"
-bsh = "2.0b6"
+dalvikdx = "16.0.1"
 
 [libraries]
 xposed = { group = "de.robv.android.xposed", name = "api", version.ref = "xposed" }
 dexkit = { group = "org.luckypray", name = "dexkit", version.ref = "dexkit" }
 material = { group = "com.google.android.material", name = "material", version.ref = "material" }
 appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
-# WA 插件生态运行时:原版 BeanShell 2.0b6(Maven Central)
-bsh = { group = "org.apache-extras.beanshell", name = "bsh", version.ref = "bsh" }
+# dex 桥的字节码->dex 转换件(BeanShell 本体改用 app/libs 下的补丁 jar)
+dalvikdx = { group = "com.jakewharton.android.repackaged", name = "dalvik-dx", version.ref = "dalvikdx" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

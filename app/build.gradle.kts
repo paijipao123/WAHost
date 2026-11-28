@@ -67,8 +67,12 @@ dependencies {
     // DexKit:按特征字符串动态定位微信内部类/方法(跨版本适配),必须打包进 APK。
     implementation(libs.dexkit)
 
-    // BeanShell:WA 插件脚本运行时(原版 2.0b6)。
-    // 注意:WA 官方运行时是魔改 BeanShell(支持 lambda / ${} 插值等语法糖),
-    // 原版不支持的语法见 README 的兼容性清单。
-    implementation(libs.bsh)
+    // BeanShell:WA 插件脚本运行时。stock 2.0b6 在 ART 上定义不了脚本类
+    // (生成的 JVM 字节码被 ART 拒绝),故随包带打了 dex 桥补丁的自编译 jar:
+    // app/libs/bsh-dexbridge.jar(补丁与构建方法见 tools/bsh-dexbridge/)。
+    implementation(files("libs/bsh-dexbridge.jar"))
+
+    // dalvik-dx:dex 桥在运行时把 bsh 生成的 JVM 字节码转成 dex 的现成件
+    // (Byte Buddy Android 同款管线),供 plugin/DexClassBridge 使用。
+    implementation(libs.dalvikdx)
 }

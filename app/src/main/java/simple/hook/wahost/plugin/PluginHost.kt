@@ -50,6 +50,8 @@ object PluginHost {
     fun init(classLoader: ClassLoader, dexResolver: DexResolver?) {
         hostLoader = classLoader
         resolver = dexResolver
+        // 注册 dex 桥:让补丁版 bsh 在 ART 上能定义脚本类(见 DexClassBridge)
+        DexClassBridge.register()
     }
 
     fun isLoaded(id: String): Boolean = plugins.containsKey(id)
@@ -81,6 +83,9 @@ object PluginHost {
         // 顶替,让脚本既能加载模块类、宿主(微信)类,也能加载 loadJar/loadDex 的包
         val compositeLoader = CompositeClassLoader(javaClass.classLoader ?: loader)
         compositeLoader.add(loader)
+        // dex 桥聚合器挂为委托:bsh 生成的脚本类经它按名可查(见 DexClassBridge)
+        DexClassBridge.register()
+        DexClassBridge.aggregatorFor(compositeLoader)
         runCatching { interpreter.setClassLoader(compositeLoader) }
         val loadedRef = arrayOfNulls<LoadedPlugin>(1)
         val bridge = WaApiBridge(
