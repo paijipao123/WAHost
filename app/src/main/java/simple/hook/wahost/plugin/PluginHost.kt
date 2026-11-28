@@ -447,6 +447,44 @@ object PluginHost {
         }
     }
 
+    /**
+     * 无参回调分发(第六批 showDialog 的确定/取消动作用):在插件的
+     * dispatchLock 内执行 [action],形态与主页菜单点击同路
+     * (Runnable 优先,退化 Consumer.accept(null))。
+     */
+    fun dispatchCallbackAction(pluginId: String, action: Any?, what: String) {
+        val loaded = plugins[pluginId] ?: run {
+            Logger.w("PluginHost: $what 回调时插件 $pluginId 已不在,忽略")
+            return
+        }
+        synchronized(loaded.dispatchLock) {
+            runCatching { runHomeMenuAction(pluginId, action) }
+                .onFailure { Logger.e("PluginHost: 插件 $pluginId $what 回调执行失败", it) }
+        }
+    }
+
+    /**
+     * 带参回调分发(第六批确认框/输入框回调用):在插件的 dispatchLock
+     * 内把 [action] 归一为 Consumer 后 accept([arg]);[arg] 可为 null
+     * (输入框取消时回传 null),与无参形态严格区分,不走 Runnable 退化。
+     */
+    fun dispatchConsumerCallback(pluginId: String, action: Any?, arg: Any?, what: String) {
+        val loaded = plugins[pluginId] ?: run {
+            Logger.w("PluginHost: $what 回调时插件 $pluginId 已不在,忽略")
+            return
+        }
+        synchronized(loaded.dispatchLock) {
+            runCatching {
+                val consumer = WaAdapters.asConsumer(action)
+                if (consumer != null) {
+                    consumer.accept(arg)
+                } else {
+                    Logger.w("PluginHost: 插件 $pluginId 的 $what 回调无法适配为 Consumer: ${action?.javaClass?.name}")
+                }
+            }.onFailure { Logger.e("PluginHost: 插件 $pluginId $what 回调执行失败", it) }
+        }
+    }
+
     private fun runHomeMenuAction(pluginId: String, action: Any?) {
         when {
             action == null ->
@@ -724,6 +762,38 @@ object PluginHost {
         getInputText() { return __wahost.getInputText(); }
         setInputText(t) { return __wahost.setInputText(t); }
         getCurrentTalker() { return __wahost.getCurrentTalker(); }
+        // 第六批:UI 家族扩容 —— 页面打开(微信内部显式组件,类名/extra
+        // 移植 WeKit WeApi 与 FAB 预设)/ 当前界面查询 / 对话框(回调经
+        // PluginHost 分发)/ 会话 UI 状态(置顶/免打扰/清未读/未读数;
+        // getUnreadCount/getTotalUnreadCount/getChatInfo 为宿主自创)
+        openChat(t) { return __wahost.openChat(t); }
+        openContactInfo(w) { return __wahost.openContactInfo(w); }
+        openContactSettings(w) { return __wahost.openContactSettings(w); }
+        openUserMoments(w) { return __wahost.openUserMoments(w); }
+        openMoments() { return __wahost.openMoments(); }
+        openScan() { return __wahost.openScan(); }
+        openWeChatSettings() { return __wahost.openWeChatSettings(); }
+        openFavorites() { return __wahost.openFavorites(); }
+        openFinder() { return __wahost.openFinder(); }
+        openAddFriends() { return __wahost.openAddFriends(); }
+        openActivity(c) { return __wahost.openActivity(c, null); }
+        openActivity(c, e) { return __wahost.openActivity(c, e); }
+        getCurrentActivity() { return __wahost.getCurrentActivityName(); }
+        isInChat() { return __wahost.isInChat(); }
+        getCurrentPage() { return __wahost.getCurrentPage(); }
+        isForeground() { return __wahost.isForeground(); }
+        showDialog(t, c, ok, cancel) { return __wahost.showDialog(t, c, ok, cancel); }
+        showConfirmDialog(t, c, cb) { return __wahost.showConfirmDialog(t, c, cb); }
+        showInputDialog(t, h, cb) { return __wahost.showInputDialog(t, h, cb); }
+        setConversationTop(t, top) { return __wahost.setConversationTop(t, top); }
+        isConversationTop(t) { return __wahost.isConversationTop(t); }
+        setConversationDnd(t, d) { return __wahost.setConversationDnd(t, d); }
+        isConversationDnd(t) { return __wahost.isConversationDnd(t); }
+        markConversationRead(t) { return __wahost.markConversationRead(t); }
+        markAllConversationsRead() { return __wahost.markAllConversationsRead(); }
+        getUnreadCount(t) { return __wahost.getUnreadCount(t); }
+        getTotalUnreadCount() { return __wahost.getTotalUnreadCount(); }
+        getChatInfo(t) { return __wahost.getChatInfo(t); }
     """.trimIndent()
 }
 

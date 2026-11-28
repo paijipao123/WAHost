@@ -240,6 +240,34 @@ object Targets {
     var conversationMenuSelectMethod: Method? = null
         private set
 
+    // 会话 UI 状态 + 微信对话框(第六批 UI 家族扩容,定位移植 WeKit
+    // WeConversationApi / WeAlertDialogApi;实例与调用在
+    // WeChatConversationState,MMAlert 调用在 WeChatUiExt)
+    /** 会话存储类(ConversationStorage,持有 rconversation 的置顶/已读方法)。 */
+    var conversationStorageClass: Class<*>? = null
+        private set
+    /** 清除某会话未读方法(updateUnreadByTalker,实例方法,参数 (String))。 */
+    var convUpdateUnreadMethod: Method? = null
+        private set
+    /** 查询会话是否置顶方法(isPlacedTop,实例方法,参数 (String) 返回 boolean)。 */
+    var convIsPlacedTopMethod: Method? = null
+        private set
+    /** 置顶会话方法(setPlacedTop,实例方法,参数 (String))。 */
+    var convSetPlacedTopMethod: Method? = null
+        private set
+    /** 取消置顶方法(unSetPlacedTop,实例方法,参数 (String))。 */
+    var convUnSetPlacedTopMethod: Method? = null
+        private set
+    /** 联系人免打扰开启方法(ContactStorageLogic 静态方法,参数 (联系人桩, boolean))。 */
+    var convSetDndMethod: Method? = null
+        private set
+    /** 联系人免打扰关闭方法(同上,另一特征串)。 */
+    var convSetNoDndMethod: Method? = null
+        private set
+    /** 微信自带对话框类 MMAlert(静态方法 (Context, String, String, String, String, OnClickListener, OnClickListener))。 */
+    var mmAlertClass: Class<*>? = null
+        private set
+
     @Volatile
     var resolved = false
         private set
@@ -1309,5 +1337,104 @@ object Targets {
             ).firstOrNull()
             Logger.i("Targets: 会话菜单选中方法=$conversationMenuSelectMethod")
         }.onFailure { Logger.w("Targets: 会话菜单选中方法定位失败: $it") }
+
+        // ---- 会话存储类 + 置顶/已读方法(第六批) ----
+        // 依据:WeKit WeConversationApi ——
+        //   classConversationStorage:searchPackages(com.tencent.mm.storage)
+        //     + 类内方法 usingEqStrings("rconversation",
+        //       "PRAGMA table_info( rconversation)");
+        //   methodUpdateUnreadByTalker:同类方法
+        //     usingEqStrings("MicroMsg.ConversationStorage",
+        //       "updateUnreadByTalker %s");
+        //   置顶三方法:同类方法 usingStrings("MicroMsg.ConversationStorage",
+        //     "isPlacedTop failed" / "setPlacedTop conversation failed" /
+        //     "unSetPlacedTop conversation failed")(包含匹配)。
+        // 置信度:高(WeKit 同串同包;方法再按声明类 + 参数个数过滤)。
+        runCatching {
+            val storageName = resolver.findClassName(
+                strings = emptySet(),
+                onlyPackages = listOf("com.tencent.mm.storage"),
+                methodEqStrings = setOf("rconversation", "PRAGMA table_info( rconversation)")
+            )
+            if (storageName != null) {
+                conversationStorageClass = loader.loadClass(storageName)
+                convUpdateUnreadMethod = resolver.findMethods(
+                    loader,
+                    strings = emptySet(),
+                    eqStrings = setOf("MicroMsg.ConversationStorage", "updateUnreadByTalker %s"),
+                    declaredClassName = storageName
+                ).firstOrNull { it.parameterCount == 1 }
+                convIsPlacedTopMethod = resolver.findMethods(
+                    loader,
+                    strings = setOf("MicroMsg.ConversationStorage", "isPlacedTop failed"),
+                    declaredClassName = storageName
+                ).firstOrNull { it.parameterCount == 1 && it.returnType == Boolean::class.javaPrimitiveType }
+                convSetPlacedTopMethod = resolver.findMethods(
+                    loader,
+                    strings = setOf("MicroMsg.ConversationStorage", "setPlacedTop conversation failed"),
+                    declaredClassName = storageName
+                ).firstOrNull { it.parameterCount == 1 }
+                convUnSetPlacedTopMethod = resolver.findMethods(
+                    loader,
+                    strings = setOf("MicroMsg.ConversationStorage", "unSetPlacedTop conversation failed"),
+                    declaredClassName = storageName
+                ).firstOrNull { it.parameterCount == 1 }
+            }
+            Logger.i(
+                "Targets: 会话存储=$storageName 清未读=$convUpdateUnreadMethod " +
+                    "isTop=$convIsPlacedTopMethod setTop=$convSetPlacedTopMethod " +
+                    "unTop=$convUnSetPlacedTopMethod"
+            )
+        }.onFailure { Logger.w("Targets: 会话存储/置顶方法定位失败: $it") }
+
+        // ---- 联系人免打扰开关方法(第六批) ----
+        // 依据:WeKit WeConversationApi.methodSetDnd / methodSetNoDnd ——
+        //   usingEqStrings("MicroMsg.OpenImOpLogLogic",
+        //     "OpenIMModContactMuteOplog username:%s switch add" / "... cancel"),
+        //   WeKit 对全部非群会话都走这对静态方法(参数为按 wxid 构造的联系人
+        //   桩对象 + boolean),群聊走 OpModChatRoomNotify oplog,不在本批。
+        // 置信度:中(特征串明确,但桩参数类型要等置顶方法定位后才能按
+        //   「静态 + 2 参 + 第二参 boolean」过滤,桩类即第一参类型)。
+        runCatching {
+            convSetDndMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.OpenImOpLogLogic",
+                    "OpenIMModContactMuteOplog username:%s switch add"
+                )
+            ).firstOrNull {
+                Modifier.isStatic(it.modifiers) && it.parameterCount == 2 &&
+                    it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+            }
+            convSetNoDndMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.OpenImOpLogLogic",
+                    "OpenIMModContactMuteOplog username:%s switch cancel"
+                )
+            ).firstOrNull {
+                Modifier.isStatic(it.modifiers) && it.parameterCount == 2 &&
+                    it.parameterTypes[1] == Boolean::class.javaPrimitiveType
+            }
+            Logger.i("Targets: 免打扰开=$convSetDndMethod 关=$convSetNoDndMethod")
+        }.onFailure { Logger.w("Targets: 免打扰方法定位失败: $it") }
+
+        // ---- 微信对话框类 MMAlert(第六批) ----
+        // 依据:WeKit WeAlertDialogApi —— dexClass usingEqStrings
+        //   ("MicroMsg.MMAlert");其静态方法签名
+        //   (Context, String, String, String, String,
+        //    DialogInterface.OnClickListener, DialogInterface.OnClickListener)
+        //   在 WeChatUiExt 调用时按结构反射挑,不在此写死混淆名。
+        // 置信度:高(类定位串单一明确;方法结构在调用侧再验)。
+        runCatching {
+            val alertName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.MMAlert")
+            )
+            if (alertName != null) mmAlertClass = loader.loadClass(alertName)
+            Logger.i("Targets: MMAlert 类=$alertName")
+        }.onFailure { Logger.w("Targets: MMAlert 类定位失败: $it") }
     }
 }

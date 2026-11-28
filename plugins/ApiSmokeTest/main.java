@@ -489,6 +489,33 @@ void runSmokeTests() {
         log("ApiSmokeTest: inputText FAIL " + e);
     }
 
+    // ---- 第六批:页面打开/弹窗只测空参校验(绝不真的打开页面、绝不弹窗);
+    // 当前界面查询与会话状态读为只读项,可直接调用;状态写只测空参 ----
+    try {
+        log("ApiSmokeTest: openChat(empty) -> " + openChat("") + " (期望 false)");
+        log("ApiSmokeTest: openContactInfo(empty) -> " + openContactInfo("") + " (期望 false)");
+        log("ApiSmokeTest: openContactSettings(empty) -> " + openContactSettings("") + " (期望 false)");
+        log("ApiSmokeTest: openUserMoments(empty) -> " + openUserMoments("") + " (期望 false)");
+        log("ApiSmokeTest: openActivity(empty) -> " + openActivity("") + " (期望 false)");
+        log("ApiSmokeTest: showDialog(empty) -> " + showDialog("", "", null, null) + " (期望 false)");
+        log("ApiSmokeTest: showConfirmDialog(empty) -> " + showConfirmDialog("", "", null) + " (期望 false)");
+        log("ApiSmokeTest: showInputDialog(empty) -> " + showInputDialog("", "", null) + " (期望 false)");
+        log("ApiSmokeTest: setConversationTop(empty) -> " + setConversationTop("", true) + " (期望 false)");
+        log("ApiSmokeTest: setConversationDnd(empty) -> " + setConversationDnd("", true) + " (期望 false)");
+        log("ApiSmokeTest: markConversationRead(empty) -> " + markConversationRead("") + " (期望 false)");
+        log("ApiSmokeTest: getCurrentActivity -> " + getCurrentActivity());
+        log("ApiSmokeTest: getCurrentPage -> " + getCurrentPage());
+        log("ApiSmokeTest: isInChat -> " + isInChat());
+        log("ApiSmokeTest: isForeground -> " + isForeground());
+        log("ApiSmokeTest: getUnreadCount(filehelper) -> " + getUnreadCount("filehelper"));
+        log("ApiSmokeTest: getTotalUnreadCount -> " + getTotalUnreadCount());
+        log("ApiSmokeTest: isConversationTop(filehelper) -> " + isConversationTop("filehelper"));
+        log("ApiSmokeTest: isConversationDnd(filehelper) -> " + isConversationDnd("filehelper"));
+        log("ApiSmokeTest: getChatInfo(filehelper) -> " + getChatInfo("filehelper"));
+    } catch (Throwable e) {
+        log("ApiSmokeTest: uiExt FAIL " + e);
+    }
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");

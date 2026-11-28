@@ -1,0 +1,365 @@
+package simple.hook.wahost.core
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Context
+import android.content.DialogInterface
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.widget.EditText
+import de.robv.android.xposed.XC_MethodHook
+import de.robv.android.xposed.XposedBridge
+import java.lang.ref.WeakReference
+import java.lang.reflect.Modifier
+
+/**
+ * UI 界面家族扩容(第六批):页面打开 / 当前界面查询 / 对话框。
+ *
+ * 页面打开:全部是微信自己的显式组件 Intent,类名与 extra 键移植
+ * Ujhhgtg/WeKit —— openChat/openContactInfo/openContactSettings/
+ * openUserMoments 出自 WeApi.openContact/openMoments;openMoments/
+ * openScan/openWeChatSettings/openFavorites/openFinder/openAddFriends
+ * 的类名出自 WeKit AddMainScreenFab 预设与 HomeSidePanelActions 的
+ * startWeChatActivity 调用点。这些类名均不混淆(微信 UI 入口类),
+ * 从当前 Activity(微信进程内)启动,不依赖 exported。
+ *
+ * 当前界面查询:hook android.app.Activity 的 onResume/onPause 只跟踪
+ * 微信包内的 Activity(类名过滤),弱引用持有当前 Activity;
+ * getTopActivity 的 ActivityThread 反射读法与 WaApiBridge 既有实现
+ * 同法,作跟踪未就绪时的兜底。
+ *
+ * 对话框:showDialog 优先走微信自带 MMAlert(WeKit WeAlertDialogApi
+ * 同款静态方法结构,Targets.mmAlertClass),未定位时退回系统
+ * AlertDialog;showConfirmDialog/showInputDialog 走系统 AlertDialog
+ * (MMAlert 无输入形态)。全部切主线程执行,按钮回调由调用方
+ * (WaApiBridge)经 PluginHost 分发,不在这里直接跑插件代码。
+ */
+object WeChatUiExt {
+
+    private const val PKG_WECHAT = "com.tencent.mm"
+    private const val CLS_CHATTING_UI = "com.tencent.mm.ui.chatting.ChattingUI"
+    private const val CLS_CONTACT_INFO_UI = "com.tencent.mm.plugin.profile.ui.ContactInfoUI"
+    private const val CLS_PROFILE_SETTING_UI = "com.tencent.mm.plugin.profile.ui.ProfileSettingUI"
+    private const val CLS_SNS_USER_UI = "com.tencent.mm.plugin.sns.ui.SnsUserUI"
+    private const val CLS_SNS_TIMELINE_UI = "com.tencent.mm.plugin.sns.ui.improve.ImproveSnsTimelineUI"
+    private const val CLS_SCAN_UI = "com.tencent.mm.plugin.scanner.ui.BaseScanUI"
+    private const val CLS_MAIN_SETTINGS_UI = "com.tencent.mm.plugin.setting.ui.setting_new.MainSettingsUI"
+    private const val CLS_FAVORITE_UI = "com.tencent.mm.plugin.fav.ui.FavoriteIndexUI"
+    private const val CLS_FINDER_UI = "com.tencent.mm.plugin.finder.ui.FinderHomeAffinityUI"
+    private const val CLS_ADD_FRIENDS_UI = "com.tencent.mm.plugin.subapp.ui.pluginapp.AddMoreFriendsUI"
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var currentActivityRef: WeakReference<Activity>? = null
+
+    @Volatile
+    private var foreground = false
+
+    /** 装配:跟踪微信当前 Activity(供当前界面查询与页面打开的 Context)。 */
+    fun hook() {
+        runCatching {
+            XposedBridge.hookAllMethods(Activity::class.java, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    val act = param.thisObject as? Activity ?: return
+                    if (!act.javaClass.name.startsWith(PKG_WECHAT)) return
+                    currentActivityRef = WeakReference(act)
+                    foreground = true
+                }
+            })
+            XposedBridge.hookAllMethods(Activity::class.java, "onPause", object : XC_MethodHook() {
+                override fun beforeHookedMethod(param: MethodHookParam) {
+                    val act = param.thisObject as? Activity ?: return
+                    if (currentActivityRef?.get() === act) foreground = false
+                }
+            })
+            Logger.i("WeChatUiExt: Activity 跟踪已 hook(当前界面查询)")
+        }.onFailure { Logger.w("WeChatUiExt: Activity 跟踪 hook 失败: $it") }
+    }
+
+    /** 当前微信 Activity:跟踪值优先,失效时用 ActivityThread 反射兜底。 */
+    fun currentActivity(): Activity? {
+        currentActivityRef?.get()?.let { return it }
+        return topActivityByThread()
+    }
+
+    /** ActivityThread.mActivities 反射读当前未暂停的 Activity(与 WaApiBridge.getTopActivity 同法)。 */
+    private fun topActivityByThread(): Activity? = runCatching {
+        val at = Class.forName("android.app.ActivityThread")
+            .getMethod("currentActivityThread").invoke(null) ?: return null
+        @Suppress("UNCHECKED_CAST")
+        val activities = Reflect.getField(at, "mActivities") as? Map<Any, Any> ?: return null
+        for (record in activities.values) {
+            val paused = Reflect.getField(record, "paused") as? Boolean ?: true
+            if (!paused) {
+                return Reflect.getField(record, "activity") as? Activity
+            }
+        }
+        null
+    }.getOrNull()
+
+    // ---- 当前界面查询 ----
+
+    /** 当前界面 Activity 的完整类名;取不到返回空串。 */
+    fun getCurrentActivityName(): String = currentActivity()?.javaClass?.name ?: ""
+
+    /** 微信是否在前台(有自家 Activity 处于 resumed)。 */
+    fun isForeground(): Boolean = foreground || currentActivity() != null
+
+    /** 当前是否在聊天页。 */
+    fun isInChat(): Boolean {
+        val name = getCurrentActivityName()
+        return name == CLS_CHATTING_UI || name.endsWith(".ChattingUI")
+    }
+
+    /** 当前页面标识:home/chat/moments/settings/contact_info/webview,其余回退简单类名,无界面时空串。 */
+    fun getCurrentPage(): String {
+        val name = getCurrentActivityName()
+        if (name.isEmpty()) return ""
+        return when {
+            name.endsWith(".LauncherUI") -> "home"
+            name == CLS_CHATTING_UI || name.endsWith(".ChattingUI") -> "chat"
+            name.contains(".plugin.sns.ui.") -> "moments"
+            name.endsWith(".MainSettingsUI") || name.contains(".plugin.setting.ui.") -> "settings"
+            name == CLS_CONTACT_INFO_UI -> "contact_info"
+            name.contains(".plugin.webview.") -> "webview"
+            else -> name.substringAfterLast('.')
+        }
+    }
+
+    // ---- 页面打开 ----
+
+    /**
+     * 以显式组件打开微信内部页面(主线程执行)。Context 取当前
+     * Activity,缺失时退回 Application 并加 NEW_TASK 标记。
+     * @return true 表示 startActivity 已提交(页面类不存在等失败返回 false 并打日志)。
+     */
+    fun openActivity(className: String, extras: Map<String, String>): Boolean {
+        if (className.isBlank()) return false
+        val submitted = booleanArrayOf(false)
+        val task = Runnable {
+            runCatching {
+                val intent = Intent().apply {
+                    setClassName(PKG_WECHAT, className)
+                    for ((k, v) in extras) putExtra(k, v)
+                }
+                val act = currentActivity()
+                if (act != null) {
+                    act.startActivity(intent)
+                } else {
+                    val app = DexResolver.hostApp()
+                        ?: throw IllegalStateException("无当前 Activity 且 Application 不可用")
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    (app as Context).startActivity(intent)
+                }
+                submitted[0] = true
+            }.onFailure { Logger.w("WeChatUiExt: 打开页面失败 $className: $it") }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            task.run()
+        } else {
+            mainHandler.post(task)
+            // startActivity 提交是瞬时动作,不等结果;submitted 只在同线程路径有意义,
+            // 跨线程一律以「已投递」为准返回 true(失败细节看日志)。
+            return true
+        }
+        return submitted[0]
+    }
+
+    /** 打开与某人的聊天页(WeKit WeApi:ChattingUI + Chat_User)。 */
+    fun openChat(talker: String): Boolean =
+        openActivity(CLS_CHATTING_UI, mapOf("Chat_User" to talker))
+
+    /** 打开好友资料页(WeKit WeApi:ContactInfoUI + Contact_User)。 */
+    fun openContactInfo(wxid: String): Boolean =
+        openActivity(CLS_CONTACT_INFO_UI, mapOf("Contact_User" to wxid))
+
+    /** 打开好友资料设置页(WeKit WeApi:ProfileSettingUI + Contact_User)。 */
+    fun openContactSettings(wxid: String): Boolean =
+        openActivity(CLS_PROFILE_SETTING_UI, mapOf("Contact_User" to wxid))
+
+    /** 打开某人的朋友圈页(WeKit WeApi:SnsUserUI + sns_userName)。 */
+    fun openUserMoments(wxid: String): Boolean =
+        openActivity(CLS_SNS_USER_UI, mapOf("sns_userName" to wxid))
+
+    /** 打开朋友圈时间线(WeKit 预设类名 ImproveSnsTimelineUI)。 */
+    fun openMoments(): Boolean = openActivity(CLS_SNS_TIMELINE_UI, emptyMap())
+
+    /** 打开扫一扫(WeKit 预设类名 BaseScanUI)。 */
+    fun openScan(): Boolean = openActivity(CLS_SCAN_UI, emptyMap())
+
+    /** 打开微信设置页(WeKit 预设类名 MainSettingsUI)。 */
+    fun openWeChatSettings(): Boolean = openActivity(CLS_MAIN_SETTINGS_UI, emptyMap())
+
+    /** 打开收藏页(WeKit 预设类名 FavoriteIndexUI)。 */
+    fun openFavorites(): Boolean = openActivity(CLS_FAVORITE_UI, emptyMap())
+
+    /** 打开视频号主页(WeKit 预设类名 FinderHomeAffinityUI)。 */
+    fun openFinder(): Boolean = openActivity(CLS_FINDER_UI, emptyMap())
+
+    /** 打开添加朋友页(WeKit HomeSidePanelActions 类名 AddMoreFriendsUI)。 */
+    fun openAddFriends(): Boolean = openActivity(CLS_ADD_FRIENDS_UI, emptyMap())
+
+    // ---- 对话框 ----
+
+    /**
+     * 显示对话框(主线程):优先 MMAlert 原生静态方法,未定位/失败退回
+     * 系统 AlertDialog。[onOk]/[onCancel] 为已适配好的监听动作,由
+     * 调用方负责把插件回调分发出去,这里只接平台监听。
+     * @return true 表示对话框已提交显示。
+     */
+    fun showDialog(
+        title: String,
+        content: String,
+        okText: String,
+        cancelText: String,
+        onOk: () -> Unit,
+        onCancel: () -> Unit
+    ): Boolean {
+        return runOnMain {
+            val ctx = currentActivity() ?: run {
+                Logger.w("WeChatUiExt: showDialog 无当前 Activity,放弃")
+                return@runOnMain false
+            }
+            if (tryShowMmAlert(ctx, title, content, okText, cancelText, onOk, onCancel)) {
+                return@runOnMain true
+            }
+            runCatching {
+                val builder = AlertDialog.Builder(ctx)
+                    .setTitle(title)
+                    .setMessage(content)
+                    .setPositiveButton(okText) { _, _ -> onOk() }
+                if (cancelText.isNotEmpty()) {
+                    builder.setNegativeButton(cancelText) { _, _ -> onCancel() }
+                } else {
+                    builder.setOnCancelListener { onCancel() }
+                }
+                builder.show()
+                true
+            }.getOrElse {
+                Logger.w("WeChatUiExt: showDialog 系统对话框失败: $it")
+                false
+            }
+        }
+    }
+
+    /** MMAlert 路线(WeKit WeAlertDialogApi 同款结构):静态 (Context, String, String, String, String, OnClickListener, OnClickListener)。 */
+    private fun tryShowMmAlert(
+        ctx: Context,
+        title: String,
+        content: String,
+        okText: String,
+        cancelText: String,
+        onOk: () -> Unit,
+        onCancel: () -> Unit
+    ): Boolean {
+        val cls = Targets.mmAlertClass ?: return false
+        val method = Reflect.allMethods(cls).firstOrNull { m ->
+            Modifier.isStatic(m.modifiers) && m.parameterCount == 7 &&
+                m.parameterTypes[0] == Context::class.java &&
+                m.parameterTypes[1] == String::class.java &&
+                m.parameterTypes[2] == String::class.java &&
+                m.parameterTypes[3] == String::class.java &&
+                m.parameterTypes[4] == String::class.java &&
+                m.parameterTypes[5] == DialogInterface.OnClickListener::class.java &&
+                m.parameterTypes[6] == DialogInterface.OnClickListener::class.java
+        } ?: run {
+            Logger.w("WeChatUiExt: MMAlert 上未找到目标静态方法,退回系统对话框")
+            return false
+        }
+        return runCatching {
+            method.invoke(
+                null, ctx, content, title, okText, cancelText,
+                DialogInterface.OnClickListener { _, _ -> onOk() },
+                DialogInterface.OnClickListener { _, _ -> onCancel() }
+            )
+            true
+        }.getOrElse {
+            Logger.w("WeChatUiExt: MMAlert 调用失败,退回系统对话框: $it")
+            false
+        }
+    }
+
+    /** 确认框(系统 AlertDialog):确定回调 [onResult](true),取消/关闭回调 [onResult](false)。 */
+    fun showConfirmDialog(title: String, content: String, onResult: (Boolean) -> Unit): Boolean {
+        return runOnMain {
+            val ctx = currentActivity() ?: run {
+                Logger.w("WeChatUiExt: showConfirmDialog 无当前 Activity,放弃")
+                return@runOnMain false
+            }
+            runCatching {
+                AlertDialog.Builder(ctx)
+                    .setTitle(title)
+                    .setMessage(content)
+                    .setPositiveButton("确定") { _, _ -> onResult(true) }
+                    .setNegativeButton("取消") { _, _ -> onResult(false) }
+                    .setOnCancelListener { onResult(false) }
+                    .show()
+                true
+            }.getOrElse {
+                Logger.w("WeChatUiExt: showConfirmDialog 失败: $it")
+                false
+            }
+        }
+    }
+
+    /** 输入框弹窗(系统 AlertDialog + EditText):确定回调 [onResult](输入文本),取消/关闭回调 [onResult](null)。 */
+    fun showInputDialog(
+        title: String,
+        hint: String,
+        initial: String,
+        onResult: (String?) -> Unit
+    ): Boolean {
+        return runOnMain {
+            val ctx = currentActivity() ?: run {
+                Logger.w("WeChatUiExt: showInputDialog 无当前 Activity,放弃")
+                return@runOnMain false
+            }
+            runCatching {
+                val edit = EditText(ctx).apply {
+                    if (hint.isNotEmpty()) this.hint = hint
+                    if (initial.isNotEmpty()) {
+                        setText(initial)
+                        setSelection(initial.length)
+                    }
+                }
+                AlertDialog.Builder(ctx)
+                    .setTitle(title)
+                    .setView(edit)
+                    .setPositiveButton("确定") { _, _ -> onResult(edit.text?.toString() ?: "") }
+                    .setNegativeButton("取消") { _, _ -> onResult(null) }
+                    .setOnCancelListener { onResult(null) }
+                    .show()
+                true
+            }.getOrElse {
+                Logger.w("WeChatUiExt: showInputDialog 失败: $it")
+                false
+            }
+        }
+    }
+
+    /** 切主线程同步执行并回传结果(已在主线程则直接跑)。 */
+    private fun runOnMain(block: () -> Boolean): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching(block).getOrElse {
+                Logger.w("WeChatUiExt: 主线程执行异常: $it")
+                false
+            }
+        }
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result = false
+        mainHandler.post {
+            result = runCatching(block).getOrElse {
+                Logger.w("WeChatUiExt: 主线程执行异常: $it")
+                false
+            }
+            latch.countDown()
+        }
+        if (!latch.await(5, java.util.concurrent.TimeUnit.SECONDS)) {
+            Logger.w("WeChatUiExt: 等主线程执行超时")
+            return false
+        }
+        return result
+    }
+}

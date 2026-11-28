@@ -22,10 +22,12 @@ import simple.hook.wahost.core.Logger
 import simple.hook.wahost.core.Reflect
 import simple.hook.wahost.core.SelfInfo
 import simple.hook.wahost.core.WeChatContacts
+import simple.hook.wahost.core.WeChatConversationState
 import simple.hook.wahost.core.WeChatExtraSender
 import simple.hook.wahost.core.WeChatMediaSender
 import simple.hook.wahost.core.WeChatSender
 import simple.hook.wahost.core.WeChatSnsSender
+import simple.hook.wahost.core.WeChatUiExt
 import simple.hook.wahost.core.WeChatUiHooks
 import simple.hook.wahost.core.WeChatVoiceSender
 import simple.hook.wahost.core.WeChatXmlMsgSender
@@ -1021,6 +1023,213 @@ class WaApiBridge(
 
     /** getCurrentTalker:getTargetTalker 的同义别名(WA 文档名为 getTargetTalker)。 */
     fun getCurrentTalker(): String = CurrentConversation.targetTalker
+
+    // ===== 第六批:UI 家族扩容(页面打开 / 当前界面查询 / 对话框 / 会话状态) =====
+    // 页面打开与对话框实现在 WeChatUiExt,会话状态在
+    // WeChatConversationState;本节只做参数校验与回调接线:对话框的
+    // 按钮/结果回调一律经 PluginHost 分发(dispatchLock 串行),不在
+    // UI 线程的监听里直接跑插件代码。
+
+    /** openChat(talker):打开与某人的聊天页;空 talker 返回 false。 */
+    fun openChat(talker: String): Boolean {
+        if (talker.isBlank()) {
+            Logger.w("[$pluginId] openChat 忽略空 talker")
+            return false
+        }
+        return WeChatUiExt.openChat(talker)
+    }
+
+    /** openContactInfo(wxid):打开好友资料页;空 wxid 返回 false。 */
+    fun openContactInfo(wxid: String): Boolean {
+        if (wxid.isBlank()) {
+            Logger.w("[$pluginId] openContactInfo 忽略空 wxid")
+            return false
+        }
+        return WeChatUiExt.openContactInfo(wxid)
+    }
+
+    /** openContactSettings(wxid):打开好友资料设置页;空 wxid 返回 false。 */
+    fun openContactSettings(wxid: String): Boolean {
+        if (wxid.isBlank()) {
+            Logger.w("[$pluginId] openContactSettings 忽略空 wxid")
+            return false
+        }
+        return WeChatUiExt.openContactSettings(wxid)
+    }
+
+    /** openUserMoments(wxid):打开某人的朋友圈页;空 wxid 返回 false。 */
+    fun openUserMoments(wxid: String): Boolean {
+        if (wxid.isBlank()) {
+            Logger.w("[$pluginId] openUserMoments 忽略空 wxid")
+            return false
+        }
+        return WeChatUiExt.openUserMoments(wxid)
+    }
+
+    /** openMoments():打开朋友圈时间线。 */
+    fun openMoments(): Boolean = WeChatUiExt.openMoments()
+
+    /** openScan():打开扫一扫。 */
+    fun openScan(): Boolean = WeChatUiExt.openScan()
+
+    /** openWeChatSettings():打开微信设置页。 */
+    fun openWeChatSettings(): Boolean = WeChatUiExt.openWeChatSettings()
+
+    /** openFavorites():打开收藏页。 */
+    fun openFavorites(): Boolean = WeChatUiExt.openFavorites()
+
+    /** openFinder():打开视频号主页。 */
+    fun openFinder(): Boolean = WeChatUiExt.openFinder()
+
+    /** openAddFriends():打开添加朋友页。 */
+    fun openAddFriends(): Boolean = WeChatUiExt.openAddFriends()
+
+    /**
+     * openActivity(className, extras):通用页面打开 —— 以显式组件打开
+     * 任意微信内部 Activity(宿主自创,供命名 API 没覆盖的页面使用)。
+     * extras 为 String→String 的 Map(可为 null);空类名返回 false。
+     */
+    fun openActivity(className: String, extras: Map<*, *>?): Boolean {
+        if (className.isBlank()) {
+            Logger.w("[$pluginId] openActivity 忽略空类名")
+            return false
+        }
+        val map = LinkedHashMap<String, String>()
+        extras?.forEach { (k, v) ->
+            if (k != null && v != null) map[k.toString()] = v.toString()
+        }
+        return WeChatUiExt.openActivity(className, map)
+    }
+
+    /** getCurrentActivity():当前界面 Activity 的完整类名(取不到为空串)。 */
+    fun getCurrentActivityName(): String = WeChatUiExt.getCurrentActivityName()
+
+    /** isInChat():当前是否在聊天页。 */
+    fun isInChat(): Boolean = WeChatUiExt.isInChat()
+
+    /** getCurrentPage():当前页面标识(home/chat/moments/settings/contact_info/webview 或简单类名)。 */
+    fun getCurrentPage(): String = WeChatUiExt.getCurrentPage()
+
+    /** isForeground():微信是否在前台。 */
+    fun isForeground(): Boolean = WeChatUiExt.isForeground()
+
+    /**
+     * showDialog(title, content, onOk, onCancel):在当前界面弹对话框
+     * (优先微信 MMAlert,退回系统 AlertDialog)。onOk/onCancel 为无参
+     * 回调(可为 null),经 PluginHost 分发执行。标题与内容同时为空
+     * 返回 false。
+     */
+    fun showDialog(title: String, content: String, onOk: Any?, onCancel: Any?): Boolean {
+        if (title.isBlank() && content.isBlank()) {
+            Logger.w("[$pluginId] showDialog 忽略空标题与空内容")
+            return false
+        }
+        return WeChatUiExt.showDialog(
+            title, content, "确定", "取消",
+            onOk = {
+                if (onOk != null) {
+                    PluginHost.dispatchCallbackAction(pluginId, onOk, "showDialog 确定")
+                }
+            },
+            onCancel = {
+                if (onCancel != null) {
+                    PluginHost.dispatchCallbackAction(pluginId, onCancel, "showDialog 取消")
+                }
+            }
+        )
+    }
+
+    /**
+     * showConfirmDialog(title, content, callback):确认框,callback 为
+     * Consumer<Boolean>(确定 true / 取消 false),经 PluginHost 分发。
+     * 标题与内容同时为空返回 false。
+     */
+    fun showConfirmDialog(title: String, content: String, callback: Any?): Boolean {
+        if (title.isBlank() && content.isBlank()) {
+            Logger.w("[$pluginId] showConfirmDialog 忽略空标题与空内容")
+            return false
+        }
+        return WeChatUiExt.showConfirmDialog(title, content) { result ->
+            if (callback != null) {
+                PluginHost.dispatchConsumerCallback(pluginId, callback, result, "showConfirmDialog")
+            }
+        }
+    }
+
+    /**
+     * showInputDialog(title, hint, callback):输入框弹窗,callback 为
+     * Consumer<String?>(确定回传输入文本 / 取消回传 null),经
+     * PluginHost 分发。标题为空返回 false。
+     */
+    fun showInputDialog(title: String, hint: String, callback: Any?): Boolean {
+        if (title.isBlank()) {
+            Logger.w("[$pluginId] showInputDialog 忽略空标题")
+            return false
+        }
+        return WeChatUiExt.showInputDialog(title, hint, "") { text ->
+            if (callback != null) {
+                PluginHost.dispatchConsumerCallback(pluginId, callback, text, "showInputDialog")
+            }
+        }
+    }
+
+    /** setConversationTop(talker, top):置顶/取消置顶会话;空 talker 返回 false。 */
+    fun setConversationTop(talker: String, top: Boolean): Boolean {
+        if (talker.isBlank()) {
+            Logger.w("[$pluginId] setConversationTop 忽略空 talker")
+            return false
+        }
+        return WeChatConversationState.setTop(talker, top)
+    }
+
+    /** isConversationTop(talker):会话是否已置顶;空 talker 返回 false。 */
+    fun isConversationTop(talker: String): Boolean {
+        if (talker.isBlank()) return false
+        return WeChatConversationState.isTop(talker)
+    }
+
+    /** setConversationDnd(talker, dnd):设置消息免打扰(仅非群;群返回 false);空 talker 返回 false。 */
+    fun setConversationDnd(talker: String, dnd: Boolean): Boolean {
+        if (talker.isBlank()) {
+            Logger.w("[$pluginId] setConversationDnd 忽略空 talker")
+            return false
+        }
+        return WeChatConversationState.setDnd(talker, dnd)
+    }
+
+    /** isConversationDnd(talker):会话是否免打扰;空 talker 返回 false。 */
+    fun isConversationDnd(talker: String): Boolean {
+        if (talker.isBlank()) return false
+        return WeChatConversationState.isDnd(talker)
+    }
+
+    /** markConversationRead(talker):清除某会话未读;空 talker 返回 false。 */
+    fun markConversationRead(talker: String): Boolean {
+        if (talker.isBlank()) {
+            Logger.w("[$pluginId] markConversationRead 忽略空 talker")
+            return false
+        }
+        return WeChatConversationState.markRead(talker)
+    }
+
+    /** markAllConversationsRead():清除全部会话未读,返回处理数。 */
+    fun markAllConversationsRead(): Int = WeChatConversationState.markAllRead()
+
+    /** getUnreadCount(talker):某会话未读数(自创,查 rconversation);空 talker 返回 0。 */
+    fun getUnreadCount(talker: String): Int {
+        if (talker.isBlank()) return 0
+        return WeChatConversationState.getUnreadCount(talker)
+    }
+
+    /** getTotalUnreadCount():全部会话未读总数(自创)。 */
+    fun getTotalUnreadCount(): Int = WeChatConversationState.getTotalUnreadCount()
+
+    /** getChatInfo(talker):会话信息包(自创:显示名/是否群/成员数/未读/置顶/免打扰);空 talker 返回空 Map。 */
+    fun getChatInfo(talker: String): Map<String, Any?> {
+        if (talker.isBlank()) return emptyMap()
+        return WeChatConversationState.getChatInfo(talker)
+    }
+
     fun getLoginWxid(): String = SelfInfo.wxId
 
     /** getLoginAlias:当前账号微信号(ConfigStorage 键 42);未设置时按 WA 文档回退 wxid。 */
