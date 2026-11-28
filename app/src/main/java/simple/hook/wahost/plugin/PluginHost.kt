@@ -10,6 +10,9 @@ import simple.hook.wahost.core.MsgInfoModel
 import simple.hook.wahost.core.SelfInfo
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * WA 插件宿主:扫描插件目录 → 为每个插件建独立 BeanShell 解释器 →
@@ -47,6 +50,38 @@ object PluginHost {
 
     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
 
+    // ---- 插件加载线程 ----
+    /**
+     * 插件加载/卸载专用单线程:eval + onLoad/onUnload 全部在这里串行执行。
+     * 背景:触发加载的入口分散在主线程(设置页开关/导入后重载)、消息回调
+     * 线程(插件自调 reloadPlugin)与宿主启动线程上;在主线程同步 eval 大
+     * 插件+跑联系人查询这类重活会直接 ANR(真机已实证),故所有加载动作
+     * 收口到这条线程,调用方只提交不等完成。单线程串行也保证同一插件的
+     * 加载/卸载/重载不会并发交错。回调分发(onHandleMsg 等)不在此列,
+     * 仍在各自的触发线程上按插件锁串行(既有行为不变)。
+     */
+    private val loaderThreadRef = AtomicReference<Thread?>()
+    private val loaderExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "WAHost-PluginLoader").also {
+            it.isDaemon = true
+            loaderThreadRef.set(it)
+        }
+    }
+
+    private fun isLoaderThread(): Boolean = Thread.currentThread() === loaderThreadRef.get()
+
+    /** 在加载线程上执行 [block];已在加载线程时直接内联(避免自提交死等)。 */
+    private fun runOnLoader(block: () -> Unit) {
+        if (isLoaderThread()) {
+            block()
+        } else {
+            loaderExecutor.execute {
+                runCatching { block() }
+                    .onFailure { Logger.e("PluginHost: 加载线程任务失败", it) }
+            }
+        }
+    }
+
     fun init(classLoader: ClassLoader, dexResolver: DexResolver?) {
         hostLoader = classLoader
         resolver = dexResolver
@@ -57,23 +92,31 @@ object PluginHost {
     fun isLoaded(id: String): Boolean = plugins.containsKey(id)
     fun loadedIds(): Set<String> = plugins.keys.toSet()
 
-    // ---- 加载 / 卸载 ----
+    // ---- 加载 / 卸载(公开入口只提交到加载线程,实际干活在 do* 里) ----
 
     fun loadAll() {
+        runOnLoader { doLoadAll() }
+    }
+
+    private fun doLoadAll() {
         val entries = PluginScanner.scan()
         Logger.i("PluginHost: 扫描到 ${entries.size} 个插件")
         entries.filter { it.enabled }.forEach { entry ->
-            runCatching { loadPlugin(entry) }
+            runCatching { doLoadPlugin(entry) }
                 .onFailure { Logger.e("PluginHost: 加载插件 ${entry.id} 失败", it) }
         }
     }
 
     fun loadPlugin(entry: PluginEntry) {
+        runOnLoader { doLoadPlugin(entry) }
+    }
+
+    private fun doLoadPlugin(entry: PluginEntry) {
         val loader = hostLoader ?: run {
             Logger.w("PluginHost: 宿主未初始化,跳过 ${entry.id}")
             return
         }
-        if (plugins.containsKey(entry.id)) unloadPlugin(entry.id)
+        if (plugins.containsKey(entry.id)) doUnloadPlugin(entry.id)
 
         val mainFile = File(entry.dir, "main.java")
         val content = mainFile.readText()
@@ -112,6 +155,10 @@ object PluginHost {
     }
 
     fun unloadPlugin(id: String) {
+        runOnLoader { doUnloadPlugin(id) }
+    }
+
+    private fun doUnloadPlugin(id: String) {
         val loaded = plugins.remove(id) ?: return
         runCatching { invokeCallback(loaded, "onUnload", emptyArray(), emptyArray()) }
         // 兜底:插件自己没卸干净的 hook 由宿主强制卸载
@@ -120,28 +167,41 @@ object PluginHost {
         Logger.i("PluginHost: 插件已卸载 $id")
     }
 
+    /**
+     * 重载:在加载线程上串行执行卸载+加载。
+     * @return true 表示插件存在且已启用、重载已安排(不等加载完成);
+     * 插件不存在或被禁用返回 false。旧实现是同步执行完才返回,调用方
+     * (设置页主线程/插件回调线程)会被 eval 堵住,故改异步语义。
+     */
     fun reloadPlugin(id: String): Boolean {
-        unloadPlugin(id)
         val entry = PluginScanner.scan().firstOrNull { it.id == id } ?: return false
         if (!entry.enabled) return false
-        loadPlugin(entry)
+        runOnLoader {
+            doUnloadPlugin(id)
+            runCatching { doLoadPlugin(entry) }
+                .onFailure { Logger.e("PluginHost: 重载插件 $id 失败", it) }
+        }
         return true
     }
 
-    /** 启停(设置页调用):写 disabled.flag 并立即加载/卸载。 */
+    /** 启停(设置页调用):写 disabled.flag(轻量,调用线程同步做),加载/卸载提交到加载线程。 */
     fun setEnabled(id: String, enabled: Boolean) {
         val entry = PluginScanner.scan().firstOrNull { it.id == id } ?: return
         PluginScanner.setEnabled(entry.dir, enabled)
         if (enabled) {
             if (hostLoader != null && !isLoaded(id)) {
-                runCatching { loadPlugin(entry.copy(enabled = true)) }
+                loadPlugin(entry.copy(enabled = true))
             }
         } else {
             unloadPlugin(id)
         }
     }
 
-    /** 调用插件的 openSettings(设置页「插件设置」按钮)。返回是否成功触发。 */
+    /**
+     * 调用插件的 openSettings(设置页「插件设置」按钮)。返回是否成功触发。
+     * 注意:此入口特意**不**走加载线程——它由设置页在主线程调用,插件的
+     * 设置 UI 预期在主线程弹,保持既有行为。
+     */
     fun openSettings(id: String): Boolean {
         val loaded = plugins[id] ?: return false
         return invokeCallback(loaded, "openSettings", emptyArray(), emptyArray())

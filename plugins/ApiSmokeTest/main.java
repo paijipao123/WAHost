@@ -15,6 +15,8 @@
 //        ping 文本的 msgId 做引用+撤回(只动 filehelper,无害)
 // 任一项 FAIL 或 size=-1 即该接口在真机没通,结合宿主侧
 // WeChatContacts / WeChatMediaSender 的日志行定位。
+// 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
+// 宿主的 eval+onLoad 在专用后台加载线程上执行,不会堵微信主线程。
 // 验证完可直接删除/停用本插件。
 // ============================================================
 
@@ -23,7 +25,31 @@ import me.hd.wauxv.data.bean.info.GroupInfo;
 
 boolean quoteRevokeTried = false;
 
+// 当前进程名(读 /proc/self/cmdline 第一段):微信主进程恰为
+// "com.tencent.mm",子进程都是 "com.tencent.mm:xxx" 形态。
+String currentProcessName() {
+    try {
+        java.io.FileInputStream in = new java.io.FileInputStream("/proc/self/cmdline");
+        StringBuilder sb = new StringBuilder();
+        int b;
+        while ((b = in.read()) > 0) {
+            sb.append((char) b);
+        }
+        in.close();
+        return sb.toString().trim();
+    } catch (Throwable e) {
+        return "";
+    }
+}
+
 void onLoad() {
+    // 只在微信主进程真正跑自测:子进程(如 :push/:appbrand)直接跳过,
+    // 避免每个进程都重复查联系人/发消息。进程名读不到时不拦截(照常跑)。
+    String proc = currentProcessName();
+    if (proc.startsWith("com.tencent.mm:")) {
+        log("ApiSmokeTest: 非主进程(" + proc + "),跳过自测");
+        return;
+    }
     log("ApiSmokeTest: onLoad");
 
     log("ApiSmokeTest: loginWxid=" + getLoginWxid());

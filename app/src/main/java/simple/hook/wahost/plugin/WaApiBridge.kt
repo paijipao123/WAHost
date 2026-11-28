@@ -150,10 +150,8 @@ class WaApiBridge(
     }
 
     fun reloadPlugin(): Boolean {
-        Thread {
-            runCatching { PluginHost.reloadPlugin(pluginId) }
-        }.start()
-        return true
+        // PluginHost.reloadPlugin 内部只把重载提交到专用加载线程,不阻塞调用方
+        return runCatching { PluginHost.reloadPlugin(pluginId) }.getOrDefault(false)
     }
 
     // ===== 配置(PluginConfigMethod) =====

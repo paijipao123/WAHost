@@ -58,6 +58,8 @@ object Targets {
         private set
 
     // 撤回消息
+    var revokeMsgClass: Class<*>? = null
+        private set
     var revokeMsgCtor: Constructor<*>? = null
         private set
 
@@ -107,6 +109,15 @@ object Targets {
     var coreStorageClass: Class<*>? = null
         private set
     var configStorageClass: Class<*>? = null
+        private set
+
+    // 主库句柄(WeKit WeDatabaseApi 同款链路:MMKernel.getStorage() → CoreStorage
+    // → SqliteDB wrapper 字段 → wrapper 无参方法返回正规 SQLiteDatabase)
+    /** MMKernel 的静态无参 getStorage 方法(返回 CoreStorage)。 */
+    var mmKernelGetStorageMethod: Method? = null
+        private set
+    /** SqliteDB wrapper 类(CoreStorage 里持有它的字段)。 */
+    var sqliteDbWrapperClass: Class<*>? = null
         private set
 
     @Volatile
@@ -311,6 +322,45 @@ object Targets {
             Logger.i("Targets: MMKernel=$kernel CoreStorage=$core ConfigStorage=$config")
         }.onFailure { Logger.w("Targets: MMKernel 链定位失败: $it") }
 
+        // ---- 主库句柄链(DbCapture 取正规 SQLiteDatabase 用) ----
+        // getStorage 依据:WeKit WeDatabaseApi.methodGetStorage ——
+        //   declaredClass(MMKernel) + PUBLIC/STATIC + paramCount=0
+        //   + usingStrings("mCoreStorage not initialized!")(包含匹配)。
+        // SqliteDB wrapper 依据:WeKit WeDatabaseApi.classSqliteDbWrapper ——
+        //   usingEqStrings("MicroMsg.SqliteDB", "sql is null ")(第二串末尾带空格)。
+        runCatching {
+            val kernelName = mmKernelClass?.name
+            val coreName = coreStorageClass?.name
+            if (kernelName != null) {
+                mmKernelGetStorageMethod = resolver.findMethods(
+                    loader,
+                    strings = setOf("mCoreStorage not initialized!"),
+                    declaredClassName = kernelName
+                ).firstOrNull { m ->
+                    Modifier.isStatic(m.modifiers) && m.parameterCount == 0 &&
+                        (coreName == null || m.returnType.name == coreName)
+                } ?: resolver.findMethods(
+                    loader,
+                    strings = emptySet(),
+                    declaredClassName = kernelName
+                ).firstOrNull { m ->
+                    // 兜底:特征串失配时纯结构挑(静态无参、返回 CoreStorage 类)
+                    Modifier.isStatic(m.modifiers) && m.parameterCount == 0 &&
+                        coreName != null && m.returnType.name == coreName
+                }
+            }
+            Logger.i("Targets: MMKernel getStorage=$mmKernelGetStorageMethod")
+        }.onFailure { Logger.w("Targets: MMKernel getStorage 定位失败: $it") }
+
+        runCatching {
+            val name = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.SqliteDB", "sql is null ")
+            )
+            if (name != null) sqliteDbWrapperClass = loader.loadClass(name)
+            Logger.i("Targets: SqliteDB wrapper 类=$name")
+        }.onFailure { Logger.w("Targets: SqliteDB wrapper 类定位失败: $it") }
+
         // ---- 服务链(路 B:WeChatSender 取 MsgInfoStorage 的兜底链) ----
         // getService 依据:WeKit WeServiceApi.methodServiceManagerGetService ——
         //   静态、单参 Class、usingEqStrings("calling getService(...)")。
@@ -346,12 +396,16 @@ object Targets {
             Logger.i("Targets: StorageFeatureService 类=$name 候选数=${names.size}")
         }.onFailure { Logger.w("Targets: StorageFeatureService 类定位失败: $it") }
 
-        // ---- NetSceneRevokeMsg 构造器(撤回消息) ----
-        // 依据:WeKit WeMessageApi.ctorNetSceneRevokeMsg ——
+        // ---- NetSceneRevokeMsg 类 + 构造器(撤回消息) ----
+        // 类依据:WeKit WeMessageApi.ctorNetSceneRevokeMsg ——
         //   searchPackages(com.tencent.mm.modelsimple)
-        //   + usingEqStrings("MicroMsg.NetSceneRevokeMsg") + paramCount(3)
-        //   构造参数为 (MsgInfo, String 提示串, String),发送时提示串传
-        //   "你撤回了一条消息"(同 WeKit revokeMsg)。
+        //   + usingEqStrings("MicroMsg.NetSceneRevokeMsg")。
+        // 构造器改纯结构挑:参数 (MsgInfo, String 提示串, String)。旧实现要求
+        // 构造器自身带 "MicroMsg.NetSceneRevokeMsg" 等值串,8.0.80 真机实证
+        // 类命中(com.tencent.mm.modelsimple.a1)但构造器=null——该串在类内
+        // 其它方法上,不在 <init> 里,故不再对构造器加字符串条件;发送时
+        // 提示串传 "你撤回了一条消息"(同 WeKit revokeMsg)。使用时
+        // WeChatMediaSender 还有一层反射枚举兜底。
         runCatching {
             val name = resolver.findClassName(
                 strings = emptySet(),
@@ -359,27 +413,70 @@ object Targets {
                 onlyPackages = listOf("com.tencent.mm.modelsimple")
             )
             if (name != null) {
-                revokeMsgCtor = resolver.findConstructors(
-                    loader,
-                    declaredClassName = name,
-                    strings = emptySet(),
-                    eqStrings = setOf("MicroMsg.NetSceneRevokeMsg"),
-                    paramCount = 3
-                ).firstOrNull()
+                revokeMsgClass = loader.loadClass(name)
+                val infoName = msgInfoClass?.name
+                val ctors = revokeMsgClass!!.declaredConstructors
+                    .filter { it.parameterCount == 3 }
+                revokeMsgCtor = ctors.firstOrNull { c ->
+                    infoName != null && c.parameterTypes[0].name == infoName &&
+                        c.parameterTypes[1] == String::class.java &&
+                        c.parameterTypes[2] == String::class.java
+                } ?: ctors.firstOrNull { c ->
+                    c.parameterTypes[1] == String::class.java &&
+                        c.parameterTypes[2] == String::class.java
+                } ?: ctors.firstOrNull()
+                revokeMsgCtor?.isAccessible = true
             }
             Logger.i("Targets: NetSceneRevokeMsg 类=$name 构造器=$revokeMsgCtor")
         }.onFailure { Logger.w("Targets: NetSceneRevokeMsg 定位失败: $it") }
 
         // ---- ImportMultiVideo 类(发视频) ----
-        // 依据:WeKit WeMessageApi.classImportMultiVideo ——
+        // 主依据:WeKit WeMessageApi.classImportMultiVideo ——
         //   usingEqStrings("MicroMsg.GetVideoMetadata", "get video file name, dataString ")
         //   (第二串末尾带空格,与 WeKit 原文一致)。该类是 Thread 子类,构造后 start()
         //   即走微信自己的视频导入+发送流程。
+        // 8.0.80 真机实证等值串全灭(类=null),补两级兜底:
+        //   备 1:只用 "get video file name" 单串包含匹配(TAG 串可能改版/被裁);
+        //   备 2:纯结构 —— 枚举全部 7 参构造器,按 WeKit 的实例化形态
+        //     (Application, List, null, String, int, null, Boolean) 过滤参数表,
+        //     再反射校验声明类确为 Thread 子类且构造器可实例化出 Thread。
         runCatching {
-            val name = resolver.findClassName(
+            var name = resolver.findClassName(
                 strings = emptySet(),
                 eqStrings = setOf("MicroMsg.GetVideoMetadata", "get video file name, dataString ")
             )
+            if (name == null) {
+                name = resolver.findClassName(strings = setOf("get video file name"))
+                if (name != null) Logger.i("Targets: ImportMultiVideo 单串包含匹配命中=$name")
+            }
+            if (name == null) {
+                val candidates = resolver.findInitMethodData(paramCount = 7).filter { md ->
+                    val p = md.paramTypeNames
+                    p.size == 7 &&
+                        (p[0] == "android.app.Application" || p[0] == "android.content.Context") &&
+                        (p[1] == "java.util.List" || p[1] == "java.util.ArrayList" ||
+                            p[1] == "java.util.Collection") &&
+                        p[3] == "java.lang.String" &&
+                        (p[4] == "int" || p[4] == "java.lang.Integer") &&
+                        (p[6] == "java.lang.Boolean" || p[6] == "boolean")
+                }
+                Logger.i("Targets: ImportMultiVideo 结构候选=${candidates.map { it.declaredClassName }}")
+                for (md in candidates) {
+                    val cls = runCatching { loader.loadClass(md.declaredClassName) }.getOrNull()
+                        ?: continue
+                    if (!Thread::class.java.isAssignableFrom(cls)) continue
+                    val ctorOk = cls.declaredConstructors.any { c ->
+                        c.parameterCount == 7 &&
+                            java.util.List::class.java.isAssignableFrom(c.parameterTypes[1]) &&
+                            c.parameterTypes[3] == String::class.java
+                    }
+                    if (ctorOk) {
+                        name = md.declaredClassName
+                        break
+                    }
+                }
+                if (name != null) Logger.i("Targets: ImportMultiVideo 结构定位命中=$name")
+            }
             if (name != null) importMultiVideoClass = loader.loadClass(name)
             Logger.i("Targets: ImportMultiVideo 类=$name")
         }.onFailure { Logger.w("Targets: ImportMultiVideo 定位失败: $it") }

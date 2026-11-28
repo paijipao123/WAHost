@@ -11,11 +11,23 @@ import java.lang.ref.WeakReference
  * WCDB 数据库捕获与监听。
  *
  * 微信的消息库是 WCDB 的 SQLiteDatabase(com.tencent.wcdb.database.SQLiteDatabase,
- * 旧路径 compat.SQLiteDatabase)。hook 其 insert/update 系列方法可以:
- * 1. 捕获一个真实的数据库连接对象,供防撤回查原消息、插入系统提示、群成员变动对比用
- *    (参考 WeKit WeDatabaseApi 直接持有 db 对象的思路,但这里不自己开库,复用微信的连接);
- * 2. 作为消息分发兜底:MsgInfoStorage 入库方法定位失败时,用 message 表 insert 事件分发;
- * 3. fmessage_msginfo 表 insert → 好友申请回调;chatroom 表 update → 群成员变动回调
+ * 旧路径 compat.SQLiteDatabase)。
+ *
+ * 查询句柄的来源(优先级从高到低):
+ * 1. **存储层正规句柄**(主):同 WeKit WeDatabaseApi 的取法——hook
+ *    MMKernel.getStorage() 在微信自己拿到 CoreStorage 时顺手取其 SqliteDB
+ *    wrapper 字段,再调 wrapper 的无参方法得到微信存储层正在用的那个
+ *    SQLiteDatabase(WeDatabaseApi.kt:330-371);没等到 hook 触发时也可在
+ *    查询时直接反射调用 getStorage 懒解析。这块句柄与微信自身读写同源,
+ *    是联系人/消息查询的正规通道;
+ * 2. insert/update hook 截获的连接对象(兜底):早期版本只靠它查 rcontact
+ *    全灭——截获到的是哪个库的连接不受控(微信进程内有多个 WCDB 库),
+ *    且在写路径上借连接查询有与聊天 UI 抢连接池的嫌疑(真机出现过主线程
+ *    停在 SQLiteConnectionPool.waitForConnection 的 ANR),故只作最后兜底。
+ *
+ * hook insert/update 系列方法还用于:
+ * 1. 作为消息分发兜底:MsgInfoStorage 入库方法定位失败时,用 message 表 insert 事件分发;
+ * 2. fmessage_msginfo 表 insert → 好友申请回调;chatroom 表 update → 群成员变动回调
  *    (事件推导逻辑参考 WeKit JavaScriptingHook 的数据库监听实现)。
  */
 object DbCapture {
@@ -36,11 +48,118 @@ object DbCapture {
     private var dbRef: WeakReference<Any>? = null
     private val hooked = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** 捕获到的微信消息库连接(可能为空:微信还没写过库时)。 */
+    /** 捕获到的微信消息库连接(可能为空:微信还没写过库时)。仅作查询兜底。 */
     val db: Any? get() = dbRef?.get()
+
+    // ---- 存储层正规句柄(WeKit WeDatabaseApi 同款链路) ----
+
+    @Volatile
+    private var storageDbRef: WeakReference<Any>? = null
+
+    @Volatile
+    private var storageDbResolveFailed = false
+
+    private val storageHooked = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /**
+     * 查询应使用的数据库句柄:存储层正规句柄优先,截获连接兜底。
+     * 两者都拿不到返回 null(调用方据此打日志,注意与「查询抛异常」区分)。
+     */
+    fun queryDb(): Any? = storageDb() ?: db
+
+    /** 存储层正规句柄:已缓存直接返回;未缓存则懒解析一次(直接调 getStorage)。 */
+    fun storageDb(): Any? {
+        storageDbRef?.get()?.let { return it }
+        if (storageDbResolveFailed) return null
+        return resolveStorageDb()
+    }
+
+    /**
+     * hook MMKernel.getStorage():微信自己取 CoreStorage 时顺手把其中的
+     * SQLiteDatabase 抽出来缓存(同 WeKit WeDatabaseApi.onEnable,WeDatabaseApi.kt:330-336)。
+     * 由 [hook] 在 Targets 定位完成后调用;定位不到该方法时静默跳过(懒解析兜底)。
+     */
+    private fun hookStorageDb() {
+        if (!storageHooked.compareAndSet(false, true)) return
+        val method = Targets.mmKernelGetStorageMethod ?: run {
+            Logger.w("DbCapture: MMKernel getStorage 未定位,存储层句柄改走懒解析")
+            return
+        }
+        runCatching {
+            XposedBridge.hookMethod(method, object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    if (storageDbRef?.get() != null) return
+                    val storage = param.result ?: return
+                    runCatching { extractDbFromCoreStorage(storage) }
+                        .onFailure { Logger.w("DbCapture: 从 CoreStorage 抽取 DB 失败: ${describe(it)}") }
+                }
+            })
+            Logger.i("DbCapture: 已监听 MMKernel getStorage(存储层 DB 句柄)")
+        }.onFailure { Logger.w("DbCapture: 监听 getStorage 失败: ${describe(it)}") }
+    }
+
+    /** 直接反射调用 MMKernel.getStorage() 懒解析存储层句柄(hook 触发前的兜底)。 */
+    @Synchronized
+    private fun resolveStorageDb(): Any? {
+        storageDbRef?.get()?.let { return it }
+        val method = Targets.mmKernelGetStorageMethod ?: run {
+            storageDbResolveFailed = true
+            Logger.w("DbCapture: MMKernel getStorage 未定位,无法解析存储层 DB 句柄")
+            return null
+        }
+        return runCatching {
+            val storage = method.invoke(null)
+                ?: throw IllegalStateException("getStorage 返回 null(内核未初始化?)")
+            extractDbFromCoreStorage(storage)
+        }.getOrElse {
+            // 内核可能只是还没初始化完,不把失败钉死:下次查询再试,但打真实异常
+            Logger.w("DbCapture: 解析存储层 DB 句柄失败: ${describe(it)}")
+            null
+        }
+    }
+
+    /**
+     * CoreStorage → SqliteDB wrapper 字段 → wrapper 无参方法 → SQLiteDatabase
+     * (同 WeKit WeDatabaseApi.initializeDatabase,WeDatabaseApi.kt:357-371:
+     * 字段类型 == wrapper 类或其首个接口;方法为无参且返回 SQLiteDatabase)。
+     * 成功后回填缓存并返回;任一环失败抛异常,由调用方打日志。
+     */
+    private fun extractDbFromCoreStorage(storage: Any): Any? {
+        val wrapperCls = Targets.sqliteDbWrapperClass
+            ?: throw IllegalStateException("SqliteDB wrapper 类未定位")
+        val field = Reflect.allFields(storage.javaClass).firstOrNull { f ->
+            f.type == wrapperCls || f.type == wrapperCls.interfaces.firstOrNull()
+        } ?: throw IllegalStateException(
+            "CoreStorage(${storage.javaClass.name}) 上找不到 SqliteDB wrapper 字段" +
+                "(wrapper=${wrapperCls.name})"
+        )
+        val wrapper = field.get(storage)
+            ?: throw IllegalStateException("SqliteDB wrapper 字段 ${field.name} 为 null")
+        val getter = Reflect.allMethods(wrapper.javaClass).firstOrNull { m ->
+            m.parameterCount == 0 &&
+                m.returnType.name == "com.tencent.wcdb.database.SQLiteDatabase"
+        } ?: throw IllegalStateException(
+            "SqliteDB wrapper(${wrapper.javaClass.name}) 上找不到返回 SQLiteDatabase 的无参方法"
+        )
+        val dbObj = getter.invoke(wrapper)
+            ?: throw IllegalStateException("SqliteDB wrapper 的 DB getter 返回 null")
+        storageDbRef = WeakReference(dbObj)
+        Logger.i("DbCapture: 存储层 DB 句柄就绪(${dbObj.javaClass.name})")
+        return dbObj
+    }
+
+    /** 异常摘要:类名 + message(反射调用的 InvocationTargetException 解包到根因)。 */
+    fun describe(t: Throwable): String {
+        var cur: Throwable = t
+        while (cur is java.lang.reflect.InvocationTargetException && cur.targetException != null) {
+            cur = cur.targetException
+        }
+        return "${cur.javaClass.name}: ${cur.message ?: "(无 message)"}"
+    }
 
     fun hook(classLoader: ClassLoader) {
         if (!hooked.compareAndSet(false, true)) return
+        hookStorageDb()
         val candidates = listOf(
             "com.tencent.wcdb.database.SQLiteDatabase",
             "com.tencent.wcdb.compat.SQLiteDatabase"
@@ -145,7 +264,6 @@ object DbCapture {
     private fun queryRoomMembers(dbObj: Any, room: String): Pair<Set<String>, Int>? {
         return runCatching {
             val cursor = rawQueryOn(dbObj, "SELECT memberlist, memberCount FROM chatroom WHERE chatroomname = ?", arrayOf(room))
-                ?: return null
             cursor.use { c ->
                 if (!c.moveToFirst()) return null
                 val list = c.getString(0) ?: ""
@@ -157,24 +275,54 @@ object DbCapture {
 
     // ---- 通用读写(反射调用 WCDB 的 rawQuery / insert,与 android.database 接口同名) ----
 
+    /**
+     * 在 [queryDb] 句柄上查询。失败返回 null 并把**真实异常**(类名+message)
+     * 与 SQL 摘要打进日志——旧实现把异常吞成 null,上层只能报「DB 未就绪或
+     * 表结构不符」的猜测话,真机排障无从下手,禁止再那样做。
+     * 返回的 Cursor 由调用方负责关闭(用 `.use{}`)。
+     */
     fun rawQuery(sql: String, args: Array<String>): Cursor? {
-        val d = db ?: return null
-        return rawQueryOn(d, sql, args)
+        val d = queryDb() ?: run {
+            Logger.w("DbCapture: rawQuery 无可用 DB 句柄 | SQL: ${sqlSummary(sql)}")
+            return null
+        }
+        return runCatching { rawQueryOn(d, sql, args) }.getOrElse {
+            Logger.w("DbCapture: rawQuery 失败 ${describe(it)} | SQL: ${sqlSummary(sql)}")
+            null
+        }
     }
 
-    private fun rawQueryOn(dbObj: Any, sql: String, args: Array<String>): Cursor? {
-        return runCatching {
-            val m = Reflect.allMethods(dbObj.javaClass).firstOrNull { mm ->
-                mm.name == "rawQuery" && mm.parameterCount == 2 &&
-                    mm.parameterTypes[0] == String::class.java
-            } ?: return null
-            m.invoke(dbObj, sql, args) as? Cursor
-        }.getOrNull()
+    /** 同 [rawQuery] 但失败抛异常(解包后的根因),供需要区分失败细节的调用方。 */
+    fun rawQueryOrThrow(sql: String, args: Array<String>): Cursor {
+        val d = queryDb()
+            ?: throw IllegalStateException("无可用 DB 句柄(存储层未就绪且未截获到连接)")
+        return try {
+            rawQueryOn(d, sql, args)
+        } catch (e: Throwable) {
+            var cur: Throwable = e
+            while (cur is java.lang.reflect.InvocationTargetException && cur.targetException != null) {
+                cur = cur.targetException
+            }
+            throw cur
+        }
     }
+
+    /** 在指定句柄上执行 rawQuery,失败抛异常(不再吞)。 */
+    private fun rawQueryOn(dbObj: Any, sql: String, args: Array<String>): Cursor {
+        val m = Reflect.allMethods(dbObj.javaClass).firstOrNull { mm ->
+            mm.name == "rawQuery" && mm.parameterCount == 2 &&
+                mm.parameterTypes[0] == String::class.java
+        } ?: throw IllegalStateException("${dbObj.javaClass.name} 上找不到 rawQuery(String, String[])")
+        return m.invoke(dbObj, sql, args) as? Cursor
+            ?: throw IllegalStateException("rawQuery 返回 null 或非 Cursor")
+    }
+
+    private fun sqlSummary(sql: String): String =
+        sql.replace(Regex("\\s+"), " ").trim().take(160)
 
     /** 直接往 message 表插一行(插入系统提示用)。返回是否成功。 */
     fun insertMessageRow(values: ContentValues): Boolean {
-        val d = db ?: return false
+        val d = queryDb() ?: return false
         return runCatching {
             val m = Reflect.allMethods(d.javaClass).firstOrNull { mm ->
                 (mm.name == "insert" || mm.name == "insertWithOnConflict") &&
@@ -188,7 +336,7 @@ object DbCapture {
             val r = m.invoke(d, *args)
             (r as? Long)?.let { it != -1L } ?: true
         }.getOrElse {
-            Logger.w("DbCapture: 插入 message 行失败: $it")
+            Logger.w("DbCapture: 插入 message 行失败: ${describe(it)}")
             false
         }
     }

@@ -114,7 +114,7 @@ object WeChatMediaSender {
             return false
         }
         val cls = Targets.importMultiVideoClass ?: run {
-            Logger.w("WeChatMediaSender: sendVideo ImportMultiVideo 类未定位")
+            Logger.w("WeChatMediaSender: ImportMultiVideo 未定位,sendVideo 不可用")
             return false
         }
         return runCatching {
@@ -156,8 +156,11 @@ object WeChatMediaSender {
             Logger.w("WeChatMediaSender: revokeMsg msgId 非法: $msgId")
             return false
         }
-        val ctor = Targets.revokeMsgCtor ?: run {
-            Logger.w("WeChatMediaSender: revokeMsg NetSceneRevokeMsg 构造器未定位")
+        val ctor = Targets.revokeMsgCtor ?: resolveRevokeCtor() ?: run {
+            Logger.w(
+                "WeChatMediaSender: revokeMsg 拿不到 NetSceneRevokeMsg 构造器" +
+                    "(类=${Targets.revokeMsgClass}),撤回不可用"
+            )
             return false
         }
         val (_, instance) = queryMsg(msgId) ?: run {
@@ -173,6 +176,37 @@ object WeChatMediaSender {
             Logger.e("WeChatMediaSender: revokeMsg 失败 msgId=$msgId", it)
             false
         }
+    }
+
+    /**
+     * 使用时兜底:Targets 没挑出构造器时,反射枚举 NetSceneRevokeMsg 类的
+     * 全部构造器,按参数类型挑 (MsgInfo 类, String, String) 那个
+     * (8.0.80 真机曾出现类命中但构造器定位为 null 的情况)。
+     */
+    private fun resolveRevokeCtor(): java.lang.reflect.Constructor<*>? {
+        val cls = Targets.revokeMsgClass ?: return null
+        val infoName = Targets.msgInfoClass?.name
+        val ctors = cls.declaredConstructors.filter { it.parameterCount == 3 }
+        val picked = ctors.firstOrNull { c ->
+            infoName != null && c.parameterTypes[0].name == infoName &&
+                c.parameterTypes[1] == String::class.java &&
+                c.parameterTypes[2] == String::class.java
+        } ?: ctors.firstOrNull { c ->
+            c.parameterTypes[1] == String::class.java &&
+                c.parameterTypes[2] == String::class.java
+        } ?: ctors.firstOrNull()
+        if (picked == null) {
+            Logger.w(
+                "WeChatMediaSender: ${cls.name} 无 3 参构造器,现有构造器: " +
+                    cls.declaredConstructors.joinToString { c ->
+                        c.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.name }
+                    }
+            )
+            return null
+        }
+        picked.isAccessible = true
+        Logger.i("WeChatMediaSender: revokeMsg 构造器反射枚举命中: $picked")
+        return picked
     }
 
     // ===== 引用 =====
@@ -404,11 +438,13 @@ object WeChatMediaSender {
      * (与 insertSystemMsg 同一条 convertFrom 通道)。
      */
     private fun queryMsg(msgId: Long): Pair<MsgInfoModel, Any>? {
-        val cursor = DbCapture.rawQuery(
-            "SELECT * FROM message WHERE msgId = ?",
-            arrayOf(msgId.toString())
-        ) ?: run {
-            Logger.w("WeChatMediaSender: queryMsg DB 未就绪 msgId=$msgId")
+        val cursor = try {
+            DbCapture.rawQueryOrThrow(
+                "SELECT * FROM message WHERE msgId = ?",
+                arrayOf(msgId.toString())
+            )
+        } catch (e: Throwable) {
+            Logger.w("WeChatMediaSender: queryMsg 查询失败 msgId=$msgId: ${DbCapture.describe(e)}")
             return null
         }
         cursor.use { c ->

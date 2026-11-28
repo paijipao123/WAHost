@@ -49,6 +49,11 @@
 | 消息入库方法(备) | MsgInfoStorage 声明类 + `MsgInfo processAddMsg insert db error`（WeKit `WeMessageApi.methodMsgInfoStorageInsertMessage`），本轮新增候选，8.0.80 上完全未验证 | 仅少一条兜底分发路径；主方法 `protect:c2c msg should not here` 命中即可 |
 | XmlParser 解析方法（防撤回插件） | `MicroMsg.SDK.XmlParser` + `[ %s ]`，再按 platformtools 包 + 返回 Map + `(String,String)` 签名精选（WeKit `WeXmlParserApi`） | 防撤回插件不生效；SDK 层相对稳定，风险低于上三项 |
 | MMKernel 链 | `MicroMsg.MMKernel` / `MMKernel.CoreStorage` / `MicroMsg.ConfigStorage` 三组等值串（WeKit `WeDatabaseApi`） | 仅 `getLoginWxid` 取不到值（本就是尽力而为） |
+| 主库句柄链 | MMKernel `getStorage`（`mCoreStorage not initialized!`，WeKit `WeDatabaseApi.methodGetStorage`）+ SqliteDB wrapper 类（`MicroMsg.SqliteDB` / `sql is null `，WeKit `WeDatabaseApi.classSqliteDbWrapper`） | 联系人/群查询退回截获连接兜底（v9 实证该兜底不可靠：查询全灭且疑似抢连接池引发 ANR）；日志搜 `DbCapture: 存储层 DB 句柄就绪` 确认主通道 |
+| ImportMultiVideo 类 | 主：`MicroMsg.GetVideoMetadata` + `get video file name, dataString ` 等值串（WeKit `WeMessageApi.classImportMultiVideo`）；备：单串包含匹配；再备：7 参构造器 `(Context, List, ?, String, int, ?, Boolean)` 结构定位 + Thread 子类校验 | `sendVideo` 不可用（日志会明确写「ImportMultiVideo 未定位，sendVideo 不可用」） |
+| NetSceneRevokeMsg 构造器 | 类 `MicroMsg.NetSceneRevokeMsg`（modelsimple 包）命中后纯结构挑 `(MsgInfo, String, String)` 构造器，使用时另有反射枚举兜底 | `revokeMsg` 返回 false 并打明确日志 |
+
+> 宿主防 ANR 约定：插件的 eval + `onLoad`/`onUnload` 全部在专用后台单线程（`WAHost-PluginLoader`）串行执行，设置页开关/导入、插件自调 `reloadPlugin()` 都只提交不等完成；消息回调仍在触发线程按插件锁串行。ApiSmokeTest 自测只在微信主进程跑（子进程 `onLoad` 打一行跳过日志）。
 
 ## WA API 兼容清单（v1 核心子集）
 

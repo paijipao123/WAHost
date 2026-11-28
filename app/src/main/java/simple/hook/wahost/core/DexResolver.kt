@@ -322,6 +322,24 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         }.getOrElse { emptyList() }
     }
 
+    /**
+     * 按参数个数找全部构造器(`<init>`)的 [MethodData](不实例化):供只有结构
+     * 特征、没有可用特征串的目标做候选枚举 —— 如 ImportMultiVideo 在新版里
+     * 特征串失配时,按 (Context, List, ?, String, int, ?, Boolean) 的构造器
+     * 形态在候选里挑(见 Targets)。调用方用 MethodData 的 paramTypeNames /
+     * declaredClassName 自行过滤。这类查询不走结果缓存。
+     */
+    fun findInitMethodData(paramCount: Int): List<MethodData> {
+        return runCatching {
+            bridge.findMethod {
+                matcher {
+                    name("<init>")
+                    paramCount(paramCount)
+                }
+            }
+        }.getOrElse { emptyList() }
+    }
+
     /** 按特征字符串找构造器并实例化,再用反射过滤参数签名。 */
     fun findConstructors(
         classLoader: ClassLoader,
