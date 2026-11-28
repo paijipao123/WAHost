@@ -52,8 +52,10 @@
 | 主库句柄链 | MMKernel `getStorage`（`mCoreStorage not initialized!`，WeKit `WeDatabaseApi.methodGetStorage`）+ SqliteDB wrapper 类（`MicroMsg.SqliteDB` / `sql is null `，WeKit `WeDatabaseApi.classSqliteDbWrapper`） | 联系人/群查询退回截获连接兜底（v9 实证该兜底不可靠：查询全灭且疑似抢连接池引发 ANR）；日志搜 `DbCapture: 存储层 DB 句柄就绪` 确认主通道 |
 | ImportMultiVideo 类 | 主：`MicroMsg.GetVideoMetadata` + `get video file name, dataString ` 等值串（WeKit `WeMessageApi.classImportMultiVideo`）；备：单串包含匹配；再备：7 参构造器 `(Context, List, ?, String, int, ?, Boolean)` 结构定位 + Thread 子类校验 | `sendVideo` 不可用（日志会明确写「ImportMultiVideo 未定位，sendVideo 不可用」） |
 | NetSceneRevokeMsg 构造器 | 类 `MicroMsg.NetSceneRevokeMsg`（modelsimple 包）命中后纯结构挑 `(MsgInfo, String, String)` 构造器，使用时另有反射枚举兜底 | `revokeMsg` 返回 false 并打明确日志 |
+| 表情发送组件 | `MicroMsg.emoji.EmojiMgrImpl` / `MicroMsg.emoji.EmojiInfoStorage` / `MicroMsg.emoji.EmojiStorageMgr` 等值串组 + EmojiInfo 未混淆类名（WeKit `WeServiceApi`/`WeMessageApi.sendEmoji`） | `sendEmoji` 返回 false 并打明确日志 |
+| 语音发送组件 | `MicroMsg.VoiceLogic` / `MicroMsg.SceneVoiceService` / `getAmrFullPath cost: ` 等值串组 + 路径工具结构定位（WeKit `WeMessageApi.sendVoice`）；setVoice/文件名生成等细粒度方法使用时按签名反射挑 | `sendVoice` 返回 false 并打明确日志 |
 
-> 宿主防 ANR 约定：插件的 eval + `onLoad`/`onUnload` 全部在专用后台单线程（`WAHost-PluginLoader`）串行执行，设置页开关/导入、插件自调 `reloadPlugin()` 都只提交不等完成；消息回调仍在触发线程同步执行（防撤回靠它同步改消息），但只按 per-plugin 的 `dispatchLock` 串行——生命周期回调不共用这把锁：`onLoad` 在插件注册进分发表之前执行、天然与分发不可见，`onUnload` 先摘表再拿 `dispatchLock` 等在途分发排空。发送类 API（`sendText`/`insertSystemMsg`/`sendImage`/`sendVideo`/`sendQuoteMsg`/`revokeMsg`）全部异步提交：调用线程只做参数校验与定位检查，「构造 NetScene / 查库组装 / 入队」统一在宿主发送线程（`WAHost-Sender`）执行，返回值 `true`/`1` 仅表示已提交，实际成败看日志（NetScene 构造会同步写库，微信启动期在调用线程上做会卡连接池，v10 曾因此 ANR）。ApiSmokeTest 自测只在微信主进程跑（子进程 `onLoad` 打一行跳过日志），且重测试推迟到加载约 30 秒后在插件自己的后台线程执行。
+> 宿主防 ANR 约定：插件的 eval + `onLoad`/`onUnload` 全部在专用后台单线程（`WAHost-PluginLoader`）串行执行，设置页开关/导入、插件自调 `reloadPlugin()` 都只提交不等完成；消息回调仍在触发线程同步执行（防撤回靠它同步改消息），但只按 per-plugin 的 `dispatchLock` 串行——生命周期回调不共用这把锁：`onLoad` 在插件注册进分发表之前执行、天然与分发不可见，`onUnload` 先摘表再拿 `dispatchLock` 等在途分发排空。发送类 API（`sendText`/`insertSystemMsg`/`sendImage`/`sendVideo`/`sendQuoteMsg`/`sendEmoji`/`sendVoice`/`revokeMsg`）全部异步提交：调用线程只做参数校验与定位检查，「构造 NetScene / 查库组装 / 入队」统一在宿主发送线程（`WAHost-Sender`）执行，返回值 `true`/`1` 仅表示已提交，实际成败看日志（NetScene 构造会同步写库，微信启动期在调用线程上做会卡连接池，v10 曾因此 ANR）。ApiSmokeTest 自测只在微信主进程跑（子进程 `onLoad` 打一行跳过日志），且重测试推迟到加载约 30 秒后在插件自己的后台线程执行。
 
 ## WA API 兼容清单（v1 核心子集）
 
@@ -67,8 +69,8 @@
 
 - 杂项：`log`、`toast`、`notify`、`delay`、`eval`、`loadJava`、`loadJar`、`loadDex`、`reloadPlugin`、`getTopActivity`
 - 配置（PluginConfigMethod 全量）：`getString/putString`、`getStringSet/putStringSet`、`getBoolean/putBoolean`、`getInt/putInt`、`getFloat/putFloat`、`getLong/putLong`（存插件目录 `config.prop`）
-- 消息：`sendText(talker, content)`（NetSceneSendMsg + NetSceneQueue，定位法同 WeKit `WeMessageApi`）、`insertSystemMsg(talker, content, createTimeMs)`（走 MsgInfoStorage 入库，返回 1/0 而非真实 msgId）、`sendImage(talker, path)`（ImgUpload 特性服务，同 WeKit `sendImage`；带 msgId/appId 的重载降级普通图片发送）、`sendVideo(talker, path)`（ImportMultiVideo 导入线程）、`sendQuoteMsg(talker, content, msgId)`（原生引用：MsgQuoteItem + type57 AppMessage + 引用关系补插）、`revokeMsg(msgId)`（NetSceneRevokeMsg 入队）。**以上发送类 API 均为异步提交**：返回值 `true`/`1` 仅表示已提交到宿主发送线程（`WAHost-Sender`），参数非法/目标未定位同步返回 `false`/`0`，实际成败看日志
-- 联系人/群：`getFriendList()` / `getGroupList()`（返回 WA 同名类 `me.hd.wauxv.data.bean.info.FriendInfo` / `GroupInfo`，数据查 rcontact/chatroom 表）、`getGroupMemberList(roomId)`（chatroom.memberlist）、`getDisplayName(wxid)` / `getDisplayName(wxid, roomId)`（备注>昵称，群内名解析 roomdata）
+- 消息：`sendText(talker, content)`（NetSceneSendMsg + NetSceneQueue，定位法同 WeKit `WeMessageApi`）、`insertSystemMsg(talker, content, createTimeMs)`（走 MsgInfoStorage 入库，返回 1/0 而非真实 msgId）、`sendImage(talker, path)`（ImgUpload 特性服务，同 WeKit `sendImage`；带 msgId/appId 的重载降级普通图片发送）、`sendVideo(talker, path)`（ImportMultiVideo 导入线程）、`sendQuoteMsg(talker, content, msgId)`（原生引用：MsgQuoteItem + type57 AppMessage + 引用关系补插）、`sendEmoji(talker, path[, msgId])`（EmojiMgrImpl 特性服务，同 WeKit `sendEmoji`；msgId 引用形态降级普通表情发送）、`sendVoice(talker, path[, durationSec])`（VoiceLogic 文件名生成 + voice2 路径 + setVoice 登记 + SceneVoiceService 启动，同 WeKit `sendVoice` 双路线）、`revokeMsg(msgId)`（NetSceneRevokeMsg 入队）。**以上发送类 API 均为异步提交**：返回值 `true`/`1` 仅表示已提交到宿主发送线程（`WAHost-Sender`），参数非法/目标未定位同步返回 `false`/`0`，实际成败看日志
+- 联系人/群：`getFriendList()` / `getGroupList()`（返回 WA 同名类 `me.hd.wauxv.data.bean.info.FriendInfo` / `GroupInfo`，数据查 rcontact/chatroom 表）、`getGroupMemberList(roomId)`（chatroom.memberlist）、`getGroupMemberCount(roomId)`（chatroom.memberCount 列，缺失退成员列表长度）、`getDisplayName(wxid)` / `getDisplayName(wxid, roomId)`（备注>昵称，群内名解析 roomdata）、`getFriendName(wxid[, roomId])`（综合名：群显示名>备注>昵称）、`getFriendDisplayName(wxid[, roomId])`（群显示名>昵称）、`getFriendNickName(wxid)`（rcontact.nickname）、`getFriendRemarkName(wxid)`（rcontact.conRemark）、`getAvatarUrl(username[, isBigHeadImg])`（img_flag 表，小图 reserved2 / 大图 reserved1，互为空时回退另一列）、`getOfficialList()`（rcontact 中 `gh_` 前缀，返回 FriendInfo）、`getContactLabelList()`（ContactLabel 表，返回 WA 同名类 `me.hd.wauxv.data.bean.info.ContactLabelBean`）。注：WA 文档与 WeKit 的 WA 兼容层对 `getFriendName/getFriendDisplayName` 双参的参数序约定相反，宿主按「哪个参数以 @chatroom 结尾」自动识别，两种序都可用
 - 网络：`download(url, path, headerMap, callback)` / `download(url, path, headerMap, timeout, callback)`（异步 HttpURLConnection，回调 Consumer\<File>，失败传 null；timeout 语料口径为毫秒）
 - 身份：`getTargetTalker`（hook ChatFooter.setUserName，同 WeKit `WeCurrentConversationApi`）、`getLoginWxid`（MMKernel→ConfigStorage 键 2）、`getLoginAlias`（ConfigStorage 键 42 自定义微信号，无则回退 wxid）
 - DexKit：`findClassList(usingStrings)`、`findMemberList(usingStrings)`（只含方法，不含构造器）
@@ -77,8 +79,8 @@
 
 未实现（v1 不硬凑，需要时按 WA 文档扩展宿主）：
 
-- 消息：`sendVoice/sendEmoji/sendPat/sendShareCard/sendLocation/downloadImg/queryHistoryMsg`、`sendText` 的回调重载、图片引用（sendImage 的 msgId 重载仅降级发送）
-- 联系人/群：`getFriendName/getFriendNickName/getFriendRemarkName/getAvatarUrl/getOfficialList`、群成员管理（addChatroomMember 等）、标签、好友申请处理（PluginContactMethod 其余部分）
+- 消息：`sendPat/sendShareCard/sendLocation/downloadImg/queryHistoryMsg`、`sendText` 的回调重载、图片/表情引用（sendImage/sendEmoji 的 msgId 重载仅降级发送）
+- 联系人/群：`getGroupMemberDisplayName/getGroupNickName`（已有 getFriendDisplayName 群内形态可替代）、群成员管理（addChatroomMember 等）、好友申请处理（PluginContactMethod 其余部分）、标签成员查询（getContactByLabel 等）
 - 网络：`get/post`（PluginHttpMethod，仅 download 已实现）
 - 媒体/朋友圈：PluginMediaMsgMethod、PluginSnsMethod、音频转换
 - 菜单回调：`onCreateChatItemMenu/onCreateHomePopMenu/onCreateConversationItemMenu` 及 `addXxxMenuItem`

@@ -31,15 +31,16 @@
             android:name="xposedscope"
             android:resource="@xml/xposed_init" />
 
-        <!-- 模块设置页 -->
+        <!--
+          模块设置页:不带 LAUNCHER intent-filter,桌面不显示图标。
+          只能从微信内「设置 → WAHost 插件管理 → 打开模块设置页」以显式组件名
+          (setClassName)跨进程拉起,故 exported 保持 true;显式启动不依赖
+          intent-filter。模块在 LSPosed 管理器中的显示由上方 xposedmodule
+          meta-data 决定,不受此影响。
+        -->
         <activity
             android:name=".ui.MainActivity"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
+            android:exported="true" />
 
     </application>
 

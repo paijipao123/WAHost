@@ -13,6 +13,14 @@
 //        发送请放一个真实 mp4 到 cacheDir 后手动调用验证);
 //        sendQuoteMsg / revokeMsg 在 onHandleMsg 里拿自己刚发的
 //        ping 文本的 msgId 做引用+撤回(只动 filehelper,无害)
+// 第二批追加:
+//   名字家族:getFriendName(单参+群内双参)/ getFriendDisplayName
+//        (单参+群内双参)/ getFriendNickName / getFriendRemarkName
+//        —— 只打结果日志,样本取好友列表首项与群成员首项
+//   getGroupMemberCount / getAvatarUrl(小图+大图)/
+//        getOfficialList / getContactLabelList —— 数量+首项样本
+//   sendEmoji / sendVoice —— 只测参数校验(文件不存在应返回
+//        false);真发送需真实表情文件 / silk 文件手测
 // 任一项 FAIL 或 size=-1 即该接口在真机没通,结合宿主侧
 // WeChatContacts / WeChatMediaSender 的日志行定位。
 // 只在微信主进程跑(子进程 onLoad 打一行「跳过自测」即返回);
@@ -92,8 +100,13 @@ void onLoad() {
 void runSmokeTests() {
     log("ApiSmokeTest: 重测试开始(后台线程)");
 
+    // 第二批用例要复用好友/群样本,列表先存到外层变量
+    java.util.List smokeFriends = null;
+    java.util.List smokeGroups = null;
+
     try {
         java.util.List friends = getFriendList();
+        smokeFriends = friends;
         log("ApiSmokeTest: friendList size=" + (friends == null ? -1 : friends.size()));
         if (friends != null && friends.size() > 0) {
             FriendInfo f = (FriendInfo) friends.get(0);
@@ -105,6 +118,7 @@ void runSmokeTests() {
 
     try {
         java.util.List groups = getGroupList();
+        smokeGroups = groups;
         log("ApiSmokeTest: groupList size=" + (groups == null ? -1 : groups.size()));
         if (groups != null && groups.size() > 0) {
             GroupInfo g = (GroupInfo) groups.get(0);
@@ -151,6 +165,88 @@ void runSmokeTests() {
         log("ApiSmokeTest: sendVideo(nonexistent) -> " + okVideo + " (期望 false;真视频发送需真实 mp4 手测)");
     } catch (Throwable e) {
         log("ApiSmokeTest: sendVideo FAIL " + e);
+    }
+
+    // ---- 第二批:好友名家族(样本=好友首项) ----
+    try {
+        if (smokeFriends != null && smokeFriends.size() > 0) {
+            FriendInfo f = (FriendInfo) smokeFriends.get(0);
+            String w = f.getWxid();
+            log("ApiSmokeTest: friendName=" + getFriendName(w));
+            log("ApiSmokeTest: friendNickName=" + getFriendNickName(w));
+            log("ApiSmokeTest: friendRemarkName=" + getFriendRemarkName(w));
+            log("ApiSmokeTest: friendDisplayName=" + getFriendDisplayName(w));
+            log("ApiSmokeTest: avatarUrl=" + getAvatarUrl(w));
+            log("ApiSmokeTest: avatarUrlBig=" + getAvatarUrl(w, true));
+        } else {
+            log("ApiSmokeTest: nameFamily 跳过(好友列表为空)");
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: nameFamily FAIL " + e);
+    }
+
+    // ---- 第二批:群成员数 + 群内名(样本=群首项/成员首项) ----
+    try {
+        if (smokeGroups != null && smokeGroups.size() > 0) {
+            GroupInfo g = (GroupInfo) smokeGroups.get(0);
+            log("ApiSmokeTest: groupMemberCount=" + getGroupMemberCount(g.getRoomId()));
+            java.util.List members = getGroupMemberList(g.getRoomId());
+            if (members != null && members.size() > 0) {
+                String m0 = (String) members.get(0);
+                log("ApiSmokeTest: friendDisplayNameInRoom=" + getFriendDisplayName(m0, g.getRoomId()));
+                log("ApiSmokeTest: friendNameInRoom=" + getFriendName(m0, g.getRoomId()));
+            }
+        } else {
+            log("ApiSmokeTest: groupCount 跳过(群列表为空)");
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: groupCount FAIL " + e);
+    }
+
+    // ---- 第二批:公众号列表 ----
+    try {
+        java.util.List officials = getOfficialList();
+        log("ApiSmokeTest: officialList size=" + (officials == null ? -1 : officials.size()));
+        if (officials != null && officials.size() > 0) {
+            FriendInfo o = (FriendInfo) officials.get(0);
+            log("ApiSmokeTest: official[0] wxid=" + o.getWxid() + " nick=" + o.getNickname());
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: getOfficialList FAIL " + e);
+    }
+
+    // ---- 第二批:标签列表(元素按 WA 的 ContactLabelBean 反射读 id/name) ----
+    try {
+        java.util.List labels = getContactLabelList();
+        log("ApiSmokeTest: labelList size=" + (labels == null ? -1 : labels.size()));
+        if (labels != null && labels.size() > 0) {
+            Object lb = labels.get(0);
+            log("ApiSmokeTest: label[0] class=" + lb.getClass().getName());
+            try {
+                java.lang.reflect.Method gi = lb.getClass().getMethod("getLabelId");
+                java.lang.reflect.Method gn = lb.getClass().getMethod("getLabelName");
+                log("ApiSmokeTest: label[0] id=" + gi.invoke(lb, new Object[0]) + " name=" + gn.invoke(lb, new Object[0]));
+            } catch (Throwable e2) {
+                log("ApiSmokeTest: label[0] 读取失败 " + e2);
+            }
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: getContactLabelList FAIL " + e);
+    }
+
+    // ---- 第二批:sendEmoji / sendVoice 只测参数校验(文件不存在应返回 false) ----
+    try {
+        boolean okEmoji = sendEmoji("filehelper", cacheDir + "/smoke_no_such_emoji.gif");
+        log("ApiSmokeTest: sendEmoji(nonexistent) -> " + okEmoji + " (期望 false;真表情发送需真实表情文件手测)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendEmoji FAIL " + e);
+    }
+
+    try {
+        boolean okVoice = sendVoice("filehelper", cacheDir + "/smoke_no_such.silk", 3);
+        log("ApiSmokeTest: sendVoice(nonexistent) -> " + okVoice + " (期望 false;真语音发送需真实 silk/amr 文件手测)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: sendVoice FAIL " + e);
     }
 
     try {

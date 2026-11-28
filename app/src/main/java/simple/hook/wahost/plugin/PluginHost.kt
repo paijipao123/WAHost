@@ -451,6 +451,21 @@ object PluginHost {
         getGroupMemberList(g) { return __wahost.getGroupMemberList(g); }
         getDisplayName(w) { return __wahost.getDisplayName(w); }
         getDisplayName(w, r) { return __wahost.getDisplayName(w, r); }
+        getFriendName(w) { return __wahost.getFriendName(w); }
+        getFriendName(w, r) { return __wahost.getFriendName(w, r); }
+        getFriendDisplayName(w) { return __wahost.getFriendDisplayName(w); }
+        getFriendDisplayName(w, r) { return __wahost.getFriendDisplayName(w, r); }
+        getFriendNickName(w) { return __wahost.getFriendNickName(w); }
+        getFriendRemarkName(w) { return __wahost.getFriendRemarkName(w); }
+        getGroupMemberCount(g) { return __wahost.getGroupMemberCount(g); }
+        getAvatarUrl(u) { return __wahost.getAvatarUrl(u); }
+        getAvatarUrl(u, b) { return __wahost.getAvatarUrl(u, b); }
+        getOfficialList() { return __wahost.getOfficialList(); }
+        getContactLabelList() { return __wahost.getContactLabelList(); }
+        sendEmoji(t, p) { return __wahost.sendEmoji(t, p); }
+        sendEmoji(t, p, m) { return __wahost.sendEmoji(t, p, m.longValue()); }
+        sendVoice(t, p) { return __wahost.sendVoice(t, p); }
+        sendVoice(t, p, d) { return __wahost.sendVoice(t, p, d.intValue()); }
         download(u, p, h, cb) { __wahost.download(u, p, h, cb); }
         download(u, p, h, t, cb) { __wahost.download(u, p, h, t, cb); }
         getTargetTalker() { return __wahost.getTargetTalker(); }

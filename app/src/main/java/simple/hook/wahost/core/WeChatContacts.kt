@@ -1,6 +1,7 @@
 package simple.hook.wahost.core
 
 import android.database.Cursor
+import me.hd.wauxv.data.bean.info.ContactLabelBean
 import me.hd.wauxv.data.bean.info.FriendInfo
 import me.hd.wauxv.data.bean.info.GroupInfo
 
@@ -78,28 +79,31 @@ object WeChatContacts {
         """.trimIndent()
         return timedQuery(if (withAvatar) "getFriendList(avatar)" else "getFriendList", sql) {
             val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
-            val out = ArrayList<FriendInfo>()
-            cursor.use { c ->
-                val iUser = c.getColumnIndex("username")
-                val iAlias = c.getColumnIndex("alias")
-                val iRemark = c.getColumnIndex("conRemark")
-                val iNick = c.getColumnIndex("nickname")
-                val iAvatar = c.getColumnIndex("avatarUrl")
-                check(iUser >= 0) { "rcontact 查询结果缺 username 列" }
-                while (c.moveToNext()) {
-                    out.add(
-                        FriendInfo(
-                            wxid = c.str(iUser),
-                            nickname = c.str(iNick),
-                            remark = c.str(iRemark),
-                            alias = c.str(iAlias),
-                            avatarUrl = c.str(iAvatar)
-                        )
-                    )
-                }
-            }
-            out
+            cursor.use { c -> readFriendInfos(c) }
         }
+    }
+
+    /** rcontact(+img_flag) 查询结果 → FriendInfo 列表(列别名口径同 FRIEND_COLUMNS)。 */
+    private fun readFriendInfos(c: Cursor): List<FriendInfo> {
+        val iUser = c.getColumnIndex("username")
+        val iAlias = c.getColumnIndex("alias")
+        val iRemark = c.getColumnIndex("conRemark")
+        val iNick = c.getColumnIndex("nickname")
+        val iAvatar = c.getColumnIndex("avatarUrl")
+        check(iUser >= 0) { "rcontact 查询结果缺 username 列" }
+        val out = ArrayList<FriendInfo>()
+        while (c.moveToNext()) {
+            out.add(
+                FriendInfo(
+                    wxid = c.str(iUser),
+                    nickname = c.str(iNick),
+                    remark = c.str(iRemark),
+                    alias = c.str(iAlias),
+                    avatarUrl = c.str(iAvatar)
+                )
+            )
+        }
+        return out
     }
 
     /** 群聊列表(rcontact 中 %@chatroom 行 + chatroom 表成员数)。 */
@@ -309,6 +313,190 @@ object WeChatContacts {
                 shift += 7
             }
             return result
+        }
+    }
+
+    // ===== 第二批:好友名家族 / 群成员数 / 头像 / 公众号 / 标签 =====
+
+    private fun isRoomId(s: String): Boolean =
+        s.endsWith("@chatroom") || s.endsWith("@im.chatroom")
+
+    /**
+     * WA 文档 getFriendDisplayName(friendWxid, roomId) 与 WeKit 的 WA 兼容层
+     * getFriendDisplayName(groupId, memberId) 参数序相反,语料两种叫法都有。
+     * 这里按「哪个参数长得像群 ID」归一,两种序都给对结果。
+     */
+    private fun splitMemberAndRoom(a: String, b: String): Pair<String, String> =
+        if (isRoomId(b) || !isRoomId(a)) a to b else b to a
+
+    /** 查单个联系人的 (昵称, 备注);查不到/失败返回 null 并打真实异常。 */
+    private fun queryNameColumns(wxid: String, what: String): Pair<String, String>? {
+        val sql = "SELECT nickname, conRemark FROM rcontact WHERE username = ?"
+        return try {
+            timedQuery(what, sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) null else c.str(0) to c.str(1)
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: $what 查询失败 wxid=$wxid: ${DbCapture.describe(e)}")
+            null
+        }
+    }
+
+    /** 取好友昵称(rcontact.nickname);无此好友返回空串(同 WeKit WA 兼容层)。 */
+    fun getFriendNickName(wxid: String): String {
+        if (wxid.isEmpty()) return ""
+        return queryNameColumns(wxid, "getFriendNickName")?.first ?: ""
+    }
+
+    /** 取好友备注(rcontact.conRemark);没设备注返回空串(同 WeKit WA 兼容层)。 */
+    fun getFriendRemarkName(wxid: String): String {
+        if (wxid.isEmpty()) return ""
+        return queryNameColumns(wxid, "getFriendRemarkName")?.second ?: ""
+    }
+
+    /**
+     * 取好友名称(单参):WA 文档称「综合名称,按备注、群显示名、好友昵称等
+     * 逻辑返回」,与 getDisplayName(wxid) 的口径一致(备注 > 昵称 > wxid),
+     * WeKit 的 WA 兼容层也是直接转 getDisplayName。
+     */
+    fun getFriendName(wxid: String): String = getDisplayName(wxid)
+
+    /** 取好友名称(双参):群内显示名 > 备注 > 昵称 > wxid(参数序容错同 splitMemberAndRoom)。 */
+    fun getFriendName(wxid: String, roomId: String): String {
+        val (member, room) = splitMemberAndRoom(wxid, roomId)
+        if (member.isEmpty()) return ""
+        if (room.isNotEmpty()) {
+            val inRoom = groupMemberDisplayName(room, member)
+            if (inRoom.isNotEmpty()) return inRoom
+        }
+        return getDisplayName(member)
+    }
+
+    /** 取好友群内显示名(单参,语料高频):无群上下文,等同 getDisplayName(wxid)。 */
+    fun getFriendDisplayName(wxid: String): String = getDisplayName(wxid)
+
+    /**
+     * 取好友群内显示名(双参):群昵称(roomdata)> 好友昵称 > wxid
+     * (WA 文档:取不到群内显示名时回退为好友昵称;参数序容错同 splitMemberAndRoom)。
+     */
+    fun getFriendDisplayName(wxid: String, roomId: String): String {
+        val (member, room) = splitMemberAndRoom(wxid, roomId)
+        if (member.isEmpty()) return ""
+        if (room.isNotEmpty()) {
+            val inRoom = groupMemberDisplayName(room, member)
+            if (inRoom.isNotEmpty()) return inRoom
+        }
+        return getFriendNickName(member).ifEmpty { member }
+    }
+
+    /**
+     * 群成员数量:优先 chatroom.memberCount 列(同 getGroupList 的取数),
+     * 列缺失/为负时退回成员列表长度;查不到群返回 0 并打真实异常。
+     */
+    fun getGroupMemberCount(roomId: String): Int {
+        if (roomId.isEmpty()) return 0
+        val sql = "SELECT memberCount FROM chatroom WHERE chatroomname = ?"
+        return try {
+            val count = timedQuery("getGroupMemberCount", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(roomId))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) -1 else c.getInt(0)
+                }
+            }
+            if (count >= 0) count else getGroupMemberList(roomId).size
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getGroupMemberCount 查询失败 roomId=$roomId: " +
+                    DbCapture.describe(e)
+            )
+            0
+        }
+    }
+
+    /** 取头像链接(单参):小图,即 img_flag.reserved2(同 WeKit getAvatarUrl)。 */
+    fun getAvatarUrl(username: String): String = getAvatarUrl(username, false)
+
+    /**
+     * 取头像链接(双参):img_flag 表 reserved1/reserved2 双列 —— WeKit 只用
+     * reserved2 并注为头像 URL;按微信头像存储的通行口径,reserved1 为大图、
+     * reserved2 为小图。大图请求时 reserved1 为空退小图,反之亦然,任一列
+     * 缺失/查不到返回空串。
+     */
+    fun getAvatarUrl(username: String, isBigHeadImg: Boolean): String {
+        if (username.isEmpty()) return ""
+        val sql = "SELECT reserved1, reserved2 FROM img_flag WHERE username = ?"
+        return try {
+            timedQuery("getAvatarUrl", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(username))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        ""
+                    } else {
+                        val big = c.str(0)
+                        val small = c.str(1)
+                        if (isBigHeadImg) big.ifEmpty { small } else small.ifEmpty { big }
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getAvatarUrl 查询失败 username=$username: " +
+                    DbCapture.describe(e)
+            )
+            ""
+        }
+    }
+
+    /**
+     * 公众号列表:rcontact 中 username LIKE 'gh_%' 的行(同 WeKit
+     * OFFICIAL_LIST 语句),返回形状与 getFriendList 相同的 FriendInfo。
+     */
+    fun getOfficialList(): List<FriendInfo> {
+        val sql = """
+            SELECT $FRIEND_COLUMNS, i.reserved2 AS avatarUrl
+            FROM rcontact r
+            LEFT JOIN img_flag i ON r.username = i.username
+            WHERE r.username LIKE 'gh_%'
+        """.trimIndent()
+        return try {
+            timedQuery("getOfficialList", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c -> readFriendInfos(c) }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getOfficialList 查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
+    /**
+     * 标签列表:ContactLabel 表(labelID / labelName),按名排序
+     * (同 WeKit WeContactLabelApi.getAllLabels 的 SQL)。
+     */
+    fun getContactLabelList(): List<ContactLabelBean> {
+        val sql = "SELECT labelID, labelName FROM ContactLabel ORDER BY labelName"
+        return try {
+            timedQuery("getContactLabelList", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                val out = ArrayList<ContactLabelBean>()
+                cursor.use { c ->
+                    val iId = c.getColumnIndex("labelID")
+                    val iName = c.getColumnIndex("labelName")
+                    check(iId >= 0 && iName >= 0) { "ContactLabel 查询结果缺 labelID/labelName 列" }
+                    while (c.moveToNext()) {
+                        out.add(ContactLabelBean(c.getInt(iId), c.str(iName)))
+                    }
+                }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getContactLabelList 查询失败: ${DbCapture.describe(e)}"
+            )
+            emptyList()
         }
     }
 

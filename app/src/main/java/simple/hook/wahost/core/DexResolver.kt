@@ -6,6 +6,7 @@ import org.luckypray.dexkit.result.MethodData
 import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
+import java.lang.reflect.Modifier
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
@@ -338,6 +339,39 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }
         }.getOrElse { emptyList() }
+    }
+
+    /**
+     * 按「类内存在指定签名的方法」找类(纯结构定位,无可用特征串时使用):
+     * 目标类在 [onlyPackages] 内,且存在一个方法满足参数类型表 / 返回类型
+     * (及可选的 public static 要求)。供 WeKit classPathUtil 这类只有方法
+     * 形态特征、没有稳定特征串的目标使用。新 DSL 用法(MethodMatcher 的
+     * paramTypes(Collection) / returnType(String) / modifiers(int))已用
+     * javap 对真 DexKit 2.2.0 AAR 的 classes.jar 核过签名。这类查询候选
+     * 可能不止一个,不走结果缓存,取第一个返回,调用方在日志里留痕。
+     */
+    fun findClassNameByMethodShape(
+        onlyPackages: List<String>,
+        paramTypeNames: List<String>,
+        returnTypeName: String,
+        staticRequired: Boolean = false
+    ): String? {
+        return runCatching {
+            bridge.findClass {
+                searchPackages(onlyPackages)
+                matcher {
+                    methods {
+                        add {
+                            if (staticRequired) {
+                                modifiers(Modifier.PUBLIC or Modifier.STATIC)
+                            }
+                            returnType(returnTypeName)
+                            paramTypes(paramTypeNames)
+                        }
+                    }
+                }
+            }.firstOrNull()?.name
+        }.getOrNull()
     }
 
     /** 按特征字符串找构造器并实例化,再用反射过滤参数签名。 */

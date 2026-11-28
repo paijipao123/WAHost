@@ -120,6 +120,40 @@ object Targets {
     var sqliteDbWrapperClass: Class<*>? = null
         private set
 
+    // 发表情(EmojiMgrImpl 路线,同 WeKit WeServiceApi + WeMessageApi.sendEmoji)
+    var emojiMgrImplClass: Class<*>? = null
+        private set
+    var emojiInfoStorageClass: Class<*>? = null
+        private set
+    var emojiStorageMgrClass: Class<*>? = null
+        private set
+    var emojiFeatureServiceClass: Class<*>? = null
+        private set
+    /** EmojiInfo 类:未混淆固定名 com.tencent.mm.storage.emotion.EmojiInfo。 */
+    var emojiInfoClass: Class<*>? = null
+        private set
+    /** EmojiInfo 上构造/更新表情信息的方法(save emoji thumb error 所在)。 */
+    var emojiSaveThumbMethod: Method? = null
+        private set
+
+    // 发语音(VoiceLogic + SceneVoiceService 路线,同 WeKit WeMessageApi.sendVoice)
+    var voiceLogicClass: Class<*>? = null
+        private set
+    var sceneVoiceServiceClass: Class<*>? = null
+        private set
+    var voiceGetAmrFullPathMethod: Method? = null
+        private set
+    var voiceStartRecvAndSendMethod: Method? = null
+        private set
+    var voiceRunMethod: Method? = null
+        private set
+    /** VFS 文件操作类(语音文件拷贝优先走它,失败退回普通文件 IO)。 */
+    var vfsClass: Class<*>? = null
+        private set
+    /** 路径拼装工具类(语音目标路径生成,结构定位,见 resolveAll 注释)。 */
+    var voicePathUtilClass: Class<*>? = null
+        private set
+
     @Volatile
     var resolved = false
         private set
@@ -648,5 +682,140 @@ object Targets {
                     "fields=${quoteAppTitleField?.name}/${quoteAppTypeField?.name}/${quoteAppItemField?.name}"
             )
         }.onFailure { Logger.w("Targets: 引用发送目标组定位失败: $it") }
+
+        // ---- 发表情组件(EmojiMgrImpl 路线) ----
+        // 依据:WeKit WeServiceApi ——
+        //   classEmojiMgrImpl:usingEqStrings("MicroMsg.emoji.EmojiMgrImpl",
+        //     "sendEmoji: context is null");
+        //   classEmojiInfoStorage:usingEqStrings("MicroMsg.emoji.EmojiInfoStorage",
+        //     "md5 is null or invalue. md5:%s");
+        //   classEmojiStorageMgr:searchPackages(com.tencent.mm.storage)
+        //     + usingEqStrings("MicroMsg.emoji.EmojiStorageMgr", "EmojiStorageMgr: %s");
+        //   classEmojiFeatureService:searchPackages(com.tencent.mm.feature.emoji)
+        //     + 类内方法 usingEqStrings("MicroMsg.EmojiFeatureService",
+        //     "[onAccountInitialized]");
+        //   methodSaveEmojiThumb:declaredClass 为未混淆的
+        //     com.tencent.mm.storage.emotion.EmojiInfo
+        //     + usingEqStrings("save emoji thumb error")。
+        // 任一环缺失只让 sendEmoji 不可用,不影响其他功能。
+        runCatching {
+            val mgrName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.emoji.EmojiMgrImpl", "sendEmoji: context is null")
+            )
+            if (mgrName != null) emojiMgrImplClass = loader.loadClass(mgrName)
+            val infoStorageName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.emoji.EmojiInfoStorage", "md5 is null or invalue. md5:%s"
+                )
+            )
+            if (infoStorageName != null) emojiInfoStorageClass = loader.loadClass(infoStorageName)
+            val storageMgrName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.emoji.EmojiStorageMgr", "EmojiStorageMgr: %s"),
+                onlyPackages = listOf("com.tencent.mm.storage")
+            )
+            if (storageMgrName != null) emojiStorageMgrClass = loader.loadClass(storageMgrName)
+            val featureName = resolver.findClassName(
+                strings = emptySet(),
+                onlyPackages = listOf("com.tencent.mm.feature.emoji"),
+                methodEqStrings = setOf("MicroMsg.EmojiFeatureService", "[onAccountInitialized]")
+            )
+            if (featureName != null) emojiFeatureServiceClass = loader.loadClass(featureName)
+            emojiInfoClass = runCatching {
+                loader.loadClass("com.tencent.mm.storage.emotion.EmojiInfo")
+            }.getOrNull()
+            if (emojiInfoClass != null) {
+                emojiSaveThumbMethod = resolver.findMethods(
+                    loader,
+                    strings = emptySet(),
+                    eqStrings = setOf("save emoji thumb error"),
+                    declaredClassName = "com.tencent.mm.storage.emotion.EmojiInfo"
+                ).firstOrNull()
+            }
+            Logger.i(
+                "Targets: 表情发送 mgr=$mgrName infoStorage=$infoStorageName " +
+                    "storageMgr=$storageMgrName feature=$featureName " +
+                    "info=${emojiInfoClass?.name} saveThumb=$emojiSaveThumbMethod"
+            )
+        }.onFailure { Logger.w("Targets: 表情发送组件定位失败: $it") }
+
+        // ---- 发语音组件(VoiceLogic + SceneVoiceService 路线) ----
+        // 依据:WeKit WeMessageApi ——
+        //   classVoiceLogic:usingEqStrings("MicroMsg.VoiceLogic",
+        //     "startRecord insert voicestg success");
+        //   classSceneVoiceService:usingEqStrings("MicroMsg.SceneVoiceService",
+        //     "//voicetrymore", "getVoiceService %s");
+        //   methodGetAmrFullPath:usingEqStrings("getAmrFullPath cost: ");
+        //   methodStartRecvAndSend:usingEqStrings("MicroMsg.SceneVoiceService",
+        //     "Start Recv[%s] :%s", "Start Send :");
+        //   methodRunVoiceService(allowFailure):paramCount=0
+        //     + usingEqStrings("MicroMsg.SceneVoiceService", "run() %s");
+        //   classVfs:usingStrings("MicroMsg.VFSFileOp",
+        //     "Cannot resolve path or URI")(包含匹配)。
+        // setVoice / 文件名生成 / 路径生成等细粒度方法不在此定位,改由
+        // WeChatVoiceSender 在使用时按结构反射挑(同 revokeMsg 构造器的先例)。
+        runCatching {
+            val logicName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.VoiceLogic", "startRecord insert voicestg success")
+            )
+            if (logicName != null) voiceLogicClass = loader.loadClass(logicName)
+            val svcName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.SceneVoiceService", "//voicetrymore", "getVoiceService %s"
+                )
+            )
+            if (svcName != null) sceneVoiceServiceClass = loader.loadClass(svcName)
+            voiceGetAmrFullPathMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("getAmrFullPath cost: ")
+            ).firstOrNull()
+            voiceStartRecvAndSendMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.SceneVoiceService", "Start Recv[%s] :%s", "Start Send :"
+                )
+            ).firstOrNull()
+            voiceRunMethod = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.SceneVoiceService", "run() %s"),
+                paramCount = 0
+            ).firstOrNull()
+            val vfsName = resolver.findClassName(
+                strings = setOf("MicroMsg.VFSFileOp", "Cannot resolve path or URI")
+            )
+            if (vfsName != null) vfsClass = loader.loadClass(vfsName)
+            Logger.i(
+                "Targets: 语音发送 logic=$logicName svc=$svcName " +
+                    "amrPath=$voiceGetAmrFullPathMethod start=$voiceStartRecvAndSendMethod " +
+                    "run=$voiceRunMethod vfs=$vfsName"
+            )
+        }.onFailure { Logger.w("Targets: 语音发送组件定位失败: $it") }
+
+        // ---- 语音路径拼装工具类(结构定位) ----
+        // 依据:WeKit WeMessageApi.classPathUtil ——
+        //   searchPackages(com.tencent.mm.sdk.platformtools),类内存在
+        //   public static (String, String, String, String, int) -> String 方法
+        //   (WeKit pathGenMethod 的形态)。该类没有稳定特征串,只能结构定位;
+        //   候选类的方法细节由 WeChatVoiceSender 使用时再按签名反射确认。
+        runCatching {
+            val name = resolver.findClassNameByMethodShape(
+                onlyPackages = listOf("com.tencent.mm.sdk.platformtools"),
+                paramTypeNames = listOf(
+                    "java.lang.String", "java.lang.String", "java.lang.String",
+                    "java.lang.String", "int"
+                ),
+                returnTypeName = "java.lang.String",
+                staticRequired = true
+            )
+            if (name != null) voicePathUtilClass = loader.loadClass(name)
+            Logger.i("Targets: 语音路径工具类=$name")
+        }.onFailure { Logger.w("Targets: 语音路径工具类定位失败: $it") }
     }
 }

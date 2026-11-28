@@ -11,6 +11,7 @@ import bsh.Interpreter
 import dalvik.system.InMemoryDexClassLoader
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import me.hd.wauxv.data.bean.info.ContactLabelBean
 import me.hd.wauxv.data.bean.info.FriendInfo
 import me.hd.wauxv.data.bean.info.GroupInfo
 import simple.hook.wahost.core.CurrentConversation
@@ -21,6 +22,7 @@ import simple.hook.wahost.core.SelfInfo
 import simple.hook.wahost.core.WeChatContacts
 import simple.hook.wahost.core.WeChatMediaSender
 import simple.hook.wahost.core.WeChatSender
+import simple.hook.wahost.core.WeChatVoiceSender
 import java.io.File
 import java.io.IOException
 import java.net.HttpURLConnection
@@ -244,6 +246,33 @@ class WaApiBridge(
         return WeChatMediaSender.revokeMsg(msgId)
     }
 
+    /**
+     * sendEmoji:经 EmojiMgrImpl 特性服务发送本地表情文件(见 WeChatVoiceSender)。
+     * 异步提交:返回 true 表示已提交,实际发送成败看日志。
+     */
+    fun sendEmoji(talker: String, sendPath: String): Boolean {
+        return WeChatVoiceSender.sendEmoji(talker, sendPath)
+    }
+
+    /** sendEmoji(talker, path, msgId):WA 语义为表情引用,宿主降级普通表情发送并打日志。 */
+    fun sendEmoji(talker: String, sendPath: String, msgId: Long): Boolean {
+        return WeChatVoiceSender.sendEmoji(talker, sendPath, msgId)
+    }
+
+    /**
+     * sendVoice:经 VoiceLogic + SceneVoiceService 发送本地语音文件
+     * (silk/amr,见 WeChatVoiceSender)。无时长重载按 0 传入。
+     * 异步提交语义同 sendEmoji。
+     */
+    fun sendVoice(talker: String, sendPath: String): Boolean {
+        return WeChatVoiceSender.sendVoice(talker, sendPath)
+    }
+
+    /** sendVoice(talker, path, duration):duration 单位秒(WA 文档)。 */
+    fun sendVoice(talker: String, sendPath: String, duration: Int): Boolean {
+        return WeChatVoiceSender.sendVoice(talker, sendPath, duration)
+    }
+
     // ===== 联系人 / 群聊(PluginContactMethod 子集,数据走 WeChatContacts 查库) =====
 
     fun getFriendList(): List<FriendInfo> = WeChatContacts.getFriendList()
@@ -259,6 +288,44 @@ class WaApiBridge(
     /** getDisplayName(wxid, roomId):群内显示名 > 备注 > 昵称 > wxid。 */
     fun getDisplayName(wxid: String, roomId: String): String =
         WeChatContacts.getDisplayName(wxid, roomId)
+
+    /** getFriendName(wxid):综合名称,备注 > 昵称 > wxid(同 getDisplayName)。 */
+    fun getFriendName(wxid: String): String = WeChatContacts.getFriendName(wxid)
+
+    /** getFriendName(wxid, roomId):群内显示名 > 备注 > 昵称 > wxid(参数序容错见 WeChatContacts)。 */
+    fun getFriendName(wxid: String, roomId: String): String =
+        WeChatContacts.getFriendName(wxid, roomId)
+
+    /** getFriendDisplayName(wxid):语料单参形态,等同 getDisplayName(wxid)。 */
+    fun getFriendDisplayName(wxid: String): String =
+        WeChatContacts.getFriendDisplayName(wxid)
+
+    /** getFriendDisplayName(wxid, roomId):群内显示名 > 好友昵称 > wxid(参数序容错见 WeChatContacts)。 */
+    fun getFriendDisplayName(wxid: String, roomId: String): String =
+        WeChatContacts.getFriendDisplayName(wxid, roomId)
+
+    /** getFriendNickName(wxid):好友昵称,无此好友返回空串。 */
+    fun getFriendNickName(wxid: String): String = WeChatContacts.getFriendNickName(wxid)
+
+    /** getFriendRemarkName(wxid):好友备注,没设备注返回空串。 */
+    fun getFriendRemarkName(wxid: String): String = WeChatContacts.getFriendRemarkName(wxid)
+
+    /** getGroupMemberCount(groupWxid):群成员数量,查不到返回 0。 */
+    fun getGroupMemberCount(groupWxid: String): Int =
+        WeChatContacts.getGroupMemberCount(groupWxid)
+
+    /** getAvatarUrl(username):头像小图 URL(img_flag.reserved2)。 */
+    fun getAvatarUrl(username: String): String = WeChatContacts.getAvatarUrl(username)
+
+    /** getAvatarUrl(username, isBigHeadImg):大图取 img_flag.reserved1,缺失与小图互退。 */
+    fun getAvatarUrl(username: String, isBigHeadImg: Boolean): String =
+        WeChatContacts.getAvatarUrl(username, isBigHeadImg)
+
+    /** getOfficialList():公众号列表(rcontact 中 gh_ 前缀),元素同 FriendInfo。 */
+    fun getOfficialList(): List<FriendInfo> = WeChatContacts.getOfficialList()
+
+    /** getContactLabelList():当前账号全部标签(ContactLabel 表)。 */
+    fun getContactLabelList(): List<ContactLabelBean> = WeChatContacts.getContactLabelList()
 
     // ===== 网络(PluginHttpMethod 子集:download) =====
 

@@ -2,15 +2,21 @@ package simple.hook.wahost.core
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.view.Gravity
 import android.view.Menu
 import android.view.MenuItem
+import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -99,20 +105,34 @@ object SettingsInjector {
     private fun showPluginManager(activity: Activity) {
         val ctx = activity
         fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+        val pal = UiPalette(isNightMode(ctx))
         var dialog: AlertDialog? = null
 
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(12), dp(20), dp(8))
+            setBackgroundColor(pal.bg)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
         }
         root.addView(TextView(ctx).apply {
             text = "插件目录(优先):${PluginScanner.privateRoot().absolutePath}\n插件目录(备用):${PluginScanner.ROOT.absolutePath}\n启停立即生效;「设置」调用插件的 openSettings()。"
             textSize = 12f
-            setTextColor(0xFF757575.toInt())
-            setPadding(0, 0, 0, dp(8))
+            setTextColor(pal.textSecondary)
+            setPadding(dp(2), 0, dp(2), dp(12))
         })
-        root.addView(Button(ctx).apply {
+        // 导入入口:整行微信绿按钮卡(点击行为与旧 Button 一致)
+        root.addView(TextView(ctx).apply {
             text = "导入插件(zip)"
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            isClickable = true
+            isFocusable = true
+            background = roundedStateDrawable(GREEN, GREEN_PRESSED, dp(10).toFloat())
+            setPadding(0, dp(12), 0, dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
             setOnClickListener {
                 dialog?.dismiss()
                 runCatching {
@@ -131,25 +151,31 @@ object SettingsInjector {
             }
         })
 
+        val pluginsCard = cardLayout(ctx, pal)
         val entries = PluginScanner.scan()
         if (entries.isEmpty()) {
-            root.addView(TextView(ctx).apply {
+            pluginsCard.addView(TextView(ctx).apply {
                 text = "还没有插件。把插件文件夹(内含 info.prop + main.java)放进上面的目录,重启微信即可。\n仓库附带了一个防撤回示例插件。"
                 textSize = 14f
+                setTextColor(pal.textSecondary)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(16), 0, dp(16))
             })
         }
-        entries.forEach { entry ->
+        entries.forEachIndexed { index, entry ->
+            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 52))
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(8), 0, dp(8))
+                setPadding(0, dp(12), 0, dp(12))
             }
+            row.addView(avatarView(ctx, entry.info.name))
             val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             col.addView(TextView(ctx).apply {
                 text = entry.info.name
-                textSize = 15f
+                textSize = 16f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(0xFF1F1F1F.toInt())
+                setTextColor(pal.textPrimary)
             })
             col.addView(TextView(ctx).apply {
                 val parts = listOfNotNull(
@@ -160,12 +186,23 @@ object SettingsInjector {
                 )
                 text = parts.joinToString(" · ")
                 textSize = 12f
-                setTextColor(0xFF9E9E9E.toInt())
+                setTextColor(pal.textSecondary)
+                setPadding(0, dp(3), 0, 0)
             })
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-            val settingsBtn = Button(ctx).apply {
+            val settingsBtn = TextView(ctx).apply {
                 text = "设置"
+                textSize = 13f
+                setTextColor(GREEN)
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                background = chipDrawable(ctx)
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(10) }
                 setOnClickListener {
                     if (!PluginHost.openSettings(entry.id)) {
                         Toast.makeText(ctx, "插件未加载或未定义 openSettings()", Toast.LENGTH_SHORT).show()
@@ -176,13 +213,15 @@ object SettingsInjector {
 
             val sw = Switch(ctx).apply {
                 isChecked = entry.enabled
+                styleSwitch(this, pal)
                 setOnCheckedChangeListener { _, checked ->
                     PluginHost.setEnabled(entry.id, checked)
                 }
             }
             row.addView(sw)
-            root.addView(row)
+            pluginsCard.addView(row)
         }
+        root.addView(pluginsCard)
 
         val scroll = ScrollView(ctx).apply { addView(root) }
         dialog = AlertDialog.Builder(ctx)
@@ -198,6 +237,104 @@ object SettingsInjector {
             }
             .setNegativeButton("关闭", null)
             .show()
+    }
+
+    // ---- 管理弹窗视觉辅助(对标微信设置页:浅灰底 + 圆角卡片,跟随夜间模式) ----
+    // 本类运行在微信进程内,拿不到模块自身的资源,故颜色全部代码内按 uiMode 取值,
+    // 不引用 R;与模块设置页 MainActivity 共用同一套色板数值。
+
+    private val GREEN: Int = 0xFF07C160.toInt()
+    private val GREEN_PRESSED: Int = 0xFF06AD56.toInt()
+    private val GREEN_TRACK: Int = 0x8007C160.toInt()
+    private val GREEN_CHIP_FILL: Int = 0x1A07C160.toInt()
+    private val AVATAR_COLORS = intArrayOf(
+        0xFF5B8DEF.toInt(), 0xFF7FB069.toInt(), 0xFFE0A458.toInt(), 0xFF9B7EBD.toInt(),
+        0xFF5DA9A7.toInt(), 0xFFD17B88.toInt(), 0xFF808A9D.toInt(), 0xFFB08968.toInt()
+    )
+
+    private class UiPalette(night: Boolean) {
+        val bg: Int = if (night) 0xFF181818.toInt() else 0xFFEDEDED.toInt()
+        val card: Int = if (night) 0xFF2C2C2C.toInt() else 0xFFFFFFFF.toInt()
+        val textPrimary: Int = if (night) 0xFFECECEC.toInt() else 0xFF191919.toInt()
+        val textSecondary: Int = if (night) 0xFF9A9A9A.toInt() else 0xFF888888.toInt()
+        val divider: Int = if (night) 0xFF3A3A3A.toInt() else 0xFFE6E6E6.toInt()
+        val switchThumbOff: Int = if (night) 0xFF8E8E8E.toInt() else 0xFFF2F2F2.toInt()
+        val switchTrackOff: Int = if (night) 0xFF4A4A4A.toInt() else 0xFFD9D9D9.toInt()
+    }
+
+    private fun isNightMode(ctx: Context): Boolean =
+        (ctx.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+
+    private fun dp(ctx: Context, v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+
+    private fun roundedDrawable(color: Int, radiusPx: Float): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusPx
+            setColor(color)
+        }
+
+    /** 带按压态的圆角填充(导入按钮用)。 */
+    private fun roundedStateDrawable(normal: Int, pressed: Int, radiusPx: Float): StateListDrawable =
+        StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), roundedDrawable(pressed, radiusPx))
+            addState(intArrayOf(), roundedDrawable(normal, radiusPx))
+        }
+
+    /** 「设置」小按钮:绿字 + 绿描边圆角,按压时浅绿填充。 */
+    private fun chipDrawable(ctx: Context): StateListDrawable {
+        fun shape(fill: Int) = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, 14).toFloat()
+            setColor(fill)
+            setStroke(dp(ctx, 1), GREEN)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_pressed), shape(GREEN_CHIP_FILL))
+            addState(intArrayOf(), shape(Color.TRANSPARENT))
+        }
+    }
+
+    private fun cardLayout(ctx: Context, pal: UiPalette): LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = roundedDrawable(pal.card, dp(ctx, 12).toFloat())
+        setPadding(dp(ctx, 16), dp(ctx, 4), dp(ctx, 16), dp(ctx, 4))
+    }
+
+    /** 圆形首字母头像块:底色按插件名散列从柔和色板里取,同名同色。 */
+    private fun avatarView(ctx: Context, name: String): TextView {
+        val initial = name.trim().firstOrNull()?.toString() ?: "?"
+        val color = AVATAR_COLORS[(name.hashCode() and Int.MAX_VALUE) % AVATAR_COLORS.size]
+        return TextView(ctx).apply {
+            text = initial
+            textSize = 17f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(color)
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 40), dp(ctx, 40)).apply {
+                marginEnd = dp(ctx, 12)
+            }
+        }
+    }
+
+    /** 卡内分割线:1px 细线,左缩进与文字起点对齐。 */
+    private fun rowDivider(ctx: Context, pal: UiPalette, insetDp: Int): View = View(ctx).apply {
+        setBackgroundColor(pal.divider)
+        layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 1
+        ).apply { marginStart = dp(ctx, insetDp) }
+    }
+
+    /** 微信绿开关配色(原生 Switch 着色):开 = 绿钮 + 半透明绿轨,关 = 灰钮 + 灰轨。 */
+    private fun styleSwitch(sw: Switch, pal: UiPalette) {
+        val states = arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf())
+        sw.thumbTintList = ColorStateList(states, intArrayOf(GREEN, pal.switchThumbOff))
+        sw.trackTintList = ColorStateList(states, intArrayOf(GREEN_TRACK, pal.switchTrackOff))
     }
 
     // ---- 导入插件(zip → 微信私有插件目录) ----
