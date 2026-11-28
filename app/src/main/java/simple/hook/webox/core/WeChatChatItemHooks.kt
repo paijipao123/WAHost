@@ -1,6 +1,7 @@
 package simple.hook.webox.core
 
 import android.view.View
+import android.view.ViewParent
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import me.hd.wauxv.data.bean.MsgInfoBean
@@ -104,10 +105,12 @@ object WeChatChatItemHooks {
 
     /** [view] 是否是 [ancestor] 的后代(沿 parent 链上溯)。 */
     private fun isDescendantOf(view: View, ancestor: View): Boolean {
-        var p = view.parent
+        // 用 getParent() 方法形态:View 同时实现 ViewParent,.parent
+        // 合成属性在真 SDK 下有重载歧义(本地桩测不出,CI 才炸)。
+        var p: ViewParent? = view.getParent()
         while (p is View) {
             if (p === ancestor) return true
-            p = p.parent
+            p = p.getParent()
         }
         return false
     }
