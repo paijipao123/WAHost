@@ -1,8 +1,10 @@
 package simple.hook.wahost.core
 
 import java.lang.reflect.Constructor
+import java.lang.reflect.Field
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import org.luckypray.dexkit.result.FieldUsingType
 
 /**
  * 全部 DexKit 定位目标集中声明。多版本策略(目标:微信 8.0.76–8.0.80,主测 8.0.80):
@@ -53,6 +55,50 @@ object Targets {
         private set
     /** MMKernel 服务管理的静态 getService(Class) 方法。 */
     var serviceManagerGetServiceMethod: Method? = null
+        private set
+
+    // 撤回消息
+    var revokeMsgCtor: Constructor<*>? = null
+        private set
+
+    // 发视频(ImportMultiVideo 线程类)
+    var importMultiVideoClass: Class<*>? = null
+        private set
+
+    // 发图片(ImgUpload 特性服务路线,同 WeKit WeMessageApi.sendImage)
+    var mvvmBaseClass: Class<*>? = null
+        private set
+    var imageTaskClass: Class<*>? = null
+        private set
+    var imageServiceImplClass: Class<*>? = null
+        private set
+    var imageSendMethod: Method? = null
+        private set
+
+    // AppMsg 信封发送(引用消息用,同 WeKit WeAppMsgApi.sendAppMsgObject)
+    var appMessageClass: Class<*>? = null
+        private set
+    var appMsgSendMethod: Method? = null
+        private set
+
+    // 引用消息发送(原生引用,同 WeKit WeMessageApi.sendNativeQuote 的目标组)
+    var quoteMsgItemClass: Class<*>? = null
+        private set
+    var quoteRelationClass: Class<*>? = null
+        private set
+    var quoteRelationInsertMethod: Method? = null
+        private set
+    var quoteNormalizeTypeMethod: Method? = null
+        private set
+    var quoteMsgSourceMethod: Method? = null
+        private set
+    var quoteStorageGetterMethod: Method? = null
+        private set
+    var quoteAppTitleField: Field? = null
+        private set
+    var quoteAppTypeField: Field? = null
+        private set
+    var quoteAppItemField: Field? = null
         private set
 
     // 登录信息(MMKernel 链)
@@ -299,5 +345,211 @@ object Targets {
             if (name != null) storageFeatureServiceClass = loader.loadClass(name)
             Logger.i("Targets: StorageFeatureService 类=$name 候选数=${names.size}")
         }.onFailure { Logger.w("Targets: StorageFeatureService 类定位失败: $it") }
+
+        // ---- NetSceneRevokeMsg 构造器(撤回消息) ----
+        // 依据:WeKit WeMessageApi.ctorNetSceneRevokeMsg ——
+        //   searchPackages(com.tencent.mm.modelsimple)
+        //   + usingEqStrings("MicroMsg.NetSceneRevokeMsg") + paramCount(3)
+        //   构造参数为 (MsgInfo, String 提示串, String),发送时提示串传
+        //   "你撤回了一条消息"(同 WeKit revokeMsg)。
+        runCatching {
+            val name = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.NetSceneRevokeMsg"),
+                onlyPackages = listOf("com.tencent.mm.modelsimple")
+            )
+            if (name != null) {
+                revokeMsgCtor = resolver.findConstructors(
+                    loader,
+                    declaredClassName = name,
+                    strings = emptySet(),
+                    eqStrings = setOf("MicroMsg.NetSceneRevokeMsg"),
+                    paramCount = 3
+                ).firstOrNull()
+            }
+            Logger.i("Targets: NetSceneRevokeMsg 类=$name 构造器=$revokeMsgCtor")
+        }.onFailure { Logger.w("Targets: NetSceneRevokeMsg 定位失败: $it") }
+
+        // ---- ImportMultiVideo 类(发视频) ----
+        // 依据:WeKit WeMessageApi.classImportMultiVideo ——
+        //   usingEqStrings("MicroMsg.GetVideoMetadata", "get video file name, dataString ")
+        //   (第二串末尾带空格,与 WeKit 原文一致)。该类是 Thread 子类,构造后 start()
+        //   即走微信自己的视频导入+发送流程。
+        runCatching {
+            val name = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.GetVideoMetadata", "get video file name, dataString ")
+            )
+            if (name != null) importMultiVideoClass = loader.loadClass(name)
+            Logger.i("Targets: ImportMultiVideo 类=$name")
+        }.onFailure { Logger.w("Targets: ImportMultiVideo 定位失败: $it") }
+
+        // ---- 发图片组件(ImgUpload 特性服务) ----
+        // 依据:WeKit WeMessageApi 的图片发送组件组 ——
+        //   classMvvmBase:usingStrings("MicroMsg.Mvvm.MvvmPlugin", "onAccountInitialized start")
+        //   classImageTask:usingStrings("msg_raw_img_send")
+        //   classImageServiceImpl:usingStrings("MicroMsg.ImgUpload.MsgImgFeatureService")
+        //     + superClass 为 MvvmPlugin 基类;服务接口取其第一个非内置接口,
+        //     发送方法为 impl 上「单参、参数类型=任务类、返回类型名含 flow」的方法,
+        //     任务对象最后一个 String 字段要置为 "media_generate_send_img"(均见
+        //     WeChatMediaSender.sendImage 的注释)。
+        runCatching {
+            val mvvmName = resolver.findClassName(
+                strings = setOf("MicroMsg.Mvvm.MvvmPlugin", "onAccountInitialized start")
+            )
+            if (mvvmName != null) mvvmBaseClass = loader.loadClass(mvvmName)
+            val taskName = resolver.findClassName(strings = setOf("msg_raw_img_send"))
+            if (taskName != null) imageTaskClass = loader.loadClass(taskName)
+            val implNames = resolver.findClassNames(
+                strings = setOf("MicroMsg.ImgUpload.MsgImgFeatureService")
+            )
+            val impls = implNames.mapNotNull {
+                runCatching { loader.loadClass(it) }.getOrNull()
+            }
+            imageServiceImplClass = impls.firstOrNull { c ->
+                generateSequence(c.superclass) { s -> s.superclass }
+                    .any { it.name == mvvmName }
+            } ?: impls.firstOrNull()
+            val taskCls = imageTaskClass
+            val impl = imageServiceImplClass
+            if (taskCls != null && impl != null) {
+                imageSendMethod = impl.declaredMethods.firstOrNull { m ->
+                    m.parameterCount == 1 && m.parameterTypes[0] == taskCls &&
+                        m.returnType.name.contains("flow", ignoreCase = true)
+                }?.apply { isAccessible = true }
+            }
+            Logger.i(
+                "Targets: 图片发送 mvvm=$mvvmName task=$taskName " +
+                    "impl=${imageServiceImplClass?.name} send=$imageSendMethod"
+            )
+        }.onFailure { Logger.w("Targets: 图片发送组件定位失败: $it") }
+
+        // ---- AppMessage 类 + AppMsgLogic 发送方法(引用消息的信封通道) ----
+        // 依据:WeKit WeMessageApi.classAppMessage ——
+        //   usingEqStrings("MicroMsg.AppMessage", "parse amessage xml failed")
+        // WeKit WeAppMsgApi.methodSendAppMsg —— declaredClass 为 AppMsgLogic
+        //   (usingStrings("MicroMsg.AppMsgLogic", "summerbig sendAppMsg attachFilePath")
+        //   定位类)、静态、paramCount=6、首参为 AppMessage 内容类、次参 String;
+        //   调用形如 invoke(null, contentObj, appId, title, toUser, url, thumbData),
+        //   返回 Pair<状态码, 本地 msgId>(见 WeChatMediaSender.sendQuoteMsg)。
+        runCatching {
+            val appMsgName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.AppMessage", "parse amessage xml failed")
+            )
+            if (appMsgName != null) appMessageClass = loader.loadClass(appMsgName)
+            val logicName = resolver.findClassName(
+                strings = setOf("MicroMsg.AppMsgLogic", "summerbig sendAppMsg attachFilePath")
+            )
+            if (logicName != null && appMsgName != null) {
+                val logicCls = loader.loadClass(logicName)
+                appMsgSendMethod = Reflect.allMethods(logicCls).firstOrNull { m ->
+                    Modifier.isStatic(m.modifiers) && m.parameterCount == 6 &&
+                        m.parameterTypes[0].name == appMsgName &&
+                        m.parameterTypes[1] == String::class.java
+                }
+            }
+            Logger.i("Targets: AppMessage 类=$appMsgName 发送方法=$appMsgSendMethod")
+        }.onFailure { Logger.w("Targets: AppMessage/发送方法定位失败: $it") }
+
+        // ---- 引用消息发送目标组(原生引用) ----
+        // 依据:WeKit WeMessageApi 的「原生引用文本发送」一组目标,全部由
+        //   ChatFooter 里 PluginMsgQuote 的 compose 方法的结构推导得出:
+        //   methodQuoteCompose —— declaredClass 为未混淆的
+        //     com.tencent.mm.pluginsdk.ui.chat.ChatFooter、返回 boolean、
+        //     usingEqStrings("MicroMsg.msgquote.PluginMsgQuote",
+        //       "sendQuoteMsg result:%s msgId:%s result:%s", "msg is revoked!")
+        //     + usingNumbers(57);
+        //   classQuoteMsgItem —— 固定类名 com.tencent.mm.plugin.msgquote.model.MsgQuoteItem;
+        //   classQuoteRelation —— usingStrings("MsgQute{field_msgId=", "field_quotedMsgTalker=");
+        //   MsgQuoteStorage —— usingStrings("MicroMsg.msgquote.MsgQuoteStorage",
+        //     "getMsgQuteByMsgId:%s"),其插入方法 = 参数为 relation 类、返回 boolean、
+        //     且写 field_status 字段的那个;
+        //   compose 的 usingFields(Write)落在 AppMessage 上的三个字段依次为
+        //     标题(String)/类型(int)/引用条目(MsgQuoteItem 类型);
+        //   compose 的 invokes 里:静态 (int)->int 为类型归一化方法、
+        //     非静态 (MsgInfo)->String 为 msgSource 生成方法、
+        //     非静态 ()->MsgQuoteStorage 为关系存储 getter。
+        // 任一环缺失只让 sendQuoteMsg 不可用,不影响其他功能。
+        runCatching {
+            val infoName = msgInfoClass?.name
+            val appMsgName = appMessageClass?.name
+            val itemData = resolver.findClassDataList(
+                classNameEq = "com.tencent.mm.plugin.msgquote.model.MsgQuoteItem"
+            ).firstOrNull()
+            if (itemData != null) quoteMsgItemClass = loader.loadClass(itemData.name)
+            val relationData = resolver.findClassDataList(
+                strings = setOf("MsgQute{field_msgId=", "field_quotedMsgTalker=")
+            ).firstOrNull()
+            if (relationData != null) quoteRelationClass = loader.loadClass(relationData.name)
+            val storageData = resolver.findClassDataList(
+                strings = setOf("MicroMsg.msgquote.MsgQuoteStorage", "getMsgQuteByMsgId:%s")
+            ).firstOrNull()
+            if (storageData != null && relationData != null) {
+                quoteRelationInsertMethod = storageData.methods.firstOrNull { md ->
+                    md.paramTypeNames == listOf(relationData.name) &&
+                        md.returnTypeName == "boolean" &&
+                        md.usingFields.any {
+                            it.usingType == FieldUsingType.Write && it.field.name == "field_status"
+                        }
+                }?.let { runCatching { it.getMethodInstance(loader) }.getOrNull() }
+            }
+            val compose = resolver.findMethodDataList(
+                declaredClassName = "com.tencent.mm.pluginsdk.ui.chat.ChatFooter",
+                eqStrings = setOf(
+                    "MicroMsg.msgquote.PluginMsgQuote",
+                    "sendQuoteMsg result:%s msgId:%s result:%s",
+                    "msg is revoked!"
+                ),
+                usingNumbers = setOf(57),
+                returnTypeName = "boolean"
+            ).firstOrNull()
+            if (compose != null) {
+                val itemName = quoteMsgItemClass?.name
+                val writes = compose.usingFields
+                    .filter { it.usingType == FieldUsingType.Write }
+                    .map { it.field }
+                    .distinctBy { it.descriptor }
+                if (appMsgName != null) {
+                    quoteAppTitleField = writes.firstOrNull {
+                        it.className == appMsgName && it.typeName == "java.lang.String"
+                    }?.let { runCatching { it.getFieldInstance(loader) }.getOrNull() }
+                    quoteAppTypeField = writes.firstOrNull {
+                        it.className == appMsgName && it.typeName == "int"
+                    }?.let { runCatching { it.getFieldInstance(loader) }.getOrNull() }
+                    if (itemName != null) {
+                        quoteAppItemField = writes.firstOrNull {
+                            it.className == appMsgName && it.typeName == itemName
+                        }?.let { runCatching { it.getFieldInstance(loader) }.getOrNull() }
+                    }
+                }
+                val invokes = compose.invokes.distinctBy { it.descriptor }
+                quoteNormalizeTypeMethod = invokes.firstOrNull {
+                    Modifier.isStatic(it.modifiers) &&
+                        it.paramTypeNames == listOf("int") && it.returnTypeName == "int"
+                }?.let { runCatching { it.getMethodInstance(loader) }.getOrNull() }
+                if (infoName != null) {
+                    quoteMsgSourceMethod = invokes.firstOrNull {
+                        !Modifier.isStatic(it.modifiers) &&
+                            it.paramTypeNames == listOf(infoName) &&
+                            it.returnTypeName == "java.lang.String"
+                    }?.let { runCatching { it.getMethodInstance(loader) }.getOrNull() }
+                }
+                val storageName = storageData?.name
+                if (storageName != null) {
+                    quoteStorageGetterMethod = invokes.firstOrNull {
+                        !Modifier.isStatic(it.modifiers) && it.paramCount == 0 &&
+                            it.returnTypeName == storageName
+                    }?.let { runCatching { it.getMethodInstance(loader) }.getOrNull() }
+                }
+            }
+            Logger.i(
+                "Targets: 引用发送 item=${quoteMsgItemClass?.name} " +
+                    "relation=${quoteRelationClass?.name} insert=$quoteRelationInsertMethod " +
+                    "normalize=$quoteNormalizeTypeMethod srcGen=$quoteMsgSourceMethod " +
+                    "storageGetter=$quoteStorageGetterMethod " +
+                    "fields=${quoteAppTitleField?.name}/${quoteAppTypeField?.name}/${quoteAppItemField?.name}"
+            )
+        }.onFailure { Logger.w("Targets: 引用发送目标组定位失败: $it") }
     }
 }

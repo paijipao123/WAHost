@@ -317,7 +317,22 @@ object PluginHost {
         getLong(k, d) { return __wahost.getLong(k, d); }
         putLong(k, v) { __wahost.putLong(k, v); }
         sendText(t, c) { return __wahost.sendText(t, c); }
+        sendImage(t, p) { return __wahost.sendImage(t, p); }
+        sendImage(t, p, x) {
+            if (x instanceof Number) { return __wahost.sendImage(t, p, x.longValue()); }
+            return __wahost.sendImageWithAppId(t, p, String.valueOf(x));
+        }
+        sendVideo(t, p) { return __wahost.sendVideo(t, p); }
+        sendQuoteMsg(t, c, m) { return __wahost.sendQuoteMsg(t, c, m); }
+        revokeMsg(m) { return __wahost.revokeMsg(m); }
         insertSystemMsg(t, c, tm) { return __wahost.insertSystemMsg(t, c, tm); }
+        getFriendList() { return __wahost.getFriendList(); }
+        getGroupList() { return __wahost.getGroupList(); }
+        getGroupMemberList(g) { return __wahost.getGroupMemberList(g); }
+        getDisplayName(w) { return __wahost.getDisplayName(w); }
+        getDisplayName(w, r) { return __wahost.getDisplayName(w, r); }
+        download(u, p, h, cb) { __wahost.download(u, p, h, cb); }
+        download(u, p, h, t, cb) { __wahost.download(u, p, h, t, cb); }
         getTargetTalker() { return __wahost.getTargetTalker(); }
         getLoginWxid() { return __wahost.getLoginWxid(); }
         getLoginAlias() { return __wahost.getLoginAlias(); }

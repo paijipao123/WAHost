@@ -11,13 +11,21 @@ import bsh.Interpreter
 import dalvik.system.InMemoryDexClassLoader
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
+import me.hd.wauxv.data.bean.info.FriendInfo
+import me.hd.wauxv.data.bean.info.GroupInfo
 import simple.hook.wahost.core.CurrentConversation
 import simple.hook.wahost.core.DexResolver
 import simple.hook.wahost.core.Logger
 import simple.hook.wahost.core.Reflect
 import simple.hook.wahost.core.SelfInfo
+import simple.hook.wahost.core.WeChatContacts
+import simple.hook.wahost.core.WeChatMediaSender
 import simple.hook.wahost.core.WeChatSender
 import java.io.File
+import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.concurrent.Executors
 import java.lang.reflect.Constructor
 import java.lang.reflect.Member
 import java.lang.reflect.Method
@@ -180,11 +188,154 @@ class WaApiBridge(
         return if (WeChatSender.insertSystemMsg(talker, content, createTimeMs)) 1L else 0L
     }
 
+    /** sendImage:经 ImgUpload 特性服务发送本地图片(见 WeChatMediaSender)。 */
+    fun sendImage(talker: String, sendPath: String): Boolean {
+        return WeChatMediaSender.sendImage(talker, sendPath)
+    }
+
+    /**
+     * sendImage(talker, path, msgId):WA 语义为图片引用发送。宿主暂无图片
+     * 引用的实证通道,降级为普通图片发送(图片本身可达,引用关系缺失)并打日志。
+     */
+    fun sendImage(talker: String, sendPath: String, msgId: Long): Boolean {
+        if (msgId > 0) {
+            Logger.w("[$pluginId] sendImage 引用图暂不支持引用关系,按普通图片发送 msgId=$msgId")
+        }
+        return WeChatMediaSender.sendImage(talker, sendPath)
+    }
+
+    /** sendImage(talker, path, appId):appId 暂未透传,降级普通图片发送并打日志。 */
+    fun sendImageWithAppId(talker: String, sendPath: String, appId: String): Boolean {
+        if (appId.isNotEmpty()) {
+            Logger.w("[$pluginId] sendImage appId 暂未透传,按普通图片发送 appId=$appId")
+        }
+        return WeChatMediaSender.sendImage(talker, sendPath)
+    }
+
+    /** sendVideo:经微信 ImportMultiVideo 导入线程发送本地视频。 */
+    fun sendVideo(talker: String, sendPath: String): Boolean {
+        return WeChatMediaSender.sendVideo(talker, sendPath)
+    }
+
+    /** sendQuoteMsg:原生引用文本(WA 签名 (talker, content, msgId))。 */
+    fun sendQuoteMsg(talker: String, content: String, msgId: Long): Boolean {
+        return WeChatMediaSender.sendQuoteMsg(talker, content, msgId)
+    }
+
+    /** revokeMsg:按本地 msgId 撤回自己发出的消息。 */
+    fun revokeMsg(msgId: Long): Boolean {
+        return WeChatMediaSender.revokeMsg(msgId)
+    }
+
+    // ===== 联系人 / 群聊(PluginContactMethod 子集,数据走 WeChatContacts 查库) =====
+
+    fun getFriendList(): List<FriendInfo> = WeChatContacts.getFriendList()
+
+    fun getGroupList(): List<GroupInfo> = WeChatContacts.getGroupList()
+
+    fun getGroupMemberList(groupWxid: String): List<String> =
+        WeChatContacts.getGroupMemberList(groupWxid)
+
+    /** getDisplayName(wxid):备注 > 昵称 > wxid(群聊为群名)。 */
+    fun getDisplayName(wxid: String): String = WeChatContacts.getDisplayName(wxid)
+
+    /** getDisplayName(wxid, roomId):群内显示名 > 备注 > 昵称 > wxid。 */
+    fun getDisplayName(wxid: String, roomId: String): String =
+        WeChatContacts.getDisplayName(wxid, roomId)
+
+    // ===== 网络(PluginHttpMethod 子集:download) =====
+
+    private val downloadPool = Executors.newCachedThreadPool { r ->
+        Thread(r, "wahost-download").apply { isDaemon = true }
+    }
+
+    /** download(url, path, headerMap, callback):异步下载,回调 Consumer<File>,失败传 null(WA 文档形态)。 */
+    fun download(url: String, path: String, headerMap: Map<*, *>?, callback: Any?) {
+        downloadInternal(url, path, headerMap, 30_000L, callback)
+    }
+
+    /**
+     * download(url, path, headerMap, timeout, callback):超时单位以语料为准 ——
+     * 真实插件传 10000 表示毫秒;文档对 get/post 写的是秒。故小数值(<1000)
+     * 按秒换算,其余按毫秒,与两边证据都不冲突。
+     */
+    fun download(url: String, path: String, headerMap: Map<*, *>?, timeout: Long, callback: Any?) {
+        val timeoutMs = if (timeout in 1..999) timeout * 1000 else timeout
+        downloadInternal(url, path, headerMap, timeoutMs, callback)
+    }
+
+    private fun downloadInternal(
+        url: String,
+        path: String,
+        headerMap: Map<*, *>?,
+        timeoutMs: Long,
+        callback: Any?
+    ) {
+        val consumer = WaAdapters.asConsumer(callback)
+        if (callback != null && consumer == null) {
+            Logger.w("[$pluginId] download 回调类型不支持/适配失败: ${callback.javaClass.name}")
+        }
+        downloadPool.execute {
+            val file = runCatching { httpDownload(url, path, headerMap, timeoutMs) }
+                .getOrElse {
+                    Logger.e("[$pluginId] download 失败 url=$url path=$path", it)
+                    null
+                }
+            if (file != null) {
+                Logger.i("[$pluginId] download 完成 url=$url -> ${file.absolutePath}")
+            }
+            if (consumer != null) {
+                runCatching { consumer.accept(file) }
+                    .onFailure { Logger.e("[$pluginId] download 回调执行失败", it) }
+            }
+        }
+    }
+
+    private fun httpDownload(
+        url: String,
+        path: String,
+        headerMap: Map<*, *>?,
+        timeoutMs: Long
+    ): File {
+        var target = File(path)
+        if (target.isDirectory) {
+            // path 给的是目录:文件名取 URL 最后一段(同 WA 文档说明)
+            val name = url.substringAfterLast('/').substringBefore('?')
+                .ifEmpty { "download.bin" }
+            target = File(target, name)
+        }
+        target.parentFile?.mkdirs()
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            val t = timeoutMs.coerceIn(1_000L, 600_000L).toInt()
+            conn.connectTimeout = t
+            conn.readTimeout = t
+            conn.instanceFollowRedirects = true
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) WAHost")
+            headerMap?.forEach { (k, v) ->
+                if (k != null && v != null) conn.setRequestProperty(k.toString(), v.toString())
+            }
+            val code = conn.responseCode
+            if (code !in 200..299) throw IOException("HTTP $code")
+            conn.inputStream.use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        } finally {
+            conn.disconnect()
+        }
+        return target
+    }
+
     // ===== 身份 =====
 
     fun getTargetTalker(): String = CurrentConversation.targetTalker
     fun getLoginWxid(): String = SelfInfo.wxId
-    fun getLoginAlias(): String = ""
+
+    /** getLoginAlias:当前账号微信号(ConfigStorage 键 42);未设置时按 WA 文档回退 wxid。 */
+    fun getLoginAlias(): String {
+        val alias = SelfInfo.alias
+        return alias.ifEmpty { SelfInfo.wxId }
+    }
 
     // ===== DexKit(PluginDexKitMethod) =====
 

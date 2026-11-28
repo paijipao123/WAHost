@@ -62,17 +62,19 @@
 
 - 杂项：`log`、`toast`、`notify`、`delay`、`eval`、`loadJava`、`loadJar`、`loadDex`、`reloadPlugin`、`getTopActivity`
 - 配置（PluginConfigMethod 全量）：`getString/putString`、`getStringSet/putStringSet`、`getBoolean/putBoolean`、`getInt/putInt`、`getFloat/putFloat`、`getLong/putLong`（存插件目录 `config.prop`）
-- 消息：`sendText(talker, content)`（NetSceneSendMsg + NetSceneQueue，定位法同 WeKit `WeMessageApi`）、`insertSystemMsg(talker, content, createTimeMs)`（直插 WCDB message 表，返回 1/0 而非真实 msgId）
-- 身份：`getTargetTalker`（hook ChatFooter.setUserName，同 WeKit `WeCurrentConversationApi`）、`getLoginWxid`（MMKernel→ConfigStorage 链，尽力而为）、`getLoginAlias`（返回空串）
+- 消息：`sendText(talker, content)`（NetSceneSendMsg + NetSceneQueue，定位法同 WeKit `WeMessageApi`）、`insertSystemMsg(talker, content, createTimeMs)`（走 MsgInfoStorage 入库，返回 1/0 而非真实 msgId）、`sendImage(talker, path)`（ImgUpload 特性服务，同 WeKit `sendImage`；带 msgId/appId 的重载降级普通图片发送）、`sendVideo(talker, path)`（ImportMultiVideo 导入线程）、`sendQuoteMsg(talker, content, msgId)`（原生引用：MsgQuoteItem + type57 AppMessage + 引用关系补插）、`revokeMsg(msgId)`（NetSceneRevokeMsg 入队）
+- 联系人/群：`getFriendList()` / `getGroupList()`（返回 WA 同名类 `me.hd.wauxv.data.bean.info.FriendInfo` / `GroupInfo`，数据查 rcontact/chatroom 表）、`getGroupMemberList(roomId)`（chatroom.memberlist）、`getDisplayName(wxid)` / `getDisplayName(wxid, roomId)`（备注>昵称，群内名解析 roomdata）
+- 网络：`download(url, path, headerMap, callback)` / `download(url, path, headerMap, timeout, callback)`（异步 HttpURLConnection，回调 Consumer\<File>，失败传 null；timeout 语料口径为毫秒）
+- 身份：`getTargetTalker`（hook ChatFooter.setUserName，同 WeKit `WeCurrentConversationApi`）、`getLoginWxid`（MMKernel→ConfigStorage 键 2）、`getLoginAlias`（ConfigStorage 键 42 自定义微信号，无则回退 wxid）
 - DexKit：`findClassList(usingStrings)`、`findMemberList(usingStrings)`（只含方法，不含构造器）
 - Hook：`hookBefore/hookAfter/hookReplace(member, callback)`、`unhook(handle)`（回调为 `java.util.function.Consumer/Function`）
 - 反射：`firstMethod/firstConstructor/firstField`、`invokeMethod` 全重载、`createInstance`、`getField/setField`
 
 未实现（v1 不硬凑，需要时按 WA 文档扩展宿主）：
 
-- 消息：`sendImage/sendVoice/sendVideo/sendEmoji/sendPat/sendShareCard/sendLocation/sendQuoteMsg/revokeMsg/downloadImg/queryHistoryMsg`、`sendText` 的回调重载
-- 联系人/群：`getFriendList/getGroupList/getGroupMemberList/getFriendName` 等 PluginContactMethod 全部
-- 网络：`get/post/download`（PluginHttpMethod）
+- 消息：`sendVoice/sendEmoji/sendPat/sendShareCard/sendLocation/downloadImg/queryHistoryMsg`、`sendText` 的回调重载、图片引用（sendImage 的 msgId 重载仅降级发送）
+- 联系人/群：`getFriendName/getFriendNickName/getFriendRemarkName/getAvatarUrl/getOfficialList`、群成员管理（addChatroomMember 等）、标签、好友申请处理（PluginContactMethod 其余部分）
+- 网络：`get/post`（PluginHttpMethod，仅 download 已实现）
 - 媒体/朋友圈：PluginMediaMsgMethod、PluginSnsMethod、音频转换
 - 菜单回调：`onCreateChatItemMenu/onCreateHomePopMenu/onCreateConversationItemMenu` 及 `addXxxMenuItem`
 - 收款回调 `onRecvPayMsg`

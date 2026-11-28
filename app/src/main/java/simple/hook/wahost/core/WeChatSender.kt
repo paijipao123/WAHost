@@ -56,6 +56,27 @@ object WeChatSender {
         }
     }
 
+    /**
+     * 把任意 NetScene 入队发送(sendText 与 WeChatMediaSender 的撤回共用)。
+     * @return 队列 post 方法的返回值(是否接受入队)。
+     */
+    fun enqueueScene(scene: Any): Boolean {
+        return runCatching {
+            val queue = resolveQueueInstance() ?: run {
+                Logger.w("WeChatSender: NetSceneQueue 实例获取失败,入队中止")
+                return false
+            }
+            val post = Targets.queuePostMethod ?: run {
+                Logger.w("WeChatSender: NetSceneQueue post 方法未定位,入队中止")
+                return false
+            }
+            post.invoke(queue, scene) as? Boolean ?: false
+        }.getOrElse {
+            Logger.e("WeChatSender: enqueueScene 失败", it)
+            false
+        }
+    }
+
     /** NetSceneQueue 单例:找队列类上「静态、无参、返回队列类自身」的方法。 */
     private fun resolveQueueInstance(): Any? {
         val queueCls = Targets.netSceneQueueClass ?: return null

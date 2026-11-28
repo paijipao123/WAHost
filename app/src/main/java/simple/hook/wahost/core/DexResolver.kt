@@ -1,6 +1,8 @@
 package simple.hook.wahost.core
 
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.result.ClassData
+import org.luckypray.dexkit.result.MethodData
 import java.io.File
 import java.lang.reflect.Constructor
 import java.lang.reflect.Method
@@ -262,6 +264,62 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
             )
         }
         return filtered.onEach { it.isAccessible = true }
+    }
+
+    /**
+     * 找方法但返回 DexKit 的 [MethodData](不实例化反射方法):供需要方法元数据
+     * (invokes / usingFields)的结构推导场景使用 —— 引用消息发送的 compose
+     * 方法分析(见 Targets 的引用发送目标组)。结构过滤在 MethodData 字段上做
+     * (returnTypeName / paramTypeNames / modifiers),与 findMethods 的口径一致。
+     * 这类查询只在 resolveAll 里跑一次,不走结果缓存。
+     */
+    fun findMethodDataList(
+        strings: Set<String> = emptySet(),
+        onlyPackages: List<String>? = null,
+        declaredClassName: String? = null,
+        eqStrings: Set<String>? = null,
+        usingNumbers: Set<Int>? = null,
+        returnTypeName: String? = null
+    ): List<MethodData> {
+        val found = runCatching {
+            bridge.findMethod {
+                if (onlyPackages != null) searchPackages(onlyPackages)
+                matcher {
+                    if (declaredClassName != null) declaredClass(declaredClassName)
+                    if (strings.isNotEmpty()) usingStrings(strings)
+                    if (!eqStrings.isNullOrEmpty()) usingEqStrings(eqStrings)
+                    if (!usingNumbers.isNullOrEmpty()) {
+                        usingNumbers(*usingNumbers.map { it as Number }.toTypedArray())
+                    }
+                }
+            }
+        }.getOrElse { emptyList() }
+        return found.filter { md ->
+            returnTypeName == null || md.returnTypeName == returnTypeName
+        }
+    }
+
+    /**
+     * 找类但返回 DexKit 的 [ClassData]:供需要类元数据(方法表/字段表)的场景
+     * 使用 —— 如在引用关系存储类的方法表里按签名+字段使用特征挑插入方法。
+     * @param classNameEq 类全名精确匹配(未混淆的固定类名,如 msgquote 模型类)
+     */
+    fun findClassDataList(
+        strings: Set<String> = emptySet(),
+        onlyPackages: List<String>? = null,
+        eqStrings: Set<String>? = null,
+        classNameEq: String? = null
+    ): List<ClassData> {
+        return runCatching {
+            bridge.findClass {
+                if (onlyPackages != null) searchPackages(onlyPackages)
+                matcher {
+                    if (classNameEq != null) className = classNameEq
+                    if (strings.isNotEmpty()) usingStrings(strings)
+                    if (!eqStrings.isNullOrEmpty()) usingEqStrings(eqStrings)
+                }
+            }
+        }.getOrElse { emptyList() }
     }
 
     /** 按特征字符串找构造器并实例化,再用反射过滤参数签名。 */
