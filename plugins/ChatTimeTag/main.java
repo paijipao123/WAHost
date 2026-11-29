@@ -211,34 +211,48 @@ void onLoad() {
     log("ChatTimeTag: 头像下显示时间已启用 v9(格式=" + timeFormat + " 字号=" + timeSize + ")");
 }
 
-// 设置面板的两个按钮(脚本级字段,onClick 里按身份分发)
+// 设置面板控件(脚本级字段,onClick 里按身份分发)
 android.widget.Button fmtBtnField = null;
 android.widget.Button sizeBtnField = null;
+android.widget.EditText sizeInputField = null;
 
 String fmtBtnText() {
     return "时间格式:" + ("HH:mm:ss".equals(timeFormat) ? "精确到秒" : "只到分钟") + "(点按切换)";
 }
 
 String sizeBtnText() {
-    return "字号:" + timeSize + "(点按切换 8/9/10/11)";
+    return "保存字号";
 }
 
-// 设置面板按钮点击(脚本对象实现 View.OnClickListener 的方法)
-void onClick(View v) {
+// 设置面板点击:经宿主 setClick 挂 Java 侧监听器回调本方法。
+// 不能用 (View.OnClickListener) this:Android 上 Proxy 分发时
+// interpreter 为 null,方法内一赋值就 NPE 把微信带崩(真机实证)。
+void onFmtClick(View v) {
     try {
-        if (v == fmtBtnField) {
-            timeFormat = "HH:mm:ss".equals(timeFormat) ? "HH:mm" : "HH:mm:ss";
-            putString("time_format", timeFormat);
-            fmtBtnField.setText(fmtBtnText());
-            toast("已保存,滚动聊天页生效");
-        } else if (v == sizeBtnField) {
-            timeSize = timeSize >= 11 ? 8 : timeSize + 1;
-            putInt("time_size", timeSize);
-            sizeBtnField.setText(sizeBtnText());
-            toast("已保存,滚动聊天页生效");
-        }
+        timeFormat = "HH:mm:ss".equals(timeFormat) ? "HH:mm" : "HH:mm:ss";
+        putString("time_format", timeFormat);
+        fmtBtnField.setText(fmtBtnText());
+        toast("已保存,滚动聊天页生效");
     } catch (Throwable t) {
-        log("ChatTimeTag: 设置点击异常: " + t);
+        log("ChatTimeTag: 格式切换异常: " + t);
+    }
+}
+
+void onSizeClick(View v) {
+    try {
+        // 字号走输入框:解析数字,夹在 6~20,非法输入提示重填
+        String raw = sizeInputField == null ? "" : sizeInputField.getText().toString().trim();
+        int parsed = -1;
+        try { parsed = Integer.parseInt(raw); } catch (Throwable e) {}
+        if (parsed < 6 || parsed > 20) {
+            toast("字号填 6~20 的数字");
+            return;
+        }
+        timeSize = parsed;
+        putInt("time_size", timeSize);
+        toast("已保存,滚动聊天页生效");
+    } catch (Throwable t) {
+        log("ChatTimeTag: 字号保存异常: " + t);
     }
 }
 
@@ -263,16 +277,15 @@ android.widget.Button stylePanelButton(android.app.Activity ctx, String text) {
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     lp.setMargins(0, 10, 0, 10);
     b.setLayoutParams(lp);
-    b.setOnClickListener((android.view.View.OnClickListener) this);
     return b;
 }
 
 // 插件自己的设置面板:宿主只负责在点「设置」时调用本方法,
 // 面板样式与内容全由插件决定(WA 同名约定 openSettings)。
 // v10 换皮:深色半透明圆角面板 + 窗后高斯模糊(API 31+),
-// 按钮自绘圆角,不再用原生灰按钮。点击监听用 BeanShell
-// 脚本对象转接口的经典写法:脚本定义 onClick(View) 后,
-// (View.OnClickListener) this 即实现。
+// 按钮自绘圆角,不再用原生灰按钮。点击监听走宿主 setClick
+// (Java 侧监听器回调脚本方法),别用 (View.OnClickListener) this,
+// 那条路在 Android 上一赋值就 NPE 闪退。
 void openSettings() {
     try {
         android.app.Activity ctx = getTopActivity();
@@ -293,9 +306,40 @@ void openSettings() {
         layout.addView(title);
 
         fmtBtnField = stylePanelButton(ctx, fmtBtnText());
+        setClick(fmtBtnField, "onFmtClick");
         layout.addView(fmtBtnField);
 
+        // 字号:一行「标签 + 输入框」,自己填数字,不再点按轮换
+        LinearLayout sizeRow = new LinearLayout(ctx);
+        sizeRow.setOrientation(LinearLayout.HORIZONTAL);
+        sizeRow.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowLp.setMargins(4, 16, 4, 4);
+        sizeRow.setLayoutParams(rowLp);
+        TextView sizeLabel = new TextView(ctx);
+        sizeLabel.setText("字号");
+        sizeLabel.setTextSize(15);
+        sizeLabel.setTextColor(Color.argb(255, 236, 236, 236));
+        sizeRow.addView(sizeLabel);
+        sizeInputField = new android.widget.EditText(ctx);
+        sizeInputField.setText("" + timeSize);
+        sizeInputField.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        sizeInputField.setTextSize(15);
+        sizeInputField.setTextColor(Color.argb(255, 255, 255, 255));
+        sizeInputField.setHintTextColor(Color.argb(140, 255, 255, 255));
+        sizeInputField.setBackground(roundRect(Color.argb(56, 255, 255, 255), 36f));
+        sizeInputField.setPadding(28, 18, 28, 18);
+        sizeInputField.setSingleLine(true);
+        LinearLayout.LayoutParams inputLp = new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        inputLp.setMargins(24, 0, 0, 0);
+        sizeInputField.setLayoutParams(inputLp);
+        sizeRow.addView(sizeInputField);
+        layout.addView(sizeRow);
+
         sizeBtnField = stylePanelButton(ctx, sizeBtnText());
+        setClick(sizeBtnField, "onSizeClick");
         layout.addView(sizeBtnField);
 
         // 不用 AlertDialog:它的系统外框自带内边距与最小宽度,

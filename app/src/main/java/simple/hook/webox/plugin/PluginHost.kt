@@ -280,6 +280,23 @@ object PluginHost {
         return invokeCallback(loaded, "openSettings", emptyArray(), emptyArray())
     }
 
+    /**
+     * 供 ApiBridge 的 Java 侧监听器回调插件方法(插件 UI 的点击等事件):
+     * 走与 openSettings 相同的健康路径(method.invoke 带真 interpreter)。
+     * 脚本对象转接口((X) this)在 Android 上经 java.lang.reflect.Proxy 分发时
+     * interpreter 为 null,方法内一赋值就 NPE 闪退(2026-11-29 真机实证),
+     * 故点击一律经此入口,不要在插件里用 (Listener) this。
+     */
+    fun invokePluginMethod(
+        pluginId: String,
+        name: String,
+        args: Array<Any?>,
+        types: Array<Class<*>>
+    ): Boolean {
+        val loaded = plugins[pluginId] ?: return false
+        return invokeCallback(loaded, name, args, types)
+    }
+
     private fun initNameSpace(interpreter: Interpreter, entry: PluginEntry, bridge: ApiBridge) {
         val app = DexResolver.hostApp()
         val cacheDir = File(app?.cacheDir, "webox_plugins/${entry.id}").apply { mkdirs() }
@@ -749,6 +766,7 @@ object PluginHost {
         loadDex(p) { __webox.loadDex(p); }
         reloadPlugin() { return __webox.reloadPlugin(); }
         getTopActivity() { return __webox.getTopActivity(); }
+        setClick(v, m) { v.setOnClickListener(__webox.clickListener(m)); }
         getString(k, d) { return __webox.getString(k, d); }
         putString(k, v) { __webox.putString(k, v); }
         getStringSet(k, d) { return __webox.getStringSet(k, d); }

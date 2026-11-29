@@ -104,6 +104,21 @@ class ApiBridge(
         mainHandler.postDelayed({ runCatching { action.run() } }, millis)
     }
 
+    /**
+     * 给插件 UI 用的 Java 侧点击监听器:点击时经 PluginHost 健康路径回调
+     * 插件的指定方法(void m(View))。脚本对象转接口在 Android 的 Proxy
+     * 分发下 interpreter 为 null、方法内赋值即 NPE 闪退,故设点击必须走这里
+     * (PRELUDE 的 setClick(view, "methodName"))。
+     */
+    fun clickListener(method: String): android.view.View.OnClickListener =
+        android.view.View.OnClickListener { v ->
+            runCatching {
+                PluginHost.invokePluginMethod(
+                    pluginId, method, arrayOf(v), arrayOf(android.view.View::class.java)
+                )
+            }.onFailure { Logger.e("[$pluginId] clickListener $method 失败", it) }
+        }
+
     fun getTopActivity(): Activity? {
         // 宿主 UI 锚点优先:平板双栏下 ActivityThread 扫到的"顶层"
         // 可能是左栏的 Activity,插件面板会开错栏(2026-11-29 真机
