@@ -1,6 +1,7 @@
 package simple.hook.webox.core
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.Dialog
 import android.content.Context
 import android.content.Intent
@@ -17,6 +18,8 @@ import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.OpenableColumns
 import android.text.TextUtils
 import android.util.TypedValue
@@ -145,7 +148,7 @@ object SettingsInjector {
         })
         // 一行简短说明(目录路径不在弹窗里显示)
         root.addView(TextView(ctx).apply {
-            text = "启停立即生效;点「设置」打开插件设置。"
+            text = "启停立即生效;「设置」打开插件自己的设置面板,「卸载」删除插件。"
             textSize = 13f
             setTextColor(pal.textSecondary)
             setPadding(dp(16), dp(6), dp(16), dp(12))
@@ -272,6 +275,44 @@ object SettingsInjector {
                 }
             }
             row.addView(settingsBtn)
+
+            // 「卸载」:确认后先让宿主卸载(加载线程跑完 onUnload),
+            // 再删插件目录并刷新列表。内置插件同样可卸(可重新导入)。
+            val uninstallBtn = TextView(ctx).apply {
+                text = "卸载"
+                textSize = 13f
+                setTextColor(Color.rgb(0xD9, 0x4F, 0x3D))
+                gravity = Gravity.CENTER
+                isClickable = true
+                isFocusable = true
+                background = chipDrawable(ctx, pal)
+                setPadding(dp(14), dp(6), dp(14), dp(6))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(10) }
+                setOnClickListener {
+                    AlertDialog.Builder(ctx)
+                        .setTitle("卸载「${entry.info.name}」?")
+                        .setMessage("将删除该插件的全部文件(含配置),不可恢复。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("卸载") { _, _ ->
+                            PluginHost.unloadPlugin(entry.id)
+                            // 稍等加载线程把 onUnload 跑完再删目录,避免插件收尾写配置与删除打架
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                val deleted = runCatching { entry.dir.deleteRecursively() }
+                                if (deleted.isSuccess && !entry.dir.exists()) {
+                                    Toast.makeText(ctx, "已卸载 ${entry.info.name}", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    Toast.makeText(ctx, "卸载未完成,请重启微信后重试", Toast.LENGTH_SHORT).show()
+                                }
+                                dialog?.dismiss()
+                                showPluginManager(ctx)
+                            }, 700)
+                        }
+                        .show()
+                }
+            }
+            row.addView(uninstallBtn)
 
             val sw = Switch(ctx).apply {
                 isChecked = entry.enabled

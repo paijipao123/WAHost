@@ -1,22 +1,25 @@
 // ============================================================
-// 头像下显示时间(WeBox 附带示例插件,第七批;v4 锚定 MaskLayout)
+// 头像下显示时间(WeBox 附带示例插件,第七批;v6 包裹头像单元)
 //
-// 真机实证链(2026-11-29 LSPosed_17/18):
-// - 头像 = ChattingAvatarImageView,父容器 = MaskLayout
-//   (单子视图遮罩布局,整体才是条目里的"头像单元");
-// - v1 败因:拿头像的父容器(MaskLayout)当挂载点判类型,
-//   不是 RelativeLayout/纵向 LinearLayout,静默跳过;
-// - v2 败因:把头像摘出 MaskLayout 包裹,毁了条目布局;
-// - v3 败因:8.0.80 的 Mvvm 条目里没有可用的原生 timeTV。
+// 真机实证链(2026-11-29 LSPosed_17~22):
+// - 头像 = ChattingAvatarImageView,父容器 = MaskLayout,
+//   MaskLayout 整体是条目里的"头像单元";
+// - 宿主旧版 rootViewOf 取错根 View(选中列表本体
+//   RecyclerView),已在宿主 bb9c661 修复为优先 itemView;
+// - 条目主类型:根 = LinearLayout,头像单元的容器是横向
+//   LinearLayout 行(头像+气泡并排),v4/v5 的"锚到根容器
+//   下方"对横向行不适用;少数条目根是 RelativeLayout,
+//   锚定法可挂载。
 //
-// v4 原理(不动头像、不动 MaskLayout):以 MaskLayout 为
-// 头像单元,在它所在的条目根容器里新建一个时间 TextView
-// 容器锚到它正下方 —— 根容器是 RelativeLayout 时用
-// BELOW + 对齐规则;是纵向 LinearLayout 时插到其后;
-// 是 FrameLayout 时用边距定位到头像单元左下/右下。
-// 条目复用:时间 View 按 item view 的 tag 缓存,重绑只
-// 更新文本;单元结构变了就摘旧建新。
-// 诊断:前 5 次绑定打根/单元/容器类名与所走分支。
+// v6 原理(用户点题:不动头像,在头像下面建容器):
+// - 容器是 RelativeLayout:沿用锚定法,新建 TextView 以
+//   BELOW 规则挂到头像单元正下方;
+// - 其他容器(横向行等):把头像单元整体套一个纵向
+//   LinearLayout —— 单元在上、时间 TextView 在下,套壳
+//   占回单元原来的位置与 LayoutParams。注意套的是
+//   MaskLayout 整体,绝不拆它和头像(v2 的教训)。
+// 条目复用:时间 View 按头像单元的 tag 缓存,重绑只更新
+// 文本;结构变了就摘旧重挂。无头像的条目(系统消息)跳过。
 // 语法按原版 BeanShell 写(无 lambda)。
 // ============================================================
 
@@ -24,7 +27,6 @@ import android.graphics.Color;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
-import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RelativeLayout;
 import android.widget.TextView;
@@ -36,6 +38,10 @@ int TIME_TAG_KEY = 0x7E000021;
 boolean timeTagErrorLogged = false;
 boolean timeTagMountedLogged = false;
 int bindDiagCount = 0;
+
+// 设置面板可调参数(openSettings 修改,存插件 config.prop)
+String timeFormat = "HH:mm:ss";
+int timeSize = 8;
 
 float dp(View v, float value) {
     return value * v.getResources().getDisplayMetrics().density;
@@ -49,7 +55,6 @@ boolean isAvatarSized(View v, int w, int h) {
         && Math.abs(w - h) <= dp(v, 4);
 }
 
-// 找头像:先认类名 ChattingAvatarImageView,再按尺寸兜底
 View findAvatar(View v) {
     if (v.getClass().getName().contains("ChattingAvatarImageView")) return v;
     if (v instanceof android.widget.ImageView
@@ -64,55 +69,79 @@ View findAvatar(View v) {
     return null;
 }
 
-TextView buildTimeView(View itemView, View unit, ViewGroup container) {
+TextView newTimeView(View itemView, long createTime) {
     TextView tv = new TextView(itemView.getContext());
-    tv.setTextSize(9);
+    tv.setTextSize(timeSize);
     tv.setTextColor(Color.GRAY);
     tv.setGravity(Gravity.CENTER);
+    tv.setText(new SimpleDateFormat(timeFormat, Locale.getDefault()).format(new Date(createTime)));
+    return tv;
+}
+
+// 路线一:RelativeLayout 容器 —— BELOW 锚定
+TextView mountByAnchor(View itemView, View unit, ViewGroup container, long createTime) {
+    TextView tv = newTimeView(itemView, createTime);
     int width = unit.getWidth();
     if (width <= 0) {
         ViewGroup.LayoutParams ulp = unit.getLayoutParams();
         if (ulp != null && ulp.width > 0) width = ulp.width;
         else width = ViewGroup.LayoutParams.WRAP_CONTENT;
     }
-    if (container instanceof RelativeLayout) {
-        if (unit.getId() == View.NO_ID) unit.setId(View.generateViewId());
-        RelativeLayout.LayoutParams lp =
-            new RelativeLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.addRule(RelativeLayout.BELOW, unit.getId());
-        ViewGroup.LayoutParams raw = unit.getLayoutParams();
-        if (raw instanceof RelativeLayout.LayoutParams) {
-            RelativeLayout.LayoutParams ulp = (RelativeLayout.LayoutParams) raw;
-            if (ulp.getRule(RelativeLayout.ALIGN_PARENT_END) != 0
-                || ulp.getRule(RelativeLayout.ALIGN_PARENT_RIGHT) != 0) {
-                lp.addRule(RelativeLayout.ALIGN_PARENT_END);
-                lp.rightMargin = ulp.rightMargin;
-            } else {
-                lp.addRule(RelativeLayout.ALIGN_PARENT_START);
-                lp.leftMargin = ulp.leftMargin;
-            }
+    if (unit.getId() == View.NO_ID) unit.setId(View.generateViewId());
+    RelativeLayout.LayoutParams lp =
+        new RelativeLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.addRule(RelativeLayout.BELOW, unit.getId());
+    ViewGroup.LayoutParams raw = unit.getLayoutParams();
+    if (raw instanceof RelativeLayout.LayoutParams) {
+        RelativeLayout.LayoutParams ulp = (RelativeLayout.LayoutParams) raw;
+        if (ulp.getRule(RelativeLayout.ALIGN_PARENT_END) != 0
+            || ulp.getRule(RelativeLayout.ALIGN_PARENT_RIGHT) != 0) {
+            lp.addRule(RelativeLayout.ALIGN_PARENT_END);
+            lp.rightMargin = ulp.rightMargin;
+        } else {
+            lp.addRule(RelativeLayout.ALIGN_PARENT_START);
+            lp.leftMargin = ulp.leftMargin;
         }
-        tv.setLayoutParams(lp);
-        container.addView(tv);
-        return tv;
     }
-    if (container instanceof LinearLayout
-        && ((LinearLayout) container).getOrientation() == LinearLayout.VERTICAL) {
-        LinearLayout.LayoutParams lp =
-            new LinearLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        container.addView(tv, container.indexOfChild(unit) + 1, lp);
-        return tv;
+    tv.setLayoutParams(lp);
+    container.addView(tv);
+    return tv;
+}
+
+// 路线二:其他容器 —— 套壳(单元在上,时间在下),壳占回原位。
+// v6 教训:壳直接继承单元的 LayoutParams 时,单元高度多半是
+// 定值(头像尺寸),壳被锁死在头像高度内,时间行被挤没。
+// v7:壳高改 WRAP_CONTENT 让它能长高;单元在壳内保留原定值尺寸。
+TextView mountByWrap(View itemView, View unit, ViewGroup container, long createTime) {
+    int idx = container.indexOfChild(unit);
+    ViewGroup.LayoutParams ulp = unit.getLayoutParams();
+    container.removeView(unit);
+    LinearLayout wrap = new LinearLayout(itemView.getContext());
+    wrap.setOrientation(LinearLayout.VERTICAL);
+    wrap.setGravity(Gravity.CENTER_HORIZONTAL);
+    LinearLayout.LayoutParams wlp;
+    if (ulp instanceof LinearLayout.LayoutParams) {
+        wlp = new LinearLayout.LayoutParams((LinearLayout.LayoutParams) ulp);
+    } else if (ulp != null) {
+        wlp = new LinearLayout.LayoutParams(ulp);
+    } else {
+        wlp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     }
-    if (container instanceof FrameLayout) {
-        FrameLayout.LayoutParams lp =
-            new FrameLayout.LayoutParams(width, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = unit.getTop() + unit.getHeight();
-        lp.leftMargin = unit.getLeft();
-        tv.setLayoutParams(lp);
-        container.addView(tv);
-        return tv;
+    wlp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+    wrap.setLayoutParams(wlp);
+    int uw = (ulp != null && ulp.width > 0) ? ulp.width : ViewGroup.LayoutParams.WRAP_CONTENT;
+    int uh = (ulp != null && ulp.height > 0) ? ulp.height : ViewGroup.LayoutParams.WRAP_CONTENT;
+    wrap.addView(unit, new LinearLayout.LayoutParams(uw, uh));
+    TextView tv = newTimeView(itemView, createTime);
+    wrap.addView(tv, new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+    container.addView(wrap, idx);
+    if (!timeTagMountedLogged) {
+        log("ChatTimeTag: 套壳参数 unitLp=" + (ulp == null ? "null" : (ulp.width + "x" + ulp.height))
+            + " unitMeasured=" + unit.getWidth() + "x" + unit.getHeight());
     }
-    return null;
+    return tv;
 }
 
 void onBindChatItem(Object viewObj, Object bean) {
@@ -120,26 +149,13 @@ void onBindChatItem(Object viewObj, Object bean) {
         if (viewObj == null || bean == null) return;
         View view = (View) viewObj;
         String rootName = view.getClass().getName();
-        if (rootName.contains("RecyclerView") || rootName.contains("ListView")) {
-            if (bindDiagCount < 10) {
-                bindDiagCount++;
-                log("ChatTimeTag 诊断#" + bindDiagCount + ": root=" + rootName + " 是列表本体 -> 跳过");
-            }
-            return;
-        }
+        if (rootName.contains("RecyclerView") || rootName.contains("ListView")) return;
         long createTime = 0L;
         try { createTime = bean.getCreateTime(); } catch (Throwable e) {}
         if (createTime <= 0) return;
 
         View avatar = findAvatar(view);
-        boolean diag = bindDiagCount < 10;
-        if (avatar == null) {
-            if (diag) {
-                bindDiagCount++;
-                log("ChatTimeTag 诊断#" + bindDiagCount + ": root=" + rootName + " avatar=null -> 跳过");
-            }
-            return;
-        }
+        if (avatar == null) return;
         // 头像单元:MaskLayout 整体;不在 MaskLayout 里就用头像本身
         View unit = avatar;
         View p = (View) avatar.getParent();
@@ -147,39 +163,40 @@ void onBindChatItem(Object viewObj, Object bean) {
         ViewGroup container = (ViewGroup) unit.getParent();
         if (container == null) return;
 
-        TextView tv = null;
+        // 已挂载(单元 tag 里存着时间 View 且它还挂在树上):只更新文本
         Object cached = null;
-        try { cached = view.getTag(TIME_TAG_KEY); } catch (Throwable e) {}
-        if (cached instanceof TextView && ((TextView) cached).getParent() == container) {
-            tv = (TextView) cached;
-        } else {
-            if (cached instanceof TextView && ((TextView) cached).getParent() != null) {
-                ((ViewGroup) ((TextView) cached).getParent()).removeView((TextView) cached);
-            }
-            tv = buildTimeView(view, unit, container);
-            if (tv == null) {
-                if (diag) {
-                    bindDiagCount++;
-                    log("ChatTimeTag 诊断#" + bindDiagCount + ": container="
-                        + container.getClass().getName() + " 不支持挂载 -> 跳过");
-                }
+        try { cached = unit.getTag(TIME_TAG_KEY); } catch (Throwable e) {}
+        if (cached instanceof TextView) {
+            TextView old = (TextView) cached;
+            if (old.getParent() != null) {
+                old.setText(new SimpleDateFormat(timeFormat, Locale.getDefault()).format(new Date(createTime)));
+                old.setTextSize(timeSize);
+                old.setVisibility(View.VISIBLE);
                 return;
             }
-            try { view.setTag(TIME_TAG_KEY, tv); } catch (Throwable e) {}
-            if (!timeTagMountedLogged) {
-                timeTagMountedLogged = true;
-                log("ChatTimeTag: 已挂载 container=" + container.getClass().getName()
-                    + " unit=" + unit.getClass().getName());
-            }
         }
-        if (diag) {
+
+        TextView tv;
+        String route;
+        if (container instanceof RelativeLayout) {
+            tv = mountByAnchor(view, unit, container, createTime);
+            route = "anchor";
+        } else {
+            tv = mountByWrap(view, unit, container, createTime);
+            route = "wrap";
+        }
+        try { unit.setTag(TIME_TAG_KEY, tv); } catch (Throwable e) {}
+        if (!timeTagMountedLogged) {
+            timeTagMountedLogged = true;
+            log("ChatTimeTag: 已挂载 route=" + route
+                + " container=" + container.getClass().getName()
+                + " unit=" + unit.getClass().getName());
+        }
+        if (bindDiagCount < 5) {
             bindDiagCount++;
             log("ChatTimeTag 诊断#" + bindDiagCount + ": root=" + rootName
-                + " unit=" + unit.getClass().getName()
-                + " container=" + container.getClass().getName() + " -> 已更新");
+                + " route=" + route + " container=" + container.getClass().getName());
         }
-        tv.setText(new SimpleDateFormat("HH:mm", Locale.getDefault()).format(new Date(createTime)));
-        tv.setVisibility(View.VISIBLE);
     } catch (Throwable t) {
         if (!timeTagErrorLogged) {
             timeTagErrorLogged = true;
@@ -189,5 +206,73 @@ void onBindChatItem(Object viewObj, Object bean) {
 }
 
 void onLoad() {
-    log("ChatTimeTag: 头像下显示时间已启用 v5(锚定MaskLayout下方建容器,全路径诊断)");
+    timeFormat = getString("time_format", "HH:mm:ss");
+    timeSize = getInt("time_size", 8);
+    log("ChatTimeTag: 头像下显示时间已启用 v9(格式=" + timeFormat + " 字号=" + timeSize + ")");
+}
+
+// 设置面板的两个按钮(脚本级字段,onClick 里按身份分发)
+android.widget.Button fmtBtnField = null;
+android.widget.Button sizeBtnField = null;
+
+String fmtBtnText() {
+    return "时间格式:" + ("HH:mm:ss".equals(timeFormat) ? "精确到秒" : "只到分钟") + "(点按切换)";
+}
+
+String sizeBtnText() {
+    return "字号:" + timeSize + "(点按切换 8/9/10/11)";
+}
+
+// 设置面板按钮点击(脚本对象实现 View.OnClickListener 的方法)
+void onClick(View v) {
+    try {
+        if (v == fmtBtnField) {
+            timeFormat = "HH:mm:ss".equals(timeFormat) ? "HH:mm" : "HH:mm:ss";
+            putString("time_format", timeFormat);
+            fmtBtnField.setText(fmtBtnText());
+            toast("已保存,滚动聊天页生效");
+        } else if (v == sizeBtnField) {
+            timeSize = timeSize >= 11 ? 8 : timeSize + 1;
+            putInt("time_size", timeSize);
+            sizeBtnField.setText(sizeBtnText());
+            toast("已保存,滚动聊天页生效");
+        }
+    } catch (Throwable t) {
+        log("ChatTimeTag: 设置点击异常: " + t);
+    }
+}
+
+// 插件自己的设置面板:宿主只负责在点「设置」时调用本方法,
+// 面板样式与内容全由插件决定(WA 同名约定 openSettings)。
+// 点击监听用 BeanShell 脚本对象转接口的经典写法:
+// 脚本定义 onClick(View) 后,(View.OnClickListener) this 即实现。
+void openSettings() {
+    try {
+        android.app.Activity ctx = getTopActivity();
+        if (ctx == null) {
+            toast("当前没有可用界面,进微信设置页再试");
+            return;
+        }
+        LinearLayout layout = new LinearLayout(ctx);
+        layout.setOrientation(LinearLayout.VERTICAL);
+        layout.setPadding(56, 40, 56, 8);
+
+        fmtBtnField = new android.widget.Button(ctx);
+        fmtBtnField.setText(fmtBtnText());
+        fmtBtnField.setOnClickListener((android.view.View.OnClickListener) this);
+        layout.addView(fmtBtnField);
+
+        sizeBtnField = new android.widget.Button(ctx);
+        sizeBtnField.setText(sizeBtnText());
+        sizeBtnField.setOnClickListener((android.view.View.OnClickListener) this);
+        layout.addView(sizeBtnField);
+
+        new android.app.AlertDialog.Builder(ctx)
+            .setTitle("头像时间 · 设置")
+            .setView(layout)
+            .setNegativeButton("关闭", null)
+            .show();
+    } catch (Throwable t) {
+        log("ChatTimeTag: 设置面板异常: " + t);
+    }
 }
