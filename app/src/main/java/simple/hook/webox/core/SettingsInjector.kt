@@ -261,10 +261,10 @@ object SettingsInjector {
             })
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-            // 「设置」只给真有设置面板的插件显示:没 openSettings 的插件
-            // 点了只会弹一句废话提示,不如直接不给按钮(他的反馈)。
-            // 未加载的插件(导入重载瞬间)也先不显示,加载完重开弹窗即出现。
-            if (PluginHost.hasOpenSettings(entry.id)) {
+            // 「设置」只给真有设置面板的插件显示:扫描期源码解析的结论
+            // (entry.hasSettingsPanel),没面板的插件不给按钮,省得点了
+            // 只弹一句废话提示(他的反馈与设计)。
+            if (entry.hasSettingsPanel) {
                 val settingsBtn = TextView(ctx).apply {
                     text = "设置"
                     textSize = 13f
@@ -279,7 +279,7 @@ object SettingsInjector {
                     ).apply { marginEnd = dp(10) }
                     setOnClickListener {
                         if (!PluginHost.openSettings(entry.id)) {
-                            Toast.makeText(ctx, "插件还没加载好,稍后再点一次", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(ctx, "设置面板打开失败", Toast.LENGTH_SHORT).show()
                         }
                     }
                 }

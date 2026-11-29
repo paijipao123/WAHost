@@ -368,9 +368,12 @@ void openSettings() {
                 if (width > maxWidth) width = maxWidth;
                 w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    // 模糊半径只能走 LayoutParams:Window 根本没有
+                    // setBlurBehindRadius 方法,调它会抛 EvalError 穿透
+                    // 脚本 catch、连累宿主把 openSettings 判成失败。
                     w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                    w.setBlurBehindRadius(90);
                     android.view.WindowManager.LayoutParams lp2 = w.getAttributes();
+                    lp2.blurBehindRadius = 90;
                     lp2.dimAmount = 0.15f;
                     w.setAttributes(lp2);
                 }

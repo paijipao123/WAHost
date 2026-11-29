@@ -51,7 +51,9 @@ data class PluginEntry(
     val id: String,
     val dir: File,
     val info: PluginInfo,
-    val enabled: Boolean
+    val enabled: Boolean,
+    /** 扫描期源码解析结果:插件是否带真正的设置面板(见 PluginScanner.detectSettingsPanel)。 */
+    val hasSettingsPanel: Boolean = false
 )
 
 object PluginScanner {
@@ -152,13 +154,27 @@ object PluginScanner {
             val mainFile = File(dir, "main.java")
             if (!infoFile.exists() || !mainFile.exists()) return@mapNotNull null
             val info = PluginInfo.parseFile(infoFile) ?: return@mapNotNull null
+            val mainText = runCatching { mainFile.readText() }.getOrDefault("")
             PluginEntry(
                 id = dir.name,
                 dir = dir,
                 info = info,
-                enabled = !File(dir, DISABLED_FLAG).exists()
+                enabled = !File(dir, DISABLED_FLAG).exists(),
+                hasSettingsPanel = detectSettingsPanel(mainText)
             )
         }
+    }
+
+    /**
+     * 扫描期判定插件有没有设置面板(按他的设计:安装/扫描时解析源码,
+     * 不靠运行时试探):定义了 openSettings 且源码里真建了弹窗/面板
+     * (Dialog / setContentView / showDialog / PopupWindow)才算有;
+     * 只弹一句 toast 的(防撤回那种)不算,管理页不给它设置按钮。
+     */
+    private fun detectSettingsPanel(mainText: String): Boolean {
+        if (!Regex("""openSettings\s*\(""").containsMatchIn(mainText)) return false
+        return listOf("Dialog", "setContentView", "showDialog", "PopupWindow")
+            .any { mainText.contains(it) }
     }
 
     /** 启停:以 disabled.flag 文件存在与否为准(同 WeKit JavaScriptingHook 的做法)。 */

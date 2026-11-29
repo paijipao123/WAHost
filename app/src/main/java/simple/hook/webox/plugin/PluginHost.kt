@@ -280,14 +280,6 @@ object PluginHost {
         return invokeCallback(loaded, "openSettings", emptyArray(), emptyArray())
     }
 
-    /** 插件是否定义了 openSettings(管理弹窗据此决定是否显示「设置」按钮)。 */
-    fun hasOpenSettings(id: String): Boolean {
-        val loaded = plugins[id] ?: return false
-        return runCatching {
-            loaded.interpreter.nameSpace.getMethod("openSettings", emptyArray<Class<*>>()) != null
-        }.getOrDefault(false)
-    }
-
     /**
      * 供 ApiBridge 的 Java 侧监听器回调插件方法(插件 UI 的点击等事件):
      * 走与 openSettings 相同的健康路径(method.invoke 带真 interpreter)。
