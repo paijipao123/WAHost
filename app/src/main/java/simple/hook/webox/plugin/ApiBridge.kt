@@ -205,6 +205,15 @@ class ApiBridge(
     // ===== 插件目录文件(第九批:只许插件读写自己目录内) =====
 
     /** getPluginDir():本插件目录的绝对路径。 */
+    /**
+     * 打开本插件自己的整页界面(onCreatePage 定义的那个)。
+     * 双模式约定:小插件只写 openSettings 小面板;大插件写
+     * onCreatePage 整页;两者都写时点「设置」先开小面板,面板里
+     * 调本函数跳整页(调用前先关掉自己的面板弹窗,窗口层级在
+     * 整页之上会盖住它)。
+     */
+    fun openMyPage(): Boolean = PluginHost.openPluginPage(pluginId)
+
     fun getPluginDir(): String = pluginDir.absolutePath
 
     /**

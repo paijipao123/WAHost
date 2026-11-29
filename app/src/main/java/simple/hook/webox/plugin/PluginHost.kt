@@ -95,6 +95,17 @@ object PluginHost {
         return if (activity.isFinishing || activity.isDestroyed) null else activity
     }
 
+    // ---- 插件整页打开通道(双模式:小面板 / 整页) ----
+    // 整页的宿主 UI 在 SettingsInjector 里,它挂载时把打开函数注册
+    // 进来;插件侧经 ApiBridge.openMyPage() 调到这里,实现"面板里
+    // 点按钮跳整页"(插件自己决定何时升级到整页)。
+    @Volatile
+    var pageOpener: ((String) -> Boolean)? = null
+
+    /** 打开指定插件的整页界面;宿主 UI 未就绪/插件没整页返回 false。 */
+    fun openPluginPage(id: String): Boolean =
+        runCatching { pageOpener?.invoke(id) ?: false }.getOrDefault(false)
+
     // ---- 插件加载线程 ----
     /**
      * 插件加载/卸载专用单线程:eval + onLoad/onUnload 全部在这里串行执行。
@@ -1159,6 +1170,7 @@ object PluginHost {
         getChatroomInfo(g) { return __webox.getChatroomInfo(g); }
         getSnsList(n) { return __webox.getSnsList(n.intValue()); }
         getSnsById(m) { return __webox.getSnsById(Long.parseLong(String.valueOf(m))); }
+        openMyPage() { return __webox.openMyPage(); }
         getPluginDir() { return __webox.getPluginDir(); }
         readPluginFile(n) { return __webox.readPluginFile(n); }
         writePluginFile(n, t) { return __webox.writePluginFile(n, t); }

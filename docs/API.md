@@ -44,7 +44,7 @@ updateTime = 20261129
 | `onBindChatItem(view, msgInfoBean)` | 聊天气泡 View 绑定时(主线程,回调里别干重活) |
 | `onBindConversationItem(view, conversationBean)` | 主页会话列表行绑定时(第九批 G,主线程轻量,见 §4 界面美化回调) |
 | `onProfilePage(view)` | 「我」页根视图创建完成时(第九批 G) |
-| `onCreatePage()` / `buildPage(container)` | 插件整页界面(第九批 H):点管理页「设置」时宿主优先请它建整页,见 §4 插件整页界面 |
+| `onCreatePage()` / `buildPage(container)` | 插件整页界面(第九批 H):双模式分流见 §4 插件整页界面;面板里可调 `openMyPage()` 跳整页 |
 | `onCreateChatItemMenu(...)` / `onCreateConversationItemMenu(...)` / `onCreateHomePopMenu(...)` | 长按菜单注入,配合 `addChatItemMenuItem` 等 |
 
 ## 3. 配置存储
@@ -221,17 +221,20 @@ void buildPage(android.view.ViewGroup container) {
 }
 ```
 
-宿主行为:管理页点「设置」时,扫描期判定插件声明了页面方法
-(源码含 `onCreatePage(`/`buildPage(` 定义,与设置按钮的显示
-判定同源)就优先打开宿主托管页——大号液态玻璃 Dialog(标题栏
-显示插件名 + 关闭按钮,内容区约 92%×85% 屏),把插件返回的
-View 嵌入;**构建失败/返回空时自动回退** `openSettings()` 面板。
-页面里调参、存 config 全归插件(照常用 `getString/putString`
-等),宿主不干涉内容。红线同面板:点击用 `setClick(view, "方法名")`,
+宿主行为(**双模式**,插件按体量自选):管理页点「设置」时——
+只写了 `openSettings()` 的开**小面板**(小插件);只写了页面
+方法的直接开**整页**(大插件);两者都写时先开小面板,面板里
+调 `openMyPage()` 跳整页(跳转前先关掉自己的面板弹窗,不然
+弹窗窗口会盖在整页上面)。整页是真页面:宿主把页面根视图挂到
+当前 Activity 内容根上全屏覆盖,顶部标题栏(← 返回 + 插件名),
+右侧滑入动画,系统返回键可退,关页自动回到插件管理。任一路
+构建失败/返回空自动落到另一路,两路都失败才提示。页面里调
+参、存 config 全归插件(照常用 `getString/putString` 等),
+宿主不干涉内容。红线同面板:点击用 `setClick(view, "方法名")`,
 禁止 `(Listener) this`;颜色用 `Color.argb()`;配色可先问
 `isNightMode()`。内置演示:ChatTimeTag 的设置页已抽成
 `buildSettingsView(ctx)`,`openSettings()` 与 `onCreatePage()`
-共用同一套控件。
+共用同一套控件,小面板底部有「整页界面 →」按钮演示跳转。
 
 ## 5. 数据 Bean
 

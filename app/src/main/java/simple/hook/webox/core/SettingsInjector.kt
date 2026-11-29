@@ -65,6 +65,18 @@ object SettingsInjector {
 
     fun hook(classLoader: ClassLoader) {
         if (!bound.compareAndSet(false, true)) return
+        // 插件整页打开通道:插件经 openMyPage() 跳自己的整页时,
+        // PluginHost 转到这里(需要 Activity 锚点 + 扫描条目)。
+        PluginHost.pageOpener = { id ->
+            val activity = PluginHost.uiHostActivity()
+            if (activity == null) {
+                false
+            } else {
+                val target = PluginScanner.scan()
+                    .firstOrNull { it.id == id && it.hasPageMethod }
+                target != null && showPluginPage(activity, target)
+            }
+        }
         runCatching {
             XposedHelpers.findClass(CLS_MAIN_SETTINGS_UI, classLoader)
             val clsMMActivity = XposedHelpers.findClass(CLS_MM_ACTIVITY, classLoader)
@@ -284,16 +296,26 @@ object SettingsInjector {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { marginEnd = dp(10) }
                     setOnClickListener {
-                        // 整页界面优先(第九批 H):插件声明了 onCreatePage/
-                        // buildPage 时打开宿主托管的整页界面,构建失败/
-                        // 返回空再回退插件自己的 openSettings 面板。
+                        // 双模式分流:插件写了 openSettings 就先开小面板
+                        // (小插件的归宿;面板里可调 openMyPage() 跳整页);
+                        // 只写了 onCreatePage/buildPage 的直接开整页
+                        // (大插件的归宿)。任一路失败自动落到另一路,
+                        // 两路都失败才提示。
                         Logger.i(
                             "SettingsInjector: 设置点击 ${entry.id} " +
-                                "hasPage=${entry.hasPageMethod} hasPanel=${entry.hasSettingsPanel}"
+                                "hasPage=${entry.hasPageMethod} " +
+                                "hasOpenSettings=${entry.hasOpenSettings}"
                         )
-                        if (entry.hasPageMethod && showPluginPage(ctx, entry)) {
-                            // 整页界面已打开
-                        } else if (!PluginHost.openSettings(entry.id)) {
+                        val opened = if (entry.hasOpenSettings) {
+                            PluginHost.openSettings(entry.id) ||
+                                (entry.hasPageMethod && showPluginPage(ctx, entry))
+                        } else if (entry.hasPageMethod) {
+                            showPluginPage(ctx, entry) ||
+                                PluginHost.openSettings(entry.id)
+                        } else {
+                            PluginHost.openSettings(entry.id)
+                        }
+                        if (!opened) {
                             Toast.makeText(ctx, "设置面板打开失败", Toast.LENGTH_SHORT).show()
                         }
                     }

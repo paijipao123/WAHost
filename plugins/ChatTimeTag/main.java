@@ -212,6 +212,8 @@ void onLoad() {
 }
 
 // 设置面板控件(脚本级字段,onClick 里按身份分发)
+settingsDlg = null;
+
 android.widget.Button fmtBtnField = null;
 android.widget.Button sizeBtnField = null;
 android.widget.EditText sizeInputField = null;
@@ -349,11 +351,18 @@ void openSettings() {
             return;
         }
         android.view.View layout = buildSettingsView(ctx);
+        // 双模式演示:小面板底部加一个「整页界面 →」按钮,点了关掉
+        // 本面板再调 openMyPage() 跳宿主整页(面板弹窗的窗口层级
+        // 在整页之上,不先关会盖住整页)。
+        android.widget.Button pageBtn = stylePanelButton(ctx, "整页界面 →");
+        setClick(pageBtn, "onPageJumpClick");
+        ((android.widget.LinearLayout) layout).addView(pageBtn);
 
         // 不用 AlertDialog:它的系统外框自带内边距与最小宽度,
         // 宽度不可控(真机实证面板被撑满屏)。改用裸 Dialog +
         // setContentView,宽度按当前窗口自适应(宿主管理弹窗同法)。
         android.app.Dialog dlg = new android.app.Dialog(ctx);
+        settingsDlg = dlg;
         dlg.setContentView(layout, new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         dlg.show();
@@ -392,10 +401,19 @@ void openSettings() {
     }
 }
 
-// 整页界面(第九批 H):宿主点「设置」时优先调本方法构建整页,
-// 宿主提供大号液态玻璃容器(标题栏显示插件名 + 关闭按钮),
-// 内容与 openSettings 面板共用 buildSettingsView;宿主侧构建
-// 失败/返回空时会回退 openSettings 路径。
+// 「整页界面 →」按钮(宿主 setClick 约定,方法名回调):先关掉
+// 小面板,再请宿主打开本插件的整页界面。
+void onPageJumpClick() {
+    try {
+        if (settingsDlg != null) settingsDlg.dismiss();
+    } catch (Throwable e) {}
+    openMyPage();
+}
+
+// 整页界面(第九批 H):插件只写 onCreatePage 时点「设置」直接开
+// 整页;与 openSettings 并存时先开小面板,面板里调 openMyPage()
+// 跳过来。宿主提供全屏真页面(标题栏显示插件名 + 返回),
+// 内容与 openSettings 面板共用 buildSettingsView。
 android.view.View onCreatePage() {
     try {
         android.app.Activity ctx = getTopActivity();

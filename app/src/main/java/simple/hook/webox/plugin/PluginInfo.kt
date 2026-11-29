@@ -55,7 +55,9 @@ data class PluginEntry(
     /** 扫描期源码解析结果:插件是否带真正的设置面板(见 PluginScanner.detectSettingsPanel)。 */
     val hasSettingsPanel: Boolean = false,
     /** 扫描期源码解析结果:插件是否声明了整页界面(onCreatePage/buildPage,第九批 H)。 */
-    val hasPageMethod: Boolean = false
+    val hasPageMethod: Boolean = false,
+    /** 扫描期源码解析结果:插件是否定义了 openSettings 小面板(双模式分流用)。 */
+    val hasOpenSettings: Boolean = false
 )
 
 object PluginScanner {
@@ -163,7 +165,8 @@ object PluginScanner {
                 info = info,
                 enabled = !File(dir, DISABLED_FLAG).exists(),
                 hasSettingsPanel = detectSettingsPanel(mainText),
-                hasPageMethod = detectPageMethod(mainText)
+                hasPageMethod = detectPageMethod(mainText),
+                hasOpenSettings = detectOpenSettings(mainText)
             )
         }
     }
@@ -187,6 +190,11 @@ object PluginScanner {
      */
     private fun detectSettingsPanel(mainText: String): Boolean {
         if (detectPageMethod(mainText)) return true
+        return detectOpenSettings(mainText)
+    }
+
+    /** openSettings 小面板判定:有 openSettings 定义且源码里真搭了 UI。 */
+    private fun detectOpenSettings(mainText: String): Boolean {
         if (!Regex("""openSettings\s*\(""").containsMatchIn(mainText)) return false
         return listOf("Dialog", "setContentView", "showDialog", "PopupWindow")
             .any { mainText.contains(it) }
