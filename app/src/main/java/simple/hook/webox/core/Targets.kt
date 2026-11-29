@@ -3,6 +3,7 @@ package simple.hook.webox.core
 import android.app.Activity
 import android.content.Context
 import android.content.DialogInterface
+import android.view.View
 import java.lang.reflect.Constructor
 import java.lang.reflect.Field
 import java.lang.reflect.Method
@@ -285,6 +286,17 @@ object Targets {
         private set
     /** 聊天数据适配器类(ChattingDataAdapterV3;绑定方法 thisObject 上按此类型取字段,调其 getItem(位置) 得 MsgInfo 实例)。 */
     var chattingDataAdapterClass: Class<*>? = null
+        private set
+
+    // 会话列表条目绑定(第九批 G,定位移植 WeKit
+    // WeConversationListViewApi;挂载与分发在
+    // WeChatConversationItemHooks,回调分发在
+    // PluginHost.dispatchBindConversationItem)
+    /** 会话列表绑定方法(ListView 路径:MvvmConversationAdapter 的 getView(int, View, ViewGroup),旧 ConversationWithCacheAdapter 兜底;hookAfter 取 result=条目根 View、args[0]=位置)。 */
+    var conversationGetViewMethod: Method? = null
+        private set
+    /** 会话列表绑定方法(RecyclerView 路径:ConversationRecyclerAdapter 的绑定方法,参数 (holder, ?, int, int, boolean, List);hookAfter 取 args[0]=holder、args[2]=位置)。 */
+    var conversationRecyclerBindMethod: Method? = null
         private set
 
     // 红包领取页(第八批红包面,定位移植 WeKit AutoOpenRedPackets 的
@@ -1622,6 +1634,88 @@ object Targets {
                     "(候选 ${candidates.size} 个)"
             )
         }.onFailure { Logger.w("Targets: 聊天条目绑定方法定位失败: $it") }
+
+        // ---- 会话列表条目绑定方法(第九批 G) ----
+        // 依据:WeKit WeConversationListViewApi ——
+        //   MVVM 路径(现行):methodMvvmGetView,声明类以等值串
+        //   ("MicroMsg.ConversationAdapter.MvvmConversationAdapter",
+        //   "Get Item duplicated: positionMaps: %s username [%s, %d] Map: %s datas: %d")
+        //   圈定,方法为 getView(int, View, ViewGroup): View;
+        //   hookAfter:row=result、conversation=adapter.getItem(args[0])。
+        //   旧路径(WeKit 侧 allowFailure):ConversationWithCacheAdapter
+        //   同串(包限 com.tencent.mm.ui.conversation)同形态,作兜底。
+        //   RecyclerView 路径(8.0.78 起可选架构):适配器类等值串
+        //   ("MicroMsg.ConversationRecyclerAdapter", "loadFirstPage size:"),
+        //   绑定方法参数 (holder, ?, int, int, boolean, List)、返回 void、
+        //   等值串 "GROUP_KEY_TOP"(WeKit methodRecyclerConversationBind)。
+        // 置信度:中高(WeKit 同串同形态;其 dex-test 门只到 8.0.78,
+        //   8.0.80 待真机复核;两条路径任一命中即可用,全灭时
+        //   onBindConversationItem 静默不可用并打日志)。
+        runCatching {
+            val duplicated =
+                "Get Item duplicated: positionMaps: %s username [%s, %d] Map: %s datas: %d"
+            fun getViewOf(className: String?): Method? {
+                if (className == null) return null
+                val cls = runCatching { loader.loadClass(className) }.getOrNull() ?: return null
+                return Reflect.allMethods(cls).firstOrNull { m ->
+                    m.name == "getView" && m.parameterCount == 3 &&
+                        (m.parameterTypes[0] == Int::class.javaPrimitiveType ||
+                            m.parameterTypes[0] == Int::class.java) &&
+                        View::class.java.isAssignableFrom(m.parameterTypes[1]) &&
+                        m.parameterTypes[2].name == "android.view.ViewGroup" &&
+                        View::class.java.isAssignableFrom(m.returnType)
+                }
+            }
+            val mvvmName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf(
+                    "MicroMsg.ConversationAdapter.MvvmConversationAdapter", duplicated
+                )
+            )
+            conversationGetViewMethod = getViewOf(mvvmName)
+            if (conversationGetViewMethod == null) {
+                val legacyName = resolver.findClassName(
+                    strings = emptySet(),
+                    onlyPackages = listOf("com.tencent.mm.ui.conversation"),
+                    eqStrings = setOf("MicroMsg.ConversationWithCacheAdapter", duplicated)
+                )
+                conversationGetViewMethod = getViewOf(legacyName)
+                Logger.i("Targets: 会话列表旧适配器类=$legacyName")
+            }
+            Logger.i(
+                "Targets: 会话列表绑定方法(ListView)=$conversationGetViewMethod" +
+                    "(MVVM 类=$mvvmName)"
+            )
+        }.onFailure { Logger.w("Targets: 会话列表绑定方法(ListView)定位失败: $it") }
+
+        runCatching {
+            val recyclerName = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("MicroMsg.ConversationRecyclerAdapter", "loadFirstPage size:")
+            )
+            val candidates = resolver.findMethods(
+                loader,
+                strings = emptySet(),
+                paramCount = 6,
+                returnTypeName = "void",
+                eqStrings = setOf("GROUP_KEY_TOP")
+            ).filter { m ->
+                val p = m.parameterTypes
+                p.size == 6 &&
+                    (p[2] == Int::class.javaPrimitiveType || p[2] == Int::class.java) &&
+                    (p[3] == Int::class.javaPrimitiveType || p[3] == Int::class.java) &&
+                    (p[4] == Boolean::class.javaPrimitiveType ||
+                        p[4] == Boolean::class.java) &&
+                    p[5].name == "java.util.List"
+            }
+            conversationRecyclerBindMethod =
+                candidates.firstOrNull { it.declaringClass.name == recyclerName }
+                    ?: candidates.firstOrNull()
+            Logger.i(
+                "Targets: 会话列表绑定方法(RecyclerView)=$conversationRecyclerBindMethod" +
+                    "(适配器类=$recyclerName,候选 ${candidates.size} 个)"
+            )
+        }.onFailure { Logger.w("Targets: 会话列表绑定方法(RecyclerView)定位失败: $it") }
 
         // ---- 红包领取页类(第八批) ----
         // 依据:WeKit AutoOpenRedPackets.classLuckyMoneyNotHookReceiveUI

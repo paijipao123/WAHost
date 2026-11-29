@@ -66,6 +66,14 @@ object PluginHost {
          */
         @Volatile
         var bindChatItemDeclared: Boolean? = null
+
+        /** 该插件是否声明了 onBindConversationItem(第九批 G,探测/缓存同上)。 */
+        @Volatile
+        var bindConversationItemDeclared: Boolean? = null
+
+        /** 该插件是否声明了 onProfilePage(第九批 G,探测/缓存同上)。 */
+        @Volatile
+        var profilePageDeclared: Boolean? = null
     }
 
     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
@@ -496,6 +504,156 @@ object PluginHost {
                 }
             }
         }
+    }
+
+    // ---- 界面美化回调分发(第九批 G:onBindConversationItem / onProfilePage) ----
+    /*
+     * 与 onBindChatItem 同模型:先探测后分发(挂载层快速路径)、
+     * 不走 dispatchLock、异常按插件节流打日志。签名形态与
+     * dispatchHandleMsg 同序:先 (Object, ...) 再具体类型。
+     * onBindSnsItem(朋友圈条目绑定)未实现:SNS 时间线适配器的
+     * 绑定方法在 WeKit/WeChatKit 里均无定位证据(WeKit 的朋友圈
+     * 条目处理都从其他 hook 拿到的 View 里反解 SnsInfo,从不挂
+     * 适配器绑定点),不硬凑。
+     */
+
+    /** 命名空间里是否声明了指定签名组中的任一形态(绑定回调探测共用)。 */
+    private fun declaresAny(
+        loaded: LoadedPlugin,
+        name: String,
+        signatures: List<Array<Class<*>>>
+    ): Boolean = runCatching {
+        val ns = loaded.interpreter.nameSpace
+        signatures.any { ns.getMethod(name, it) != null }
+    }.getOrDefault(false)
+
+    /** 绑定类回调的实际分发:找到首个命中的签名 invoke,失败节流打日志。 */
+    private fun dispatchBindCallback(
+        loaded: LoadedPlugin,
+        name: String,
+        signatures: List<Array<Class<*>>>,
+        args: Array<Any?>
+    ) {
+        runCatching {
+            val ns = loaded.interpreter.nameSpace
+            val method = signatures.firstNotNullOfOrNull { ns.getMethod(name, it) }
+                ?: return
+            method.invoke(args, loaded.interpreter)
+        }.onFailure {
+            val counter = bindFailCounts.getOrPut(loaded.entry.id) {
+                java.util.concurrent.atomic.AtomicLong(0)
+            }
+            val n = counter.incrementAndGet()
+            if (n == 1L || n % 100L == 0L) {
+                Logger.e("PluginHost: 插件 ${loaded.entry.id} 回调 $name 执行失败(第 $n 次)", it)
+            }
+        }
+    }
+
+    private val bindConversationSignatures: List<Array<Class<*>>> = listOf(
+        arrayOf<Class<*>>(Any::class.java, Any::class.java),
+        arrayOf<Class<*>>(android.view.View::class.java, ConversationBean::class.java)
+    )
+
+    private fun declaresBindConversationItem(loaded: LoadedPlugin): Boolean {
+        loaded.bindConversationItemDeclared?.let { return it }
+        val declared = declaresAny(loaded, "onBindConversationItem", bindConversationSignatures)
+        loaded.bindConversationItemDeclared = declared
+        return declared
+    }
+
+    /** 是否有任一已加载插件声明了 onBindConversationItem(挂载层快速路径)。 */
+    fun hasBindConversationItemListeners(): Boolean {
+        if (plugins.isEmpty()) return false
+        return plugins.values.any { declaresBindConversationItem(it) }
+    }
+
+    /** 分发 onBindConversationItem(view, conversationBean):只发给声明了的插件。 */
+    fun dispatchBindConversationItem(view: android.view.View, bean: ConversationBean) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!declaresBindConversationItem(loaded)) return@forEach
+            dispatchBindCallback(
+                loaded, "onBindConversationItem", bindConversationSignatures, arrayOf(view, bean)
+            )
+        }
+    }
+
+    private val profilePageSignatures: List<Array<Class<*>>> = listOf(
+        arrayOf<Class<*>>(Any::class.java),
+        arrayOf<Class<*>>(android.view.View::class.java)
+    )
+
+    private fun declaresProfilePage(loaded: LoadedPlugin): Boolean {
+        loaded.profilePageDeclared?.let { return it }
+        val declared = declaresAny(loaded, "onProfilePage", profilePageSignatures)
+        loaded.profilePageDeclared = declared
+        return declared
+    }
+
+    /** 是否有任一已加载插件声明了 onProfilePage(挂载层快速路径)。 */
+    fun hasProfilePageListeners(): Boolean {
+        if (plugins.isEmpty()) return false
+        return plugins.values.any { declaresProfilePage(it) }
+    }
+
+    /** 分发 onProfilePage(view):只发给声明了的插件。 */
+    fun dispatchProfilePage(view: android.view.View) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!declaresProfilePage(loaded)) return@forEach
+            dispatchBindCallback(loaded, "onProfilePage", profilePageSignatures, arrayOf(view))
+        }
+    }
+
+    // ---- 插件整页界面托管(第九批 H) ----
+    /*
+     * 插件约定(二选一,onCreatePage 优先):
+     * - onCreatePage():插件自建整页 View 返回,宿主把它嵌入页面容器;
+     * - buildPage(container):宿主给一个空容器,插件往里加视图
+     *   (若方法本身返回 View 且容器仍为空,则用其返回值)。
+     * 调用走 dispatchLock(invokeCallbackWithResult,与 openSettings
+     * 同路径同线程——由设置页主线程调用,插件建 View 的线程正确)。
+     * 页面内容(调参/存 config)全归插件,宿主只提供容器与标题栏。
+     */
+
+    /** 插件是否声明了整页界面方法(onCreatePage / buildPage 任一)。 */
+    fun pluginHasPage(id: String): Boolean {
+        val loaded = plugins[id] ?: return false
+        return declaresAny(loaded, "onCreatePage", listOf(emptyArray<Class<*>>())) ||
+            declaresAny(
+                loaded, "buildPage",
+                listOf(
+                    arrayOf<Class<*>>(android.view.ViewGroup::class.java),
+                    arrayOf<Class<*>>(Any::class.java)
+                )
+            )
+    }
+
+    /**
+     * 请插件构建整页界面并嵌入 [container]:成功返回要展示的 View
+     * (onCreatePage 的返回值 / buildPage 的返回值 / 被插件填充的
+     * container 本身),失败/未声明/返回空时返回 null,调用方回退
+     * openSettings 路径。
+     */
+    fun createPluginPage(id: String, container: android.view.ViewGroup): android.view.View? {
+        val loaded = plugins[id] ?: return null
+        val created = invokeCallbackWithResult(
+            loaded, "onCreatePage", emptyArray(), emptyArray()
+        )
+        if (created is android.view.View) return created
+        // buildPage 只许调一次:先探测它声明的是哪种签名再 invoke,
+        // 两种签名都试一遍会在 void 形态下把页面建两遍(子视图翻倍)。
+        val pageSignatures = listOf(
+            arrayOf<Class<*>>(android.view.ViewGroup::class.java),
+            arrayOf<Class<*>>(Any::class.java)
+        )
+        val sig = pageSignatures.firstOrNull {
+            declaresAny(loaded, "buildPage", listOf(it))
+        } ?: return if (container.childCount > 0) container else null
+        val built = invokeCallbackWithResult(loaded, "buildPage", arrayOf(container), sig)
+        if (built is android.view.View) return built
+        return if (container.childCount > 0) container else null
     }
 
     // ---- 菜单回调分发(第五批 UI 家族) ----
@@ -981,6 +1139,23 @@ object PluginHost {
         getAndroidVersion() { return __webox.getAndroidVersion(); }
         getWeChatVersionName() { return __webox.getWeChatVersionName(); }
         openUrl(u) { return __webox.openUrl(u); }
+        // 第九批:系统/设备扩展 / 联系人全字段 / 群详情 / 朋友圈本地
+        // 查询(SnsInfo 独立库,连接靠 DbCapture 写事件截获)/ 插件
+        // 目录文件(限自己目录内,宿主做越界校验)
+        getBatteryLevel() { return __webox.getBatteryLevel(); }
+        isCharging() { return __webox.isCharging(); }
+        getNetworkType() { return __webox.getNetworkType(); }
+        isScreenOn() { return __webox.isScreenOn(); }
+        restartWeChat() { return __webox.restartWeChat(); }
+        openAppDetailSettings() { return __webox.openAppDetailSettings(); }
+        getContactInfo(w) { return __webox.getContactInfo(w); }
+        getChatroomInfo(g) { return __webox.getChatroomInfo(g); }
+        getSnsList(n) { return __webox.getSnsList(n.intValue()); }
+        getSnsById(m) { return __webox.getSnsById(Long.parseLong(String.valueOf(m))); }
+        getPluginDir() { return __webox.getPluginDir(); }
+        readPluginFile(n) { return __webox.readPluginFile(n); }
+        writePluginFile(n, t) { return __webox.writePluginFile(n, t); }
+        isNightMode() { return __webox.isNightMode(); }
     """.trimIndent()
 }
 

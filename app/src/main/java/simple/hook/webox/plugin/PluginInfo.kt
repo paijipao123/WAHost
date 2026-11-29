@@ -53,7 +53,9 @@ data class PluginEntry(
     val info: PluginInfo,
     val enabled: Boolean,
     /** 扫描期源码解析结果:插件是否带真正的设置面板(见 PluginScanner.detectSettingsPanel)。 */
-    val hasSettingsPanel: Boolean = false
+    val hasSettingsPanel: Boolean = false,
+    /** 扫描期源码解析结果:插件是否声明了整页界面(onCreatePage/buildPage,第九批 H)。 */
+    val hasPageMethod: Boolean = false
 )
 
 object PluginScanner {
@@ -160,18 +162,29 @@ object PluginScanner {
                 dir = dir,
                 info = info,
                 enabled = !File(dir, DISABLED_FLAG).exists(),
-                hasSettingsPanel = detectSettingsPanel(mainText)
+                hasSettingsPanel = detectSettingsPanel(mainText),
+                hasPageMethod = detectPageMethod(mainText)
             )
         }
     }
+
+    /** 整页界面方法定义(onCreatePage / buildPage,第九批 H 的插件约定)。 */
+    private val PAGE_METHOD_REGEX = Regex("""\b(onCreatePage|buildPage)\s*\("""")
+
+    /** 扫描期判定插件有没有整页界面:源码里有 onCreatePage/buildPage 定义即算。 */
+    private fun detectPageMethod(mainText: String): Boolean =
+        PAGE_METHOD_REGEX.containsMatchIn(mainText)
 
     /**
      * 扫描期判定插件有没有设置面板(按他的设计:安装/扫描时解析源码,
      * 不靠运行时试探):定义了 openSettings 且源码里真建了弹窗/面板
      * (Dialog / setContentView / showDialog / PopupWindow)才算有;
      * 只弹一句 toast 的(防撤回那种)不算,管理页不给它设置按钮。
+     * 第九批 H 起:声明了整页界面方法(onCreatePage/buildPage)也算
+     * 有设置界面——管理页点「设置」优先打开宿主托管的整页界面。
      */
     private fun detectSettingsPanel(mainText: String): Boolean {
+        if (detectPageMethod(mainText)) return true
         if (!Regex("""openSettings\s*\(""").containsMatchIn(mainText)) return false
         return listOf("Dialog", "setContentView", "showDialog", "PopupWindow")
             .any { mainText.contains(it) }

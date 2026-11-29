@@ -280,20 +280,10 @@ android.widget.Button stylePanelButton(android.app.Activity ctx, String text) {
     return b;
 }
 
-// 插件自己的设置面板:宿主只负责在点「设置」时调用本方法,
-// 面板样式与内容全由插件决定(WA 同名约定 openSettings)。
-// v10 换皮:深色半透明圆角面板 + 窗后高斯模糊(API 31+),
-// 按钮自绘圆角,不再用原生灰按钮。点击监听走宿主 setClick
-// (Java 侧监听器回调脚本方法),别用 (View.OnClickListener) this,
-// 那条路在 Android 上一赋值就 NPE 闪退。
-void openSettings() {
-    try {
-        android.app.Activity ctx = getTopActivity();
-        if (ctx == null) {
-            toast("当前没有可用界面,进微信设置页再试");
-            return;
-        }
-        LinearLayout layout = new LinearLayout(ctx);
+// 设置界面内容构建(openSettings 面板与 onCreatePage 整页共用
+// 同一套控件,两条路看到的设置项一致)。
+android.view.View buildSettingsView(android.app.Activity ctx) {
+    LinearLayout layout = new LinearLayout(ctx);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(52, 44, 52, 30);
         layout.setBackground(roundRect(Color.argb(178, 44, 44, 50), 64f));
@@ -342,6 +332,24 @@ void openSettings() {
         setClick(sizeBtnField, "onSizeClick");
         layout.addView(sizeBtnField);
 
+        return layout;
+}
+
+// 插件自己的设置面板:宿主只负责在点「设置」时调用本方法,
+// 面板样式与内容全由插件决定(WA 同名约定 openSettings)。
+// v10 换皮:深色半透明圆角面板 + 窗后高斯模糊(API 31+),
+// 按钮自绘圆角,不再用原生灰按钮。点击监听走宿主 setClick
+// (Java 侧监听器回调脚本方法),别用 (View.OnClickListener) this,
+// 那条路在 Android 上一赋值就 NPE 闪退。
+void openSettings() {
+    try {
+        android.app.Activity ctx = getTopActivity();
+        if (ctx == null) {
+            toast("当前没有可用界面,进微信设置页再试");
+            return;
+        }
+        android.view.View layout = buildSettingsView(ctx);
+
         // 不用 AlertDialog:它的系统外框自带内边距与最小宽度,
         // 宽度不可控(真机实证面板被撑满屏)。改用裸 Dialog +
         // setContentView,宽度按当前窗口自适应(宿主管理弹窗同法)。
@@ -381,5 +389,20 @@ void openSettings() {
         } catch (Throwable e) {}
     } catch (Throwable t) {
         log("ChatTimeTag: 设置面板异常: " + t);
+    }
+}
+
+// 整页界面(第九批 H):宿主点「设置」时优先调本方法构建整页,
+// 宿主提供大号液态玻璃容器(标题栏显示插件名 + 关闭按钮),
+// 内容与 openSettings 面板共用 buildSettingsView;宿主侧构建
+// 失败/返回空时会回退 openSettings 路径。
+android.view.View onCreatePage() {
+    try {
+        android.app.Activity ctx = getTopActivity();
+        if (ctx == null) return null;
+        return buildSettingsView(ctx);
+    } catch (Throwable t) {
+        log("ChatTimeTag: 整页界面异常: " + t);
+        return null;
     }
 }

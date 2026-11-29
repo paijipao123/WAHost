@@ -57,6 +57,25 @@
 //   getInputText / setInputText —— 读当前输入框再把原值写回
 //        (无害往返),不在聊天页时读到空串属正常
 //   getCurrentTalker —— getTargetTalker 别名,只打日志
+// 第九批(系统/联系人/群/朋友圈/插件文件):
+//   getBatteryLevel / isCharging / getNetworkType / isScreenOn
+//        —— 只读直调打值
+//   restartWeChat —— 绝不调用(会真的杀掉微信进程);
+//   openAppDetailSettings —— 绝不调用(会真的跳系统设置页)
+//   getContactInfo / getChatroomInfo —— 只读直调(样本=filehelper
+//        与群列表首项),空参应返回 null
+//   getSnsList / getSnsById —— 只读直调;SNS 库连接未捕获时
+//        getSnsList 返回空列表属正常(先打开一次朋友圈让微信
+//        写 SnsInfo 后重启微信再看),getSnsById(0) 应为 null
+//   getPluginDir / writePluginFile / readPluginFile —— 只写自己
+//        目录内的 smoke_b9.txt 再读回校验;../info.prop 越界读
+//        应被宿主拒绝返回空串
+// 第九批 G(界面美化回调):
+//   onBindConversationItem(view, conversationBean) —— 只统计
+//        触发次数并打前 3 次日志,绝不修改 view;真机手测:回微信
+//        主页滚动会话列表,日志里应有触发行
+//   onProfilePage(view) —— 同上,只计数;真机手测:切到「我」页,
+//        日志里应有触发行
 // 第七批(聊天界面家族):
 //   onBindChatItem(view, msgInfoBean) —— 只统计触发次数并打前
 //        3 次日志,绝不修改 view(条目装饰效果由 ChatTimeTag
@@ -570,6 +589,35 @@ void runSmokeTests() {
         log("ApiSmokeTest: batch8 FAIL " + e);
     }
 
+    // ---- 第九批:系统/设备 + 联系人全字段 + 群详情 + 朋友圈查询 + 插件文件 ----
+    // 全部只读/校验:restartWeChat 绝不真调(会杀微信进程),
+    // openAppDetailSettings 绝不真调(会真的跳系统设置页);
+    // writePluginFile 只写自己目录内的 smoke_b9.txt(无害)。
+    try {
+        log("ApiSmokeTest: getBatteryLevel -> " + getBatteryLevel());
+        log("ApiSmokeTest: isCharging -> " + isCharging());
+        log("ApiSmokeTest: getNetworkType -> " + getNetworkType());
+        log("ApiSmokeTest: isScreenOn -> " + isScreenOn());
+        log("ApiSmokeTest: getContactInfo(filehelper) -> " + getContactInfo("filehelper"));
+        log("ApiSmokeTest: getContactInfo(empty) -> " + getContactInfo("") + " (期望 null)");
+        if (smokeGroups != null && smokeGroups.size() > 0) {
+            GroupInfo g9 = (GroupInfo) smokeGroups.get(0);
+            log("ApiSmokeTest: getChatroomInfo -> " + getChatroomInfo(g9.getRoomId()));
+        } else {
+            log("ApiSmokeTest: getChatroomInfo 跳过(群列表为空)");
+        }
+        log("ApiSmokeTest: getChatroomInfo(empty) -> " + getChatroomInfo("") + " (期望 null)");
+        log("ApiSmokeTest: getSnsList size -> " + getSnsList(3).size() + " (SNS 连接未捕获时为 0 属正常,先打开一次朋友圈再看)");
+        log("ApiSmokeTest: getSnsById(0) -> " + getSnsById(0L) + " (期望 null)");
+        log("ApiSmokeTest: getPluginDir -> " + getPluginDir());
+        boolean wOk = writePluginFile("smoke_b9.txt", "webox-b9");
+        String rBack = readPluginFile("smoke_b9.txt");
+        log("ApiSmokeTest: pluginFile write -> " + wOk + " read -> " + rBack + " (期望 true / webox-b9)");
+        log("ApiSmokeTest: readPluginFile(../info.prop) -> '" + readPluginFile("../info.prop") + "' (期望空串:越界拒绝)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch9 FAIL " + e);
+    }
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");
@@ -589,6 +637,31 @@ void onBindChatItem(Object view, Object msgInfoBean) {
     if (bindChatItemCount <= 3) {
         log("ApiSmokeTest: onBindChatItem 触发 #" + bindChatItemCount
             + " talker=" + msgInfoBean.getTalker() + " msgId=" + msgInfoBean.getMsgId());
+    }
+}
+
+// ---- 第九批 G:会话列表条目绑定 + 个人页回调(宿主分发) ----
+// 与 onBindChatItem 同契约:只统计触发次数、打前 3 次日志,
+// 绝不修改 view。
+
+int bindConversationItemCount = 0;
+
+void onBindConversationItem(Object view, Object conversationBean) {
+    bindConversationItemCount++;
+    if (bindConversationItemCount <= 3) {
+        log("ApiSmokeTest: onBindConversationItem 触发 #" + bindConversationItemCount
+            + " username=" + conversationBean.getUsername()
+            + " unread=" + conversationBean.getUnReadCount());
+    }
+}
+
+int profilePageCount = 0;
+
+void onProfilePage(Object view) {
+    profilePageCount++;
+    if (profilePageCount <= 3) {
+        log("ApiSmokeTest: onProfilePage 触发 #" + profilePageCount
+            + " view=" + (view == null ? "null" : view.getClass().getName()));
     }
 }
 

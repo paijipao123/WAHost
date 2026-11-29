@@ -852,6 +852,104 @@ object WeChatContacts {
         }
     }
 
+    // ===== 第九批:联系人全字段 / 群详情 =====
+
+    /**
+     * 单个联系人全字段(rcontact + img_flag 一次查回):列口径取两处
+     * 实证——本工程既有查询(username/alias/conRemark/nickname/type/
+     * verifyFlag/contactLabelIds)+ WeKit WeDatabaseApi.CONTACT_FIELDS
+     * 的 pyInitial/quanPin/encryptUsername。查不到返回 null;列与当前
+     * 微信版本对不上时 rawQueryOrThrow 抛真实异常,打日志后返回 null。
+     */
+    fun getContactInfo(wxid: String): Map<String, Any?>? {
+        if (wxid.isEmpty()) return null
+        val sql = """
+            SELECT r.username AS username, r.alias AS alias, r.conRemark AS conRemark,
+                   r.nickname AS nickname, r.pyInitial AS pyInitial, r.quanPin AS quanPin,
+                   r.encryptUsername AS encryptUsername, r.type AS type,
+                   r.verifyFlag AS verifyFlag, r.contactLabelIds AS contactLabelIds,
+                   i.reserved1 AS avatarBig, i.reserved2 AS avatarSmall
+            FROM rcontact r
+            LEFT JOIN img_flag i ON r.username = i.username
+            WHERE r.username = ?
+        """.trimIndent()
+        return try {
+            timedQuery("getContactInfo", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        null
+                    } else {
+                        val item = LinkedHashMap<String, Any?>()
+                        item["wxid"] = c.str(c.getColumnIndex("username"))
+                        item["alias"] = c.str(c.getColumnIndex("alias"))
+                        item["nickname"] = c.str(c.getColumnIndex("nickname"))
+                        item["remark"] = c.str(c.getColumnIndex("conRemark"))
+                        item["pyInitial"] = c.str(c.getColumnIndex("pyInitial"))
+                        item["quanPin"] = c.str(c.getColumnIndex("quanPin"))
+                        item["encryptUsername"] = c.str(c.getColumnIndex("encryptUsername"))
+                        val iType = c.getColumnIndex("type")
+                        item["type"] = if (iType >= 0) c.getInt(iType) else 0
+                        val iVerify = c.getColumnIndex("verifyFlag")
+                        item["verifyFlag"] = if (iVerify >= 0) c.getInt(iVerify) else 0
+                        item["labelIds"] = c.str(c.getColumnIndex("contactLabelIds"))
+                        item["avatarUrl"] = c.str(c.getColumnIndex("avatarSmall"))
+                        item["avatarUrlBig"] = c.str(c.getColumnIndex("avatarBig"))
+                        item
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getContactInfo 查询失败 wxid=$wxid: ${DbCapture.describe(e)}")
+            null
+        }
+    }
+
+    /**
+     * 群详情:群主/公告走 chatroom 表(roomowner / chatroomnotice /
+     * chatroomnoticePublishTime / chatroomnoticeEditor——SQL 同 WeKit
+     * me.hd.wauxv.data.bean.info.GroupData 的构造查询),群名 join
+     * rcontact.nickname,人数取 memberCount 列(本工程既有口径)。
+     * 查不到群返回 null。
+     */
+    fun getChatroomInfo(roomId: String): Map<String, Any?>? {
+        if (roomId.isEmpty()) return null
+        val sql = """
+            SELECT cr.roomowner AS roomowner, cr.chatroomnotice AS chatroomnotice,
+                   cr.chatroomnoticePublishTime AS noticeTime,
+                   cr.chatroomnoticeEditor AS noticeEditor,
+                   cr.memberCount AS memberCount, r.nickname AS nickname
+            FROM chatroom cr
+            LEFT JOIN rcontact r ON r.username = cr.chatroomname
+            WHERE cr.chatroomname = ?
+        """.trimIndent()
+        return try {
+            timedQuery("getChatroomInfo", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(roomId))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        null
+                    } else {
+                        val item = LinkedHashMap<String, Any?>()
+                        item["roomId"] = roomId
+                        item["name"] = c.str(c.getColumnIndex("nickname"))
+                        item["owner"] = c.str(c.getColumnIndex("roomowner"))
+                        val iCount = c.getColumnIndex("memberCount")
+                        item["memberCount"] = if (iCount >= 0) c.getInt(iCount) else 0
+                        item["notice"] = c.str(c.getColumnIndex("chatroomnotice"))
+                        item["noticeEditor"] = c.str(c.getColumnIndex("noticeEditor"))
+                        val iTime = c.getColumnIndex("noticeTime")
+                        item["noticeTime"] = if (iTime >= 0) c.getLong(iTime) else 0L
+                        item
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getChatroomInfo 查询失败 roomId=$roomId: ${DbCapture.describe(e)}")
+            null
+        }
+    }
+
     /** 从 XML 里取属性或标签值(同 DbCapture 的好友申请解析口径)。 */
     private fun xmlAttrOrTag(xml: String, name: String): String {
         Regex("$name\\s*=\\s*\"([^\"]*)\"").find(xml)?.let { return it.groupValues[1] }

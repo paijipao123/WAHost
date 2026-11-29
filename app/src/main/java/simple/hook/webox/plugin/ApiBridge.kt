@@ -24,6 +24,7 @@ import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.WeChatContacts
 import simple.hook.webox.core.WeChatConversationState
 import simple.hook.webox.core.WeChatRedPacket
+import simple.hook.webox.core.WeChatSnsQuery
 import simple.hook.webox.core.WeChatSystemExt
 import simple.hook.webox.core.WeChatExtraSender
 import simple.hook.webox.core.WeChatMediaSender
@@ -200,6 +201,49 @@ class ApiBridge(
     fun putFloat(key: String, value: Float) = config.putFloat(key, value)
     fun getLong(key: String, def: Long): Long = config.getLong(key, def)
     fun putLong(key: String, value: Long) = config.putLong(key, value)
+
+    // ===== 插件目录文件(第九批:只许插件读写自己目录内) =====
+
+    /** getPluginDir():本插件目录的绝对路径。 */
+    fun getPluginDir(): String = pluginDir.absolutePath
+
+    /**
+     * 在插件目录内解析相对路径并做越界校验:canonical 后必须落在插件
+     * 目录内(../ 逃逸、指向外部的绝对路径一律拒绝并打日志)。
+     */
+    private fun pluginFile(name: String): File? {
+        if (name.isBlank()) return null
+        val base = runCatching { pluginDir.canonicalFile }.getOrNull() ?: return null
+        val target = runCatching { File(base, name).canonicalFile }.getOrNull() ?: return null
+        if (target != base && !target.path.startsWith(base.path + File.separator)) {
+            Logger.w("[$pluginId] 插件文件路径越界,拒绝: $name")
+            return null
+        }
+        return target
+    }
+
+    /** readPluginFile(name):读插件自己目录内的文本文件(UTF-8);不存在/越界返回空串。 */
+    fun readPluginFile(name: String): String {
+        val f = pluginFile(name) ?: return ""
+        if (!f.isFile) return ""
+        return runCatching { f.readText(Charsets.UTF_8) }.getOrElse {
+            Logger.w("[$pluginId] readPluginFile 失败 name=$name: $it")
+            ""
+        }
+    }
+
+    /** writePluginFile(name, text):写插件自己目录内的文本文件(UTF-8,父目录自动建);越界/失败返回 false。 */
+    fun writePluginFile(name: String, text: String): Boolean {
+        val f = pluginFile(name) ?: return false
+        return runCatching {
+            f.parentFile?.mkdirs()
+            f.writeText(text, Charsets.UTF_8)
+            true
+        }.getOrElse {
+            Logger.w("[$pluginId] writePluginFile 失败 name=$name: $it")
+            false
+        }
+    }
 
     // ===== 消息(PluginMsgMethod 子集) =====
 
@@ -1389,6 +1433,32 @@ class ApiBridge(
     /** getNewFriendList():收到的好友申请列表(wxid/ticket/scene/content)。 */
     fun getNewFriendList(): List<Map<String, Any?>> = WeChatContacts.getNewFriendList()
 
+    /** getContactInfo(wxid):单个联系人全字段打包(rcontact + img_flag);查不到返回 null。 */
+    fun getContactInfo(wxid: String): Map<String, Any?>? {
+        if (wxid.isBlank()) return null
+        return WeChatContacts.getContactInfo(wxid)
+    }
+
+    /** getChatroomInfo(chatroomId):群详情打包(群名/群主/人数/公告);查不到返回 null。 */
+    fun getChatroomInfo(chatroomId: String): Map<String, Any?>? {
+        if (chatroomId.isBlank()) return null
+        return WeChatContacts.getChatroomInfo(chatroomId)
+    }
+
+    /**
+     * getSnsList(limit):最近朋友圈列表(SnsInfo 表,独立 SNS 库)。
+     * SNS 库连接靠写事件截获,本进程还没写过朋友圈表时返回空列表
+     * (先打开一次朋友圈);content 为 protobuf 字节的 UTF-8 解码串,
+     * 非 XML 原文(见 WeChatSnsQuery 类头)。
+     */
+    fun getSnsList(limit: Int): List<Map<String, Any?>> = WeChatSnsQuery.getSnsList(limit)
+
+    /** getSnsById(snsId):按 snsId 查单条朋友圈;查不到返回 null。 */
+    fun getSnsById(snsId: Long): Map<String, Any?>? {
+        if (snsId == 0L) return null
+        return WeChatSnsQuery.getSnsById(snsId)
+    }
+
     /** getMessageById(msgId):按本地 msgId 查单条消息(扫尾差集);查不到返回 null。 */
     fun getMessageById(msgId: Long): MsgInfoBean? {
         if (msgId <= 0) return null
@@ -1449,6 +1519,35 @@ class ApiBridge(
         if (url.isBlank()) return false
         return WeChatSystemExt.openUrl(url)
     }
+
+    /** getBatteryLevel():电量百分比 0..100,失败返回 -1。 */
+    fun getBatteryLevel(): Int = WeChatSystemExt.getBatteryLevel()
+
+    /** isCharging():是否正在充电(含已充满)。 */
+    fun isCharging(): Boolean = WeChatSystemExt.isCharging()
+
+    /** getNetworkType():"wifi" / "mobile" / "none" / "other"。 */
+    fun getNetworkType(): String = WeChatSystemExt.getNetworkType()
+
+    /** isScreenOn():屏幕是否点亮。 */
+    fun isScreenOn(): Boolean = WeChatSystemExt.isScreenOn()
+
+    /**
+     * isNightMode():宿主当前是否夜间模式(供插件整页界面/面板配色)。
+     * 读微信 Application 的 uiMode,与宿主管理弹窗的判定同口径。
+     */
+    fun isNightMode(): Boolean {
+        val ctx = app() ?: return false
+        return (ctx.resources.configuration.uiMode and
+            android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+    }
+
+    /** restartWeChat():挂拉起闹钟后杀本进程重启微信(只应在主进程调用)。 */
+    fun restartWeChat(): Boolean = WeChatSystemExt.restartWeChat()
+
+    /** openAppDetailSettings():打开微信在系统设置里的应用详情页。 */
+    fun openAppDetailSettings(): Boolean = WeChatSystemExt.openAppDetailSettings()
 
     fun getLoginWxid(): String = SelfInfo.wxId
 

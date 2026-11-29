@@ -83,7 +83,8 @@ object WeChatChatItemHooks {
     }
 
     /**
-     * 从 ViewHolder 里取条目根 View。首选 RecyclerView.ViewHolder
+     * 从 ViewHolder 里取条目根 View(会话列表 RecyclerView 路径的
+     * WeChatConversationItemHooks 复用同一取法)。首选 RecyclerView.ViewHolder
      * 的标准字段 itemView(父类链上按名取)—— 真机实证(2026-11-29
      * LSPosed_21):holder 上还有指向列表本体(ScrollControlRecyclerView)
      * 的 View 字段,旧版「取包含其余候选者」的启发式恰好选中列表
@@ -92,7 +93,7 @@ object WeChatChatItemHooks {
      * View 后,再在剩余候选里取包含其余者的那个(条目根)。
      * 字段表按 holder 类缓存。
      */
-    private fun rootViewOf(holder: Any): View? {
+    fun rootViewOf(holder: Any): View? {
         val fields = viewFieldsCache.computeIfAbsent(holder.javaClass) { cls ->
             Reflect.allFields(cls).filter { f ->
                 View::class.java.isAssignableFrom(f.type)

@@ -51,6 +51,28 @@ object DbCapture {
     /** 捕获到的微信消息库连接(可能为空:微信还没写过库时)。仅作查询兜底。 */
     val db: Any? get() = dbRef?.get()
 
+    // ---- SNS 库连接(朋友圈在独立的 SnsMicroMsg.db,主库句柄查不到 SnsInfo) ----
+
+    private var snsDbRef: WeakReference<Any>? = null
+
+    /**
+     * 截获到的 SNS 库连接:SnsInfo/SnsComment 写事件(insert/update)的
+     * thisObject 即 SNS 库的连接对象(路线证据:旧 WeChatKit 的朋友圈
+     * 防删就是在 WCDB 连接上按表名 SnsInfo 拦写/删事件)。微信在本进程
+     * 写过一次朋友圈表之前为 null,查询方据此打真实原因,不许假装查到。
+     */
+    fun snsDb(): Any? = snsDbRef?.get()
+
+    private fun captureSnsDb(obj: Any) {
+        if (snsDbRef?.get() == null) {
+            snsDbRef = WeakReference(obj)
+            Logger.i("DbCapture: SNS 库连接已捕获(${obj.javaClass.name})")
+        }
+    }
+
+    private fun isSnsTable(table: String): Boolean =
+        table == "SnsInfo" || table == "SnsComment"
+
     // ---- 存储层正规句柄(WeKit WeDatabaseApi 同款链路) ----
 
     @Volatile
@@ -205,6 +227,7 @@ object DbCapture {
         val table = param.args.getOrNull(0) as? String ?: return
         val values = param.args.getOrNull(2) as? ContentValues ?: return
         captureDb(param.thisObject)
+        if (isSnsTable(table)) captureSnsDb(param.thisObject)
         when (table) {
             "message" -> {
                 if (fallbackDispatch) {
@@ -236,6 +259,7 @@ object DbCapture {
 
     private fun onChatroomUpdateBefore(param: XC_MethodHook.MethodHookParam) {
         val table = param.args.getOrNull(0) as? String ?: return
+        if (isSnsTable(table)) captureSnsDb(param.thisObject)
         if (table != "chatroom") return
         val values = param.args.getOrNull(1) as? ContentValues ?: return
         val room = values.getAsString("chatroomname") ?: return
@@ -296,6 +320,27 @@ object DbCapture {
     fun rawQueryOrThrow(sql: String, args: Array<String>): Cursor {
         val d = queryDb()
             ?: throw IllegalStateException("无可用 DB 句柄(存储层未就绪且未截获到连接)")
+        return try {
+            rawQueryOn(d, sql, args)
+        } catch (e: Throwable) {
+            var cur: Throwable = e
+            while (cur is java.lang.reflect.InvocationTargetException && cur.targetException != null) {
+                cur = cur.targetException
+            }
+            throw cur
+        }
+    }
+
+    /**
+     * 在 SNS 库连接上查询(朋友圈 SnsInfo 表专用):连接未截获抛
+     * IllegalStateException 并写明前置条件;其余失败同 [rawQueryOrThrow]
+     * 解包根因后抛。返回的 Cursor 由调用方负责关闭。
+     */
+    fun snsRawQueryOrThrow(sql: String, args: Array<String>): Cursor {
+        val d = snsDb()
+            ?: throw IllegalStateException(
+                "SNS 库连接尚未捕获(本进程微信还没写过 SnsInfo/SnsComment,先打开一次朋友圈再试)"
+            )
         return try {
             rawQueryOn(d, sql, args)
         } catch (e: Throwable) {

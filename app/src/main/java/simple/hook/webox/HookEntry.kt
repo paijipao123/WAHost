@@ -14,6 +14,8 @@ import simple.hook.webox.core.Prefs
 import simple.hook.webox.core.SettingsInjector
 import simple.hook.webox.core.Targets
 import simple.hook.webox.core.WeChatChatItemHooks
+import simple.hook.webox.core.WeChatConversationItemHooks
+import simple.hook.webox.core.WeChatProfilePageHooks
 import simple.hook.webox.core.WeChatSender
 import simple.hook.webox.core.WeChatUiExt
 import simple.hook.webox.core.WeChatUiHooks
@@ -175,6 +177,13 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // 无插件声明该回调时挂载层走快速路径,零额外开销)
         runCatching { WeChatChatItemHooks.hook() }
             .onFailure { Logger.e("HookEntry: WeChatChatItemHooks 挂载失败", it) }
+
+        // 界面美化回调(第九批 G):会话列表条目绑定 onBindConversationItem
+        // (Targets 已定位;快速路径同上)+ 个人页 onProfilePage
+        runCatching { WeChatConversationItemHooks.hook() }
+            .onFailure { Logger.e("HookEntry: WeChatConversationItemHooks 挂载失败", it) }
+        runCatching { WeChatProfilePageHooks.hook(realLoader) }
+            .onFailure { Logger.e("HookEntry: WeChatProfilePageHooks 挂载失败", it) }
 
         // 消息分发:MsgInfoStorage 入库方法(主/备两条候选,分发点参考 WeKit WeMessageApi)
         val insertMethods = listOfNotNull(Targets.msgInsertMethod, Targets.msgStorageInsertMethod)

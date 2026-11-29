@@ -1,0 +1,277 @@
+# WeBox 插件开发文档(总结)
+
+模块本体是纯插件宿主,零功能;一切功能都是 BeanShell 插件。
+脚本引擎为 Android 可用的 BeanShell(带 dex 桥,可在脚本里定义类)。
+
+## 1. 插件结构
+
+一个插件 = 一个文件夹,打包成 zip 导入(zip 内只有一层文件夹):
+
+```
+插件ID/
+  info.prop    # 元信息
+  main.java    # 全部逻辑
+  config.prop  # 运行时自动生成,存配置(getString/putString 等)
+```
+
+info.prop:
+
+```
+name = 插件显示名
+author = 作者
+version = 1.0.0
+updateTime = 20261129
+```
+
+文件夹名就是插件 ID(唯一)。插件放在微信私有目录
+`files/WeBox/plugins/`(导入由管理页完成,不用手动放)。
+
+## 2. 生命周期与回调
+
+在 main.java 里定义同名函数即可,宿主在对应时机调用:
+
+| 回调 | 时机 / 参数 |
+|---|---|
+| `onLoad()` | 插件加载完成 |
+| `onUnload()` | 插件卸载 |
+| `openSettings()` | 用户点管理页的「设置」。**只有源码里真建了面板(Dialog/setContentView 等)才显示设置按钮**——宿主在扫描期解析源码判定,只弹 toast 的不算 |
+| `onHandleMsg(msgInfoBean)` | 收到消息 |
+| `onRecvRedPacket(bean)` | 收到红包(RedPacketBean) |
+| `onRecvPayMsg(bean)` | 收到转账/支付消息(PayMsgBean) |
+| `onMemberChange(chatroomId, wxid, type)` | 群成员变动 |
+| `onNewFriend(...)` | 新好友 |
+| `onClickSendBtn(text)` | 用户点发送按钮,返回 true 可拦截 |
+| `onBindChatItem(view, msgInfoBean)` | 聊天气泡 View 绑定时(主线程,回调里别干重活) |
+| `onBindConversationItem(view, conversationBean)` | 主页会话列表行绑定时(第九批 G,主线程轻量,见 §4 界面美化回调) |
+| `onProfilePage(view)` | 「我」页根视图创建完成时(第九批 G) |
+| `onCreatePage()` / `buildPage(container)` | 插件整页界面(第九批 H):点管理页「设置」时宿主优先请它建整页,见 §4 插件整页界面 |
+| `onCreateChatItemMenu(...)` / `onCreateConversationItemMenu(...)` / `onCreateHomePopMenu(...)` | 长按菜单注入,配合 `addChatItemMenuItem` 等 |
+
+## 3. 配置存储
+
+按插件隔离,存在插件自己的 config.prop,重启不丢:
+
+`getString/putString`、`getInt/putInt`、`getLong/putLong`、
+`getFloat/putFloat`、`getBoolean/putBoolean`、`getStringSet/putStringSet`
+
+## 4. API 清单(宿主桥,脚本里直接调用)
+
+### 联系人 / 群
+
+`getFriendList` `getGroupList` `getGroupMemberList(chatroomId)`
+`getDisplayName(wxid[, chatroomId])` `getFriendName` `getFriendNickName`
+`getFriendRemarkName` `getFriendDisplayName` `getAvatarUrl(wxid)`
+`getFriendInfo(wxid)` `searchContact(keyword)` `getContactCount`
+`getBlackList` `getNewFriendList` `verifyUser`
+`getContactLabelList` `getContactByLabelId` `getContactByLabelName`
+`modifyContactLabelList` `modifyContactLabelListNames`
+`getGroupMemberCount` `addChatroomMemberOne/List`
+`delChatroomMemberOne/List` `inviteChatroomMemberOne/List`
+`getLoginWxid` `getLoginAlias` `getSelfInfo`
+`getContactInfo(wxid)`(第九批:单个联系人全字段打包 Map——
+wxid/alias/nickname/remark/pyInitial/quanPin/encryptUsername/
+type/verifyFlag/labelIds/avatarUrl/avatarUrlBig,查不到返回 null)
+`getChatroomInfo(chatroomId)`(第九批:群详情打包 Map——
+roomId/name/owner/memberCount/notice/noticeEditor/noticeTime,
+查不到返回 null)
+
+### 发送(全部异步,宿主在发送线程执行;返回 true = 已提交,不代表已送达)
+
+`sendText(talker, text)` —— 文本内 `[AtWx=wxid]` 可 @ 人
+`sendImage` `sendImageWithAppId` `sendVideo` `sendVoice` `sendEmoji`
+`sendLocation` `sendLocationJson` `sendQuoteMsg` `revokeMsg`
+`sendShareCard` `sendMediaMsg` `sendXmlMsg` `sendCipherMsg`
+`sendNoteMsg` `sendAppBrandMsg` `sendPat` `insertSystemMsg`
+
+### 分享 / 朋友圈
+
+`shareText` `shareWebpage` `shareMusic` `shareMusicVideo`
+`shareVideo` `shareFile` `shareMiniProgram`
+`uploadText` `uploadTextJson` `uploadTextAndPicList(Json)`
+
+### 消息查询
+
+`queryHistoryMsg` `getMessageById` `getMessageBySvrId`
+
+### 会话 / 聊天页
+
+`getConversationList` `getTopConversations` `searchConversation`
+`deleteConversation` `setConversationTop` `setConversationDnd`
+`isConversationTop` `isConversationDnd` `getUnreadCount`
+`getTotalUnreadCount` `markConversationRead` `markAllConversationsRead`
+`getChatInfo` `getCurrentTalker` `getCurrentChatInfo` `getChatTitle`
+`getInputText` `setInputText` `sendInputContent` `clickSendButton`
+`isInChat` `getTargetTalker`
+
+### 页面打开 / 当前 UI
+
+`openChat` `openChatroomInfo` `openContactInfo` `openContactSettings`
+`openSelfInfo` `openMyQrCode` `openAddressBook` `openAddFriends`
+`openMoments` `openUserMoments` `openSnsPost` `openMomentsMsg`
+`openFavorites` `openFinder` `openShopping` `openScan`
+`openWeChatSettings` `openActivity` `openUrl`
+`switchToTab` `switchToTabIndex` `getCurrentPage`
+`getCurrentActivityName` `isForeground` `showKeyboard` `hideKeyboard`
+
+### 对话框 / 菜单
+
+`showDialog` `showConfirmDialog` `showInputDialog`(优先微信 MMAlert,定位不到时回退系统框)
+`addChatItemMenuItem` `addConversationItemMenuItem` `addHomePopMenuItem`
+`collectMenuItem`
+
+### 红包 / 支付
+
+`getRedPacketInfo(...)` `openRedPacket(...)`(只打开领取页,要用户自己点拆,**有风控风险**)
+
+### 网络 / 下载
+
+`httpGet` `httpPost` `httpRequest` `httpRequestBlocking`
+`httpDownload` `download`(注意:`downloadImg` 原图直下未实现,为永久桩)
+
+### 系统工具
+
+`showToast` / `toast` `getClipboardText` `setClipboardText` `vibrate`
+`saveImageToGallery` `getDeviceModel` `getAndroidVersion`
+`getWeChatVersionName` `uploadDeviceStep` `delay`
+第九批(标准 Android API):`getBatteryLevel()`(电量 0..100,失败 -1)
+`isCharging()` `getNetworkType()`("wifi"/"mobile"/"none"/"other")
+`isScreenOn()` `restartWeChat()`(挂拉起闹钟后杀进程重启微信,
+只应在主进程调用) `openAppDetailSettings()`(打开微信的系统应用详情页)
+`isNightMode()`(第九批 G 配套:宿主当前是否夜间模式,给整页
+界面/面板配色用)
+
+### 朋友圈本地查询(第九批)
+
+`getSnsList(limit)` / `getSnsById(snsId)`:查 SnsInfo 表,返回 Map
+(snsId/userName/createTime/type/sourceType/content)。
+注意:①朋友圈在独立的 SNS 库,句柄靠宿主截获 SnsInfo 写事件的
+连接——本进程还没写过朋友圈表时返回空/null,先打开一次朋友圈;
+②`createTime` 是**秒**;③`content` 列在当前微信存的是
+TimeLineObject 的 protobuf 字节,**不是 XML**,返回的是其 UTF-8
+解码串(文本/链接片段可读,非结构化内容)。
+
+### 插件文件(第九批)
+
+`getPluginDir()` 本插件目录绝对路径
+`readPluginFile(name)` / `writePluginFile(name, text)`:读写插件
+**自己目录内**的文本文件(UTF-8);路径经宿主 canonical 越界校验,
+`../` 逃逸一律拒绝(读返回空串、写返回 false)。
+
+### 未落地(第九批评估后跳过,不硬凑)
+
+- `setFriendRemark(wxid, remark)`:备注必须走微信存储层(联系人
+  存储对象)更新才不被覆盖/不同步;宿主未定位联系人存储对象,
+  参考实现(WeKit/WeChatKit)亦无此路线。禁止直写 rcontact 表,
+  故跳过。
+- `getFavoritesList(limit)`:收藏在参考代码里走 WCDB ORM builder
+  查询、无原始 SQL 证据,表名/所在库均无实证(WeKit 只能在收藏
+  列表 UI 适配器层拦截),不编造表名,故跳过。
+- `onBindSnsItem(view, snsInfo)`(第九批 G):朋友圈时间线适配器
+  的条目绑定方法在 WeKit/WeChatKit 里均无定位证据(WeKit 的朋友圈
+  条目处理都从其他 hook 拿到的 View 里反解 SnsInfo,从不挂适配器
+  绑定点),不硬凑,故跳过。
+
+### Hook / 反射 / 类加载(高级)
+
+`hookBefore` `hookAfter` `hookReplace` `unhook`
+`findClassList` `findMemberList` `firstMethod` `firstField`
+`firstConstructor` `getField` `setField` `invokeMethod` `createInstance`
+`loadDex` `loadJar` `loadJava` `sendNetScene`
+`compileSnapshot/evalSnapshot` 为永久桩(无兼容路线)
+
+### 脚本预置(PRELUDE)
+
+`log(msg)` 写 LSPosed 日志(前缀 [WeBox])
+`getTopActivity()` 当前前台 Activity(已处理平板双栏锚点)
+`setClick(view, "方法名")` —— **给 View 绑点击的唯一正确姿势**,见第 6 节
+函数式适配:`consumer{}` / `function{}` 等(ScriptFn)
+
+### 界面美化回调(第九批 G)
+
+给插件在微信原生界面上做轻量装饰的回调,与 `onBindChatItem`
+同模型:宿主在对应绑定点分发,**主线程、高频、只许轻量 view
+操作**(别查库、别发网络、别弹窗);没有插件声明时宿主零开销。
+
+- `onBindConversationItem(view, conversationBean)`:微信主页会话
+  列表每行绑定完成时触发。`view` 是行根 View(会被复用,装饰前
+  先清理自己上次加的东西,参考 ChatTimeTag 的 tag 缓存法);
+  `conversationBean` 是 ConversationBean(username/unReadCount/
+  content/conversationTime 等)。
+- `onProfilePage(view)`:切到「我」页、页面根视图创建完成时
+  触发,`view` 是整页根 View。
+- 配套工具:`isNightMode()` 判断当前深浅色,装饰配色跟随其
+  返回值,别写死颜色。
+- `onBindSnsItem` 未落地(朋友圈适配器绑定点无定位证据),见
+  上文「未落地」。
+
+### 插件整页界面(第九批 H)
+
+插件可以给自己做一整页设置/功能界面("在模块里装软件"),
+二选一定义:
+
+```java
+// 形式一(优先):自建整页 View 返回
+android.view.View onCreatePage() {
+    // 用 getTopActivity() 当 Context 建 UI,返回根 View
+}
+
+// 形式二:往宿主给的容器里加视图
+void buildPage(android.view.ViewGroup container) {
+    container.addView(...);
+}
+```
+
+宿主行为:管理页点「设置」时,扫描期判定插件声明了页面方法
+(源码含 `onCreatePage(`/`buildPage(` 定义,与设置按钮的显示
+判定同源)就优先打开宿主托管页——大号液态玻璃 Dialog(标题栏
+显示插件名 + 关闭按钮,内容区约 92%×85% 屏),把插件返回的
+View 嵌入;**构建失败/返回空时自动回退** `openSettings()` 面板。
+页面里调参、存 config 全归插件(照常用 `getString/putString`
+等),宿主不干涉内容。红线同面板:点击用 `setClick(view, "方法名")`,
+禁止 `(Listener) this`;颜色用 `Color.argb()`;配色可先问
+`isNightMode()`。内置演示:ChatTimeTag 的设置页已抽成
+`buildSettingsView(ctx)`,`openSettings()` 与 `onCreatePage()`
+共用同一套控件。
+
+## 5. 数据 Bean
+
+`MsgInfoBean`(消息:talker、content、type、msgId、createTime 毫秒…)
+`FriendInfoBean` / `GroupInfoBean` / `GroupMemberBean`(联系人与群)
+`ConversationBean`(会话)`ContactLabelBean`(标签)
+`PayMsgBean`(支付)`RedPacketBean`(红包)
+
+## 6. 红线与坑(全是真机踩出来的)
+
+1. **禁止 `(SomeListener) this` 这种把脚本对象强转成监听器的写法**:
+   Android 上走 Proxy 分发,解释器为空,回调里一赋值就 NPE 闪退。
+   点击一律 `setClick(view, "onXxxClick")`,宿主侧转发。
+2. **方法不存在的调用会抛 EvalError,它穿透脚本的 try/catch**
+   (脚本 catch 只接得住被调用方法抛出的异常)。调系统 API 前先确认
+   方法真实存在——例:`Window` 没有 `setBlurBehindRadius`,
+   模糊半径只能写 `LayoutParams.blurBehindRadius` 再 `setAttributes`。
+3. 语句**分号别省**:省略分号的 WA 老插件需要手动补。
+4. 颜色字面量别写超过 `0x7FFFFFFF` 的 hex(解析溢出),用 `Color.argb()`。
+5. 发送类 API 异步:返回 true 只是已提交。
+6. `onBindChatItem` 在主线程且高频:只做轻量 UI 操作,别查库别发网络。
+   聊天头像是 MaskLayout 包着的,**永远别移动/包裹头像 View 本身**,
+   要挂东西包整个 MaskLayout 单元,且外层高度用 WRAP_CONTENT。
+7. 超大插件(2000+ 行)加载要几秒,属 BeanShell 本身慢,无解。
+8. 插件改完要重新导入(卸载旧的再导入),或用管理页的卸载+导入。
+
+## 7. 最小示例
+
+```java
+void onLoad() {
+    log("hello from my plugin");
+}
+
+void onHandleMsg(Object msg) {
+    if (msg.isText() && "在吗".equals(msg.getContent())) {
+        sendText(msg.getTalker(), "在");
+    }
+}
+
+void openSettings() {
+    // 自己建 Dialog 面板;配置用 putString/getString 存
+}
+```

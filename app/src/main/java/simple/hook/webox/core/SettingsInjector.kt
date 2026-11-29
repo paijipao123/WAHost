@@ -28,6 +28,7 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
@@ -36,6 +37,7 @@ import android.widget.Toast
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
+import simple.hook.webox.plugin.PluginEntry
 import simple.hook.webox.plugin.PluginHost
 import simple.hook.webox.plugin.PluginInfo
 import simple.hook.webox.plugin.PluginScanner
@@ -278,7 +280,12 @@ object SettingsInjector {
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { marginEnd = dp(10) }
                     setOnClickListener {
-                        if (!PluginHost.openSettings(entry.id)) {
+                        // 整页界面优先(第九批 H):插件声明了 onCreatePage/
+                        // buildPage 时打开宿主托管的整页界面,构建失败/
+                        // 返回空再回退插件自己的 openSettings 面板。
+                        if (entry.hasPageMethod && showPluginPage(ctx, entry)) {
+                            // 整页界面已打开
+                        } else if (!PluginHost.openSettings(entry.id)) {
                             Toast.makeText(ctx, "设置面板打开失败", Toast.LENGTH_SHORT).show()
                         }
                     }
@@ -384,6 +391,90 @@ object SettingsInjector {
         )
         dialog = dlg
         dlg.setOnDismissListener { PluginHost.setUiHostActivity(null) }
+    }
+
+    /**
+     * 插件整页界面(第九批 H):宿主提供的大号液态玻璃页面容器——
+     * 标题栏(插件名 + 关闭按钮) + 内容区,内容由插件的
+     * onCreatePage/buildPage 构建(见 PluginHost.createPluginPage)。
+     * 先请插件构建、成功才显示;失败/返回空返回 false,调用方回退
+     * openSettings。与管理弹窗同规矩:不开 blur-behind,玻璃面 + 压暗。
+     */
+    private fun showPluginPage(activity: Activity, entry: PluginEntry): Boolean {
+        val ctx = activity
+        fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
+        val pal = UiPalette(isNightMode(ctx))
+
+        val root = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            background = glassDrawable(ctx, pal.dialogBg, 28, pal.glassStroke)
+            elevation = dp(8).toFloat()
+        }
+        val titleBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(20), dp(14), dp(12), dp(8))
+        }
+        titleBar.addView(TextView(ctx).apply {
+            text = entry.info.name
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(pal.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        var pageDialog: Dialog? = null
+        titleBar.addView(TextView(ctx).apply {
+            text = "✕"
+            textSize = 16f
+            setTextColor(pal.textSecondary)
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            applyRippleBackground(ctx)
+            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+            setOnClickListener { pageDialog?.dismiss() }
+        })
+        root.addView(titleBar)
+        root.addView(View(ctx).apply {
+            setBackgroundColor(pal.divider)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 1
+            )
+        })
+        val container = FrameLayout(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        }
+        val page = PluginHost.createPluginPage(entry.id, container) ?: return false
+        if (page !== container) {
+            (page.parent as? ViewGroup)?.removeView(page)
+            container.addView(
+                page,
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+            )
+        }
+        root.addView(container)
+
+        val dlg = Dialog(ctx)
+        dlg.setContentView(root)
+        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dlg.show()
+        dlg.window?.setDimAmount(0.3f)
+        val dm = ctx.resources.displayMetrics
+        dlg.window?.setLayout(
+            (dm.widthPixels * 0.92f).toInt(),
+            (dm.heightPixels * 0.85f).toInt()
+        )
+        pageDialog = dlg
+        return true
     }
 
     // ---- 管理弹窗视觉辅助(对标微信设置页:浅灰底 + 圆角卡片,跟随夜间模式) ----

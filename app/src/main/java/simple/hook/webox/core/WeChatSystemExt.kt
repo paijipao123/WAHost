@@ -1,17 +1,26 @@
 package simple.hook.webox.core
 
+import android.app.AlarmManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.os.Process
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.provider.MediaStore
+import android.provider.Settings
 import android.widget.Toast
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -174,6 +183,126 @@ object WeChatSystemExt {
                 true
             }.getOrElse {
                 Logger.w("WeChatSystemExt: openUrl 失败: $it")
+                false
+            }
+        } ?: false
+    }
+
+    // ===== 第九批:设备状态 / 重启 / 应用详情页(仍是标准 Android API) =====
+
+    /** restartWeChat 拉起用的 PendingIntent requestCode(任意固定值)。 */
+    private const val REQ_RESTART_WECHAT = 0x5742
+
+    /** 电量百分比(0..100):粘性广播 ACTION_BATTERY_CHANGED 直读,免权限;失败返回 -1。 */
+    fun getBatteryLevel(): Int {
+        val ctx = app() ?: return -1
+        return runCatching {
+            val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return -1
+            val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(BatteryManager.EXTRA_SCALE, -1)
+            if (level < 0 || scale <= 0) -1 else level * 100 / scale
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: getBatteryLevel 失败: $it")
+            -1
+        }
+    }
+
+    /** 是否正在充电:粘性广播 status 为 CHARGING / FULL 时为 true。 */
+    fun isCharging(): Boolean {
+        val ctx = app() ?: return false
+        return runCatching {
+            val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return false
+            val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+            status == BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == BatteryManager.BATTERY_STATUS_FULL
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: isCharging 失败: $it")
+            false
+        }
+    }
+
+    /** 当前网络类型:"wifi" / "mobile" / "none",以太网等其他传输返回 "other"。 */
+    fun getNetworkType(): String {
+        val ctx = app() ?: return "none"
+        return runCatching {
+            val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                ?: return "none"
+            val network = cm.activeNetwork ?: return "none"
+            val caps = cm.getNetworkCapabilities(network) ?: return "none"
+            when {
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "mobile"
+                else -> "other"
+            }
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: getNetworkType 失败: $it")
+            "none"
+        }
+    }
+
+    /** 屏幕是否点亮(PowerManager.isInteractive)。 */
+    fun isScreenOn(): Boolean {
+        val ctx = app() ?: return false
+        return runCatching {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                ?: return false
+            pm.isInteractive
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: isScreenOn 失败: $it")
+            false
+        }
+    }
+
+    /**
+     * 重启微信:先用 AlarmManager 挂一个 600ms 后拉起宿主的
+     * PendingIntent(宿主包名的 launch intent),再延迟 300ms 杀本
+     * 进程。本进程即被 hook 的微信进程,杀的就是微信自己;拉起走
+     * 非精确 set(RTC),不需要精确闹钟权限。子进程里调用只会杀子
+     * 进程、无拉起意义,脚本应只在主进程调。
+     */
+    fun restartWeChat(): Boolean {
+        val ctx = app() ?: return false
+        return runCatching {
+            val launch = ctx.packageManager.getLaunchIntentForPackage(ctx.packageName)
+                ?: throw IllegalStateException("拿不到宿主 launch intent")
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
+            val mutability =
+                if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_IMMUTABLE else 0
+            val pi = PendingIntent.getActivity(
+                ctx, REQ_RESTART_WECHAT, launch, PendingIntent.FLAG_CANCEL_CURRENT or mutability
+            ) ?: throw IllegalStateException("PendingIntent 创建失败")
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+                ?: throw IllegalStateException("AlarmManager 不可用")
+            am.set(AlarmManager.RTC, System.currentTimeMillis() + 600, pi)
+            mainHandler.postDelayed({ Process.killProcess(Process.myPid()) }, 300)
+            true
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: restartWeChat 失败: ${DbCapture.describe(it)}")
+            false
+        }
+    }
+
+    /** 打开宿主应用(微信)在系统设置里的应用详情页(主线程拉起)。 */
+    fun openAppDetailSettings(): Boolean {
+        val ctx = app() ?: return false
+        return onMainSync {
+            runCatching {
+                val intent = Intent(
+                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + ctx.packageName)
+                )
+                val act = WeChatUiExt.currentActivity()
+                if (act != null) {
+                    act.startActivity(intent)
+                } else {
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(intent)
+                }
+                true
+            }.getOrElse {
+                Logger.w("WeChatSystemExt: openAppDetailSettings 失败: $it")
                 false
             }
         } ?: false
