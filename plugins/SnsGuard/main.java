@@ -1,17 +1,20 @@
 // ============================================================
-// 朋友圈守护(WeBox 内置插件,第十一批):朋友圈防删除 + 增强
+// 朋友圈守护(WeBox 内置插件,第十一批防删除,第十二批改版):
+// WA 式朋友圈增强——全量缓存 + 防删除
 //
-// 防删除的感知与归档在宿主侧(WeChatSnsGuard):宿主 hook WCDB
-// 的 delete/execSQL/update,在动态/评论被删的瞬间把整行抓进
-// 宿主归档(files/WeBox/sns_deleted_archive.json),再经回调
-// onSnsDelete / onSnsCommentDelete 通知插件。本插件只做展示
-// 与提醒:
-// - 收到删除回调:打日志 + toast(带作者名);
-// - 整页(onCreatePage):「已删除的朋友圈」归档列表,点条目看
-//   详情(正文全文 + 媒体地址 + 已删除评论),详情里可一键下载
-//   媒体到插件目录、可把图文一条转发回朋友圈(视频类只转文案);
-// - 小面板(openSettings):归档开关(宿主开关)、提醒开关
-//   (本插件 config)、打开归档页、清空归档。
+// 缓存与删除感知在宿主侧(WeChatSnsGuard):宿主 hook WCDB 的
+// insert/replace/update/delete/execSQL,把流经本地的朋友圈
+// (SnsInfo/SnsComment)全部缓存进宿主私有文件
+// (files/WeBox/sns_cache.json);有人删圈/删评论时,宿主在删除
+// 瞬间抓整行给缓存条目打「已删除」标记,再经回调 onSnsDelete
+// / onSnsCommentDelete 通知插件。本插件只做展示与提醒:
+// - 收到删除回调:打日志 + toast(带作者名,提示缓存里还在);
+// - 整页(onCreatePage):「朋友圈缓存」时间线,全部缓存帖新→旧
+//   排列,删掉的带红色「已删除」标记,点条目看详情(正文全文
+//   + 媒体地址 + 已删除评论),详情里可一键下载媒体到插件
+//   目录、可把图文一条转发回朋友圈(视频类只转文案);
+// - 小面板(openSettings):缓存开关(宿主开关)、提醒开关
+//   (本插件 config)、打开缓存页、清空已删除、清空缓存。
 //
 // 红线:不自动点赞、不自动评论(不做自动化社交互动)。
 // 语法按原版 BeanShell 写(无 lambda);点击一律走宿主
@@ -37,6 +40,7 @@ detailDlg = null;
 archiveBtnField = null;
 toastBtnField = null;
 pageListField = null;
+countsField = null;
 
 // 转发状态(下载回调齐了才发布)
 String repostTextField = "";
@@ -46,7 +50,7 @@ repostPathsField = null;
 
 void onLoad() {
     toastOn = getBoolean("toastOn", true);
-    log("SnsGuard: 朋友圈守护已启用(防删除归档=" + isSnsArchiveEnabled()
+    log("SnsGuard: 朋友圈守护已启用(朋友圈缓存=" + isSnsArchiveEnabled()
         + ", 删除提醒=" + toastOn + ")");
 }
 
@@ -142,7 +146,7 @@ void onSnsDelete(snsId, info) {
         } catch (Throwable e) {}
         log("SnsGuard: 朋友圈被删除 作者=" + author + " snsId=" + snsId
             + " 正文=" + abbrev(text, 40));
-        if (toastOn) toast("「" + author + "」删除了一条朋友圈(已归档)");
+        if (toastOn) toast("「" + author + "」删除了一条朋友圈(缓存里还在)");
     } catch (Throwable t) {
         log("SnsGuard: onSnsDelete 异常: " + t);
     }
@@ -159,14 +163,14 @@ void onSnsCommentDelete(snsId, info) {
         log("SnsGuard: 评论被删除 snsId=" + snsId + " 作者=" + author
             + " 内容=" + abbrev(content, 40));
         if (toastOn && content.length() > 0) {
-            toast("「" + author + "」的一条朋友圈评论被删除(已归档)");
+            toast("「" + author + "」的一条朋友圈评论被删除(缓存里还在)");
         }
     } catch (Throwable t) {
         log("SnsGuard: onSnsCommentDelete 异常: " + t);
     }
 }
 
-// ---------- 整页:已删除的朋友圈 ----------
+// ---------- 整页:朋友圈缓存时间线(WA 式全量缓存) ----------
 
 android.view.View onCreatePage() {
     try {
@@ -177,13 +181,20 @@ android.view.View onCreatePage() {
         root.setPadding(40, 32, 40, 32);
 
         TextView title = new TextView(ctx);
-        title.setText("已删除的朋友圈");
+        title.setText("朋友圈缓存");
         title.setTextSize(18);
         title.setTextColor(Color.argb(255, 255, 255, 255));
         root.addView(title);
 
+        countsField = new TextView(ctx);
+        countsField.setText("缓存 … 条");
+        countsField.setTextSize(13);
+        countsField.setTextColor(Color.argb(200, 255, 214, 150));
+        countsField.setPadding(0, 8, 0, 0);
+        root.addView(countsField);
+
         TextView hint = new TextView(ctx);
-        hint.setText("宿主归档 · 有人删圈时自动存到这里 · 点条目看详情");
+        hint.setText("流经本地的朋友圈都在这里 · 删掉的会标红「已删除」,缓存里照样看 · 点条目看详情");
         hint.setTextSize(12);
         hint.setTextColor(Color.argb(160, 255, 255, 255));
         hint.setPadding(0, 8, 0, 8);
@@ -212,18 +223,36 @@ void onRefreshPageClick(View v) {
     }
 }
 
+boolean boolOf(Object o) {
+    if (o == null) return false;
+    if (o instanceof Boolean) return ((Boolean) o).booleanValue();
+    return "true".equals(String.valueOf(o));
+}
+
 void fillPageList(android.app.Activity ctx) {
     if (pageListField == null) return;
     pageListField.removeAllViews();
+    // 顶部计数:总数走宿主计数,已删除数走已删除列表长度(上限内精确)
+    try {
+        int total = getCachedSnsCount();
+        List del = null;
+        try { del = getDeletedSnsList(2000); } catch (Throwable e) {}
+        int delCount = del != null ? del.size() : 0;
+        if (countsField != null) {
+            countsField.setText("缓存 " + total + " 条 · 其中已删除 " + delCount + " 条");
+        }
+    } catch (Throwable e) {
+        log("SnsGuard: 读缓存计数异常: " + e);
+    }
     List list = null;
     try {
-        list = getDeletedSnsList(50);
+        list = getCachedSnsList(100);
     } catch (Throwable e) {
-        log("SnsGuard: 读归档列表异常: " + e);
+        log("SnsGuard: 读缓存列表异常: " + e);
     }
     if (list == null || list.size() == 0) {
         TextView empty = new TextView(ctx);
-        empty.setText("暂无记录。有人删朋友圈时会自动归档到这里。");
+        empty.setText("缓存还是空的。打开朋友圈刷一会儿,流经本地的帖子会自动缓存到这里。");
         empty.setTextSize(14);
         empty.setTextColor(Color.argb(200, 220, 220, 220));
         empty.setPadding(4, 24, 4, 24);
@@ -233,17 +262,30 @@ void fillPageList(android.app.Activity ctx) {
     for (int i = 0; i < list.size(); i++) {
         Map item = (Map) list.get(i);
         long snsId = longOf(item.get("snsId"));
-        Map detail = null;
-        try {
-            detail = getSnsDetail(snsId);
-        } catch (Throwable e) {}
+        boolean deleted = boolOf(item.get("deleted"));
         String author = authorOf(item.get("userName"));
         long ctime = longOf(item.get("createTime"));
-        String text = detail != null ? strOf(detail.get("text")) : "";
-        int mediaCount = detail != null ? intOf(detail.get("mediaCount")) : 0;
+        String text = strOf(item.get("text"));
+        int mediaCount = intOf(item.get("mediaCount"));
+        String label = author + "  " + fmtTime(ctime)
+            + (deleted ? "  [已删除]" : "")
+            + "\n" + abbrev(text, 60)
+            + "\n媒体 " + mediaCount + " 个 · 点按查看详情";
         TextView row = new TextView(ctx);
-        row.setText(author + "  " + fmtTime(ctime) + "\n"
-            + abbrev(text, 60) + "\n媒体 " + mediaCount + " 个 · 点按查看详情");
+        // 已删除标记标红(Spannable 失败就退回纯文本,不影响整行显示)
+        try {
+            android.text.SpannableString ss = new android.text.SpannableString(label);
+            int markAt = label.indexOf("[已删除]");
+            if (markAt >= 0) {
+                ss.setSpan(
+                    new android.text.style.ForegroundColorSpan(Color.argb(255, 255, 92, 92)),
+                    markAt, markAt + "[已删除]".length(),
+                    android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            }
+            row.setText(ss);
+        } catch (Throwable e) {
+            row.setText(label);
+        }
         row.setTextSize(14);
         row.setTextColor(Color.argb(255, 236, 236, 236));
         row.setPadding(28, 24, 28, 24);
@@ -253,14 +295,14 @@ void fillPageList(android.app.Activity ctx) {
         lp.setMargins(0, 12, 0, 12);
         row.setLayoutParams(lp);
         row.setTag(Long.valueOf(snsId));
-        setClick(row, "onDeletedItemClick");
+        setClick(row, "onCacheItemClick");
         pageListField.addView(row);
     }
 }
 
 // ---------- 详情 ----------
 
-void onDeletedItemClick(View v) {
+void onCacheItemClick(View v) {
     try {
         Object tag = v.getTag();
         if (tag == null) return;
@@ -280,11 +322,17 @@ void showDetail(long snsId) {
         Map detail = null;
         Map item = null;
         try { detail = getSnsDetail(snsId); } catch (Throwable e) {}
-        try { item = getDeletedSnsById(snsId); } catch (Throwable e) {}
+        try { item = getCachedSnsById(snsId); } catch (Throwable e) {}
+        if (item == null) {
+            try { item = getDeletedSnsById(snsId); } catch (Throwable e) {}
+        }
         if (detail == null && item == null) {
-            toast("这条归档已不存在");
+            toast("这条缓存已不存在");
             return;
         }
+        boolean deleted = false;
+        if (detail != null) deleted = boolOf(detail.get("deleted"));
+        if (!deleted && item != null) deleted = boolOf(item.get("deleted"));
         String author = authorOf(item != null ? item.get("userName")
             : (detail != null ? detail.get("userName") : ""));
         long ctime = item != null ? longOf(item.get("createTime"))
@@ -306,7 +354,9 @@ void showDetail(long snsId) {
         layout.addView(title);
 
         TextView time = new TextView(ctx);
-        time.setText(fmtTime(ctime) + " 发布 · 已被作者删除");
+        time.setText(fmtTime(ctime) + (deleted
+            ? " 发布 · 已被作者删除(缓存里还在)"
+            : " 发布 · 缓存副本"));
         time.setTextSize(12);
         time.setTextColor(Color.argb(160, 255, 255, 255));
         time.setPadding(0, 6, 0, 14);
@@ -510,7 +560,7 @@ void onRepostDownloaded(Object f) {
 // ---------- 小面板(设置) ----------
 
 String archiveBtnText() {
-    return "防删除归档:" + (isSnsArchiveEnabled() ? "开" : "关");
+    return "朋友圈缓存:" + (isSnsArchiveEnabled() ? "开" : "关");
 }
 
 String toastBtnText() {
@@ -544,13 +594,17 @@ void openSettings() {
         setClick(toastBtnField, "onToastToggleClick");
         layout.addView(toastBtnField);
 
-        android.widget.Button pageBtn = styleBtn(ctx, "打开归档页 →");
+        android.widget.Button pageBtn = styleBtn(ctx, "打开缓存页 →");
         setClick(pageBtn, "onPageJumpClick");
         layout.addView(pageBtn);
 
-        android.widget.Button clearBtn = styleBtn(ctx, "清空已删除归档");
+        android.widget.Button clearBtn = styleBtn(ctx, "清空已删除");
         setClick(clearBtn, "onClearArchiveClick");
         layout.addView(clearBtn);
+
+        android.widget.Button clearCacheBtn = styleBtn(ctx, "清空缓存");
+        setClick(clearCacheBtn, "onClearCacheClick");
+        layout.addView(clearCacheBtn);
 
         android.app.Dialog dlg = new android.app.Dialog(ctx);
         settingsDlg = dlg;
@@ -578,9 +632,9 @@ void onArchiveToggleClick(View v) {
         boolean now = !isSnsArchiveEnabled();
         setSnsArchiveEnabled(now);
         if (archiveBtnField != null) archiveBtnField.setText(archiveBtnText());
-        toast("防删除归档已" + (now ? "开启" : "关闭"));
+        toast("朋友圈缓存已" + (now ? "开启" : "关闭"));
     } catch (Throwable t) {
-        log("SnsGuard: 切换归档开关异常: " + t);
+        log("SnsGuard: 切换缓存开关异常: " + t);
     }
 }
 
@@ -597,10 +651,20 @@ void onToastToggleClick(View v) {
 void onClearArchiveClick(View v) {
     try {
         clearDeletedSns();
-        toast("已删除归档已清空");
+        toast("已删除记录已清空(未删缓存保留)");
         if (settingsDlg != null) settingsDlg.dismiss();
     } catch (Throwable t) {
-        log("SnsGuard: 清空归档异常: " + t);
+        log("SnsGuard: 清空已删除异常: " + t);
+    }
+}
+
+void onClearCacheClick(View v) {
+    try {
+        clearSnsCache();
+        toast("朋友圈缓存已清空");
+        if (settingsDlg != null) settingsDlg.dismiss();
+    } catch (Throwable t) {
+        log("SnsGuard: 清空缓存异常: " + t);
     }
 }
 

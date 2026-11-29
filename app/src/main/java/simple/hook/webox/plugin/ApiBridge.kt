@@ -35,6 +35,15 @@ import simple.hook.webox.core.WeChatExtraSender
 import simple.hook.webox.core.WeChatMediaSender
 import simple.hook.webox.core.WeChatSender
 import simple.hook.webox.core.WeChatSnsSender
+import simple.hook.webox.core.WeChatConversationExt
+import simple.hook.webox.core.WeChatContactExt
+import simple.hook.webox.core.WeChatDeviceInfo
+import simple.hook.webox.core.WeChatHostExt
+import simple.hook.webox.core.WeChatMsgFields
+import simple.hook.webox.core.WeChatMsgStats
+import simple.hook.webox.core.WeChatSnsExt
+import simple.hook.webox.core.WeChatToolExt2
+import simple.hook.webox.core.WeChatUiTools
 import simple.hook.webox.core.WeChatUiExt
 import simple.hook.webox.core.WeChatUiHooks
 import simple.hook.webox.core.WeChatVoiceSender
@@ -1922,40 +1931,41 @@ class ApiBridge(
         WeChatSnsQuery.getSnsSince(sinceSec, limit)
 
     // ===== 第十一批:朋友圈防删除归档 + 媒体解析(WeChatSnsGuard / WeChatSnsMedia) =====
+    // ===== 第十二批:演进为 WA 式全量缓存(已删除视图改为从缓存筛 deleted,语义不变) =====
 
-    /** getDeletedSnsList(limit):宿主归档的已删除朋友圈(最新删除在前,行口径同 getSnsList,多 deletedAt)。 */
+    /** getDeletedSnsList(limit):已删除朋友圈(按删除时间新→旧,行口径同 getSnsList,多 deleted/deletedAt)。 */
     fun getDeletedSnsList(limit: Int): List<Map<String, Any?>> =
         WeChatSnsGuard.deletedSnsList(limit)
 
-    /** getDeletedSnsById(snsId):归档里的一条已删除朋友圈;没有返回 null。 */
+    /** getDeletedSnsById(snsId):一条已删除朋友圈;没有(或没被删)返回 null。 */
     fun getDeletedSnsById(snsId: Long): Map<String, Any?>? =
         WeChatSnsGuard.deletedSnsById(snsId)
 
-    /** getDeletedSnsComments(snsId):某条朋友圈下已删除的评论归档(含 contentText 解出的评论文本)。 */
+    /** getDeletedSnsComments(snsId):某条朋友圈下已删除的评论(含 contentText 解出的评论文本)。 */
     fun getDeletedSnsComments(snsId: Long): List<Map<String, Any?>> =
         WeChatSnsGuard.deletedSnsComments(snsId)
 
-    /** clearDeletedSns():清空宿主已删除归档(动态+评论)。 */
+    /** clearDeletedSns():只清缓存里的已删除条目(动态+评论),未删缓存保留;清全部用 clearSnsCache()。 */
     fun clearDeletedSns(): Boolean = WeChatSnsGuard.clearDeleted()
 
-    /** setSnsArchiveEnabled(b):宿主已删除归档总开关(只管存不存,删除回调照常分发)。 */
+    /** setSnsArchiveEnabled(b):朋友圈缓存总开关(关=既不缓存也不归档,删除回调照常分发)。 */
     fun setSnsArchiveEnabled(enabled: Boolean) =
         WeChatSnsGuard.setArchiveEnabled(enabled)
 
-    /** isSnsArchiveEnabled():归档开关当前状态(默认开)。 */
+    /** isSnsArchiveEnabled():缓存开关当前状态(默认开)。 */
     fun isSnsArchiveEnabled(): Boolean = WeChatSnsGuard.isArchiveEnabled()
 
-    /** 一条朋友圈的 content 原始字节:活行优先,已删除的从归档取。 */
+    /** 一条朋友圈的 content 原始字节:活行 → 宿主缓存(第十二批;旧归档已并入缓存,不再单独查)。 */
     private fun snsContentBytes(snsId: Long): Pair<ByteArray, Boolean>? {
         WeChatSnsQuery.getSnsContentBytes(snsId)?.let { return it to false }
-        WeChatSnsGuard.deletedSnsContentBytes(snsId)?.let { return it to true }
+        WeChatSnsGuard.cachedContentBytes(snsId)?.let { return it }
         return null
     }
 
     /**
      * getSnsMediaList(snsId):从 TimeLineObject protobuf 解出的媒体
      * 数组(id/type/url/thumbUrl/宽高/实况标记;字段证据见
-     * WeChatSnsMedia)。活行与已删除归档都可解;无此条/无媒体返回空。
+     * WeChatSnsMedia)。活行与缓存(含已删除)都可解;无此条/无媒体返回空。
      */
     fun getSnsMediaList(snsId: Long): List<Map<String, Any?>> {
         val (bytes, _) = snsContentBytes(snsId) ?: return emptyList()
@@ -1965,16 +1975,34 @@ class ApiBridge(
     /**
      * getSnsDetail(snsId):解析后的朋友圈详情——text(正文)/
      * contentType/userName/createTime/title/description/media,
-     * 附 snsId 与 deleted(是否来自已删除归档)。解析不出返回 null。
+     * 附 snsId 与 deleted(该条是否已被删除)。来源优先序:
+     * 微信活行 → 宿主缓存(第十二批起未删帖子也能走缓存兜底)。
+     * 解析不出返回 null。
      */
     fun getSnsDetail(snsId: Long): Map<String, Any?>? {
-        val (bytes, fromArchive) = snsContentBytes(snsId) ?: return null
+        val (bytes, deleted) = snsContentBytes(snsId) ?: return null
         val detail = WeChatSnsMedia.parseTimeline(bytes) ?: return null
         val out = LinkedHashMap<String, Any?>(detail)
         out["snsId"] = snsId
-        out["deleted"] = fromArchive
+        out["deleted"] = deleted
         return out
     }
+
+    // ===== 第十二批:朋友圈全量缓存(WA 式,WeChatSnsGuard) =====
+
+    /** getCachedSnsList(limit):全部缓存帖子(createTime 新→旧),每条带 deleted 标记与解出的 text/mediaCount。 */
+    fun getCachedSnsList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsGuard.cachedSnsList(limit)
+
+    /** getCachedSnsById(snsId):缓存里的一条帖子(删没删都算);没有返回 null。 */
+    fun getCachedSnsById(snsId: Long): Map<String, Any?>? =
+        WeChatSnsGuard.cachedSnsById(snsId)
+
+    /** getCachedSnsCount():缓存帖子总数(只计动态,不含评论)。 */
+    fun getCachedSnsCount(): Int = WeChatSnsGuard.cachedSnsCount()
+
+    /** clearSnsCache():清空整个朋友圈缓存(帖子+评论,含已删除条目);只清已删除用 clearDeletedSns()。 */
+    fun clearSnsCache(): Boolean = WeChatSnsGuard.clearCache()
 
     // ===== 第十批:会话状态扩展(只读) =====
 
@@ -2183,4 +2211,2618 @@ class ApiBridge(
     /** 是否登录账号自己。 */
     fun isSelfWxid(wxid: String): Boolean =
         wxid.isNotEmpty() && wxid == SelfInfo.wxId
+
+    // ===== 第十三批:插件生态 / 宿主信息(桥内直写,非 core 委托) =====
+
+    /** 当前 ApiBridge 对外函数总数(反射数 declaredMethods,排除合成方法)。 */
+    fun getApiCount(): Int =
+        javaClass.declaredMethods.count { !it.isSynthetic }
+
+    /** 当前 ApiBridge 全部函数名(去重排序)。 */
+    fun getApiNames(): List<String> =
+        javaClass.declaredMethods.filter { !it.isSynthetic }
+            .map { it.name }.distinct().sorted()
+
+    /** API 批次版本(第十三批)。 */
+    fun getApiVersion(): String = "13.0"
+
+    /** 已安装插件总数(扫插件目录)。 */
+    fun getPluginCount(): Int =
+        runCatching { PluginScanner.scan().size }.getOrDefault(0)
+
+    /** 全部插件 id(目录名)列表。 */
+    fun getPluginIdList(): List<String> =
+        runCatching { PluginScanner.scan().map { it.id } }.getOrDefault(emptyList())
+
+    /** 按 id 查插件名(info.prop 的 name)。 */
+    fun getPluginNameById(id: String): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == id }?.info?.name ?: "" }
+            .getOrDefault("")
+
+    /** 按 id 查插件版本。 */
+    fun getPluginVersionById(id: String): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == id }?.info?.version ?: "" }
+            .getOrDefault("")
+
+    /** 按 id 查插件作者。 */
+    fun getPluginAuthorById(id: String): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == id }?.info?.author ?: "" }
+            .getOrDefault("")
+
+    /** 按 id 查插件 updateTime(YYYYMMDD)。 */
+    fun getPluginUpdateTimeById(id: String): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == id }?.info?.updateTime ?: "" }
+            .getOrDefault("")
+
+    /** 插件是否已安装。 */
+    fun isPluginInstalled(id: String): Boolean =
+        runCatching { PluginScanner.scan().any { it.id == id } }.getOrDefault(false)
+
+    /** 插件是否启用。 */
+    fun isPluginEnabledById(id: String): Boolean =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == id }?.enabled ?: false }
+            .getOrDefault(false)
+
+    /** 插件是否带设置面板(扫描期源码判定)。 */
+    fun pluginHasSettingsPanel(id: String): Boolean =
+        runCatching {
+            PluginScanner.scan().firstOrNull { it.id == id }?.hasSettingsPanel ?: false
+        }.getOrDefault(false)
+
+    /** 插件是否声明整页界面(扫描期源码判定)。 */
+    fun pluginHasPage(id: String): Boolean =
+        runCatching {
+            PluginScanner.scan().firstOrNull { it.id == id }?.hasPageMethod ?: false
+        }.getOrDefault(false)
+
+    /** 本插件自己的名称。 */
+    fun getCurrentPluginName(): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == pluginId }?.info?.name ?: "" }
+            .getOrDefault("")
+
+    /** 本插件自己的版本。 */
+    fun getCurrentPluginVersion(): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == pluginId }?.info?.version ?: "" }
+            .getOrDefault("")
+
+    /** 本插件自己的作者。 */
+    fun getCurrentPluginAuthor(): String =
+        runCatching { PluginScanner.scan().firstOrNull { it.id == pluginId }?.info?.author ?: "" }
+            .getOrDefault("")
+
+    /** 共享 KV 里以 prefix 开头的键列表。 */
+    fun getSharedKeysWithPrefix(prefix: String): List<String> =
+        PluginHost.sharedKeys().filter { it.startsWith(prefix) }
+
+    /** 共享 KV 是否有某键。 */
+    fun hasSharedKey(key: String): Boolean = PluginHost.sharedKeys().contains(key)
+
+    /** 共享 KV 键总数。 */
+    fun getSharedCount(): Int = PluginHost.sharedKeys().size
+
+    /** 批量写共享 KV。 */
+    fun setSharedMap(map: Map<String, Any?>): Boolean {
+        map.forEach { (k, v) -> PluginHost.setSharedValue(k, v) }
+        return true
+    }
+
+    /** 当前前台 Activity 全类名(取不到空串)。 */
+    fun getForegroundActivityClass(): String =
+        runCatching { PluginHost.resolveTopActivity()?.javaClass?.name ?: "" }.getOrDefault("")
+
+    /** 当前前台 Activity 简单类名。 */
+    fun getForegroundActivitySimpleName(): String =
+        runCatching { PluginHost.resolveTopActivity()?.javaClass?.simpleName ?: "" }
+            .getOrDefault("")
+
+    /** 当前前台 Activity 所在包名。 */
+    fun getForegroundPackageName(): String =
+        runCatching { PluginHost.resolveTopActivity()?.packageName ?: "" }.getOrDefault("")
+
+    /** 带自定义 id 发通知(同 id 再发会更新那条)。 */
+    fun notifyWithId(id: Int, title: String, text: String): Boolean = runCatching {
+        val ctx = app() ?: return false
+        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "webox_plugin_$pluginId"
+        nm.createNotificationChannel(
+            NotificationChannel(channelId, "WeBox 插件 $pluginId", NotificationManager.IMPORTANCE_DEFAULT)
+        )
+        val notification = android.app.Notification.Builder(ctx, channelId)
+            .setContentTitle("[$pluginId] $title")
+            .setContentText(text)
+            .setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setAutoCancel(true)
+            .build()
+        nm.notify(id, notification)
+        true
+    }.getOrDefault(false)
+
+    /** 按 id 取消一条通知。 */
+    fun cancelNotificationById(id: Int): Boolean = runCatching {
+        val ctx = app() ?: return false
+        (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancel(id)
+        true
+    }.getOrDefault(false)
+
+    /** 取消全部通知(系统级,含微信自己的,慎用)。 */
+    fun cancelAllNotifications(): Boolean = runCatching {
+        val ctx = app() ?: return false
+        (ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).cancelAll()
+        true
+    }.getOrDefault(false)
+
+    /** 剪贴板是否有文本。 */
+    fun hasClipboardText(): Boolean = getClipboardText().isNotEmpty()
+
+    /** 清空剪贴板(写空文本)。 */
+    fun clearClipboardText(): Boolean = setClipboardText("")
+
+    /** 按模式震动(pattern 为时长序列毫秒,repeat=-1 不循环)。 */
+    fun vibratePattern(pattern: List<Long>, repeat: Int): Boolean = runCatching {
+        val ctx = app() ?: return false
+        val vibrator = ctx.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator
+            ?: return false
+        vibrator.vibrate(
+            android.os.VibrationEffect.createWaveform(pattern.toLongArray(), repeat)
+        )
+        true
+    }.getOrDefault(false)
+
+    /** 停止当前震动。 */
+    fun cancelVibrate(): Boolean = runCatching {
+        val ctx = app() ?: return false
+        (ctx.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator)?.cancel()
+        true
+    }.getOrDefault(false)
+
+    /** 设备是否有震动马达。 */
+    fun hasVibrator(): Boolean = runCatching {
+        val ctx = app() ?: return false
+        (ctx.getSystemService(Context.VIBRATOR_SERVICE) as? android.os.Vibrator)
+            ?.hasVibrator() ?: false
+    }.getOrDefault(false)
+
+    /** 长 Toast(无插件前缀)。 */
+    fun showLongToast(text: String): Boolean {
+        if (text.isEmpty()) return false
+        val ctx = app() ?: return false
+        mainHandler.post {
+            runCatching { Toast.makeText(ctx, text, Toast.LENGTH_LONG).show() }
+        }
+        return true
+    }
+
+    // ===== 第十三批:core 委托(生成,按域分节见 docs/API.md) =====
+    fun getMsgType(msgId: Long): Int =
+        WeChatMsgFields.msgType(msgId)
+
+    fun getMsgTalker(msgId: Long): String =
+        WeChatMsgFields.msgTalker(msgId)
+
+    fun getMsgSender(msgId: Long): String =
+        WeChatMsgFields.msgSender(msgId)
+
+    fun getMsgContent(msgId: Long): String =
+        WeChatMsgFields.msgContent(msgId)
+
+    fun getMsgRawContent(msgId: Long): String =
+        WeChatMsgFields.msgRawContent(msgId)
+
+    fun getMsgCreateTime(msgId: Long): Long =
+        WeChatMsgFields.msgCreateTime(msgId)
+
+    fun getMsgIsSend(msgId: Long): Boolean =
+        WeChatMsgFields.msgIsSend(msgId)
+
+    fun getMsgSvrId(msgId: Long): Long =
+        WeChatMsgFields.msgSvrId(msgId)
+
+    fun getMsgSourceById(msgId: Long): String =
+        WeChatMsgFields.msgSource(msgId)
+
+    fun getMsgAtUsers(msgId: Long): List<String> =
+        WeChatMsgFields.msgAtUsers(msgId)
+
+    fun getMsgIdBySvrId(svrId: Long): Long =
+        WeChatMsgFields.msgIdBySvrId(svrId)
+
+    fun getMsgTypeBySvrId(svrId: Long): Int =
+        WeChatMsgFields.msgTypeBySvr(svrId)
+
+    fun getMsgTalkerBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgTalkerBySvr(svrId)
+
+    fun getMsgSenderBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgSenderBySvr(svrId)
+
+    fun getMsgContentBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgContentBySvr(svrId)
+
+    fun getMsgCreateTimeBySvrId(svrId: Long): Long =
+        WeChatMsgFields.msgCreateTimeBySvr(svrId)
+
+    fun getMsgIsSendBySvrId(svrId: Long): Boolean =
+        WeChatMsgFields.msgIsSendBySvr(svrId)
+
+    fun isMsgText(msgId: Long): Boolean =
+        WeChatMsgFields.isTextMsg(msgId)
+
+    fun isMsgImage(msgId: Long): Boolean =
+        WeChatMsgFields.isImageMsg(msgId)
+
+    fun isMsgVoice(msgId: Long): Boolean =
+        WeChatMsgFields.isVoiceMsg(msgId)
+
+    fun isMsgVideo(msgId: Long): Boolean =
+        WeChatMsgFields.isVideoMsg(msgId)
+
+    fun isMsgEmoji(msgId: Long): Boolean =
+        WeChatMsgFields.isEmojiMsg(msgId)
+
+    fun isMsgApp(msgId: Long): Boolean =
+        WeChatMsgFields.isAppMsg(msgId)
+
+    fun isMsgSystem(msgId: Long): Boolean =
+        WeChatMsgFields.isSystemMsg(msgId)
+
+    fun isMsgQuote(msgId: Long): Boolean =
+        WeChatMsgFields.isQuoteMsg(msgId)
+
+    fun isMsgPat(msgId: Long): Boolean =
+        WeChatMsgFields.isPatMsg(msgId)
+
+    fun isMsgFile(msgId: Long): Boolean =
+        WeChatMsgFields.isFileMsg(msgId)
+
+    fun isMsgRecalled(msgId: Long): Boolean =
+        WeChatMsgFields.isRecalledMsg(msgId)
+
+    fun isMsgAtMe(msgId: Long): Boolean =
+        WeChatMsgFields.isAtMeMsg(msgId)
+
+    fun isMsgGroupChat(msgId: Long): Boolean =
+        WeChatMsgFields.isGroupMsg(msgId)
+
+    fun isMsgLink(msgId: Long): Boolean =
+        WeChatMsgFields.isLinkMsg(msgId)
+
+    fun isMsgTransfer(msgId: Long): Boolean =
+        WeChatMsgFields.isTransferMsg(msgId)
+
+    fun isMsgRedPacket(msgId: Long): Boolean =
+        WeChatMsgFields.isRedPacketMsg(msgId)
+
+    fun isMsgLocation(msgId: Long): Boolean =
+        WeChatMsgFields.isLocationMsg(msgId)
+
+    fun isMsgShareCard(msgId: Long): Boolean =
+        WeChatMsgFields.isShareCardMsg(msgId)
+
+    fun getMsgImageMd5(msgId: Long): String =
+        WeChatMsgFields.msgImageMd5(msgId)
+
+    fun getMsgImageBigUrl(msgId: Long): String =
+        WeChatMsgFields.msgImageBigUrl(msgId)
+
+    fun getMsgImageMidUrl(msgId: Long): String =
+        WeChatMsgFields.msgImageMidUrl(msgId)
+
+    fun getMsgImageThumbUrl(msgId: Long): String =
+        WeChatMsgFields.msgImageThumbUrl(msgId)
+
+    fun getMsgImageKey(msgId: Long): String =
+        WeChatMsgFields.msgImageKey(msgId)
+
+    fun getMsgFileTitle(msgId: Long): String =
+        WeChatMsgFields.msgFileTitle(msgId)
+
+    fun getMsgFileSize(msgId: Long): Long =
+        WeChatMsgFields.msgFileSize(msgId)
+
+    fun getMsgFileExt(msgId: Long): String =
+        WeChatMsgFields.msgFileExt(msgId)
+
+    fun getMsgFileMd5(msgId: Long): String =
+        WeChatMsgFields.msgFileMd5(msgId)
+
+    fun getMsgFileUrl(msgId: Long): String =
+        WeChatMsgFields.msgFileUrl(msgId)
+
+    fun getMsgFileKey(msgId: Long): String =
+        WeChatMsgFields.msgFileKey(msgId)
+
+    fun getMsgQuoteTitle(msgId: Long): String =
+        WeChatMsgFields.msgQuoteTitle(msgId)
+
+    fun getMsgQuoteContent(msgId: Long): String =
+        WeChatMsgFields.msgQuoteContent(msgId)
+
+    fun getMsgQuoteSender(msgId: Long): String =
+        WeChatMsgFields.msgQuoteSender(msgId)
+
+    fun getMsgQuoteDisplayName(msgId: Long): String =
+        WeChatMsgFields.msgQuoteDisplayName(msgId)
+
+    fun getMsgQuoteType(msgId: Long): Int =
+        WeChatMsgFields.msgQuoteType(msgId)
+
+    fun getMsgPatFromUser(msgId: Long): String =
+        WeChatMsgFields.msgPatFromUser(msgId)
+
+    fun getMsgPatTargetUser(msgId: Long): String =
+        WeChatMsgFields.msgPatTargetUser(msgId)
+
+    fun getMsgPatTemplate(msgId: Long): String =
+        WeChatMsgFields.msgPatTemplate(msgId)
+
+    fun getMsgPatTime(msgId: Long): Long =
+        WeChatMsgFields.msgPatTime(msgId)
+
+    fun getMsgAppTitle(msgId: Long): String =
+        WeChatMsgFields.msgAppTitle(msgId)
+
+    fun getMsgAppDesc(msgId: Long): String =
+        WeChatMsgFields.msgAppDesc(msgId)
+
+    fun getMsgAppUrl(msgId: Long): String =
+        WeChatMsgFields.msgAppUrl(msgId)
+
+    fun getMsgAppType(msgId: Long): Int =
+        WeChatMsgFields.msgAppType(msgId)
+
+    fun getMsgAppSourceName(msgId: Long): String =
+        WeChatMsgFields.msgAppSourceName(msgId)
+
+    fun getMsgLocationX(msgId: Long): String =
+        WeChatMsgFields.msgLocationX(msgId)
+
+    fun getMsgLocationY(msgId: Long): String =
+        WeChatMsgFields.msgLocationY(msgId)
+
+    fun getMsgLocationLabel(msgId: Long): String =
+        WeChatMsgFields.msgLocationLabel(msgId)
+
+    fun getMsgLocationPoiName(msgId: Long): String =
+        WeChatMsgFields.msgLocationPoiName(msgId)
+
+    fun getMsgLocationScale(msgId: Long): String =
+        WeChatMsgFields.msgLocationScale(msgId)
+
+    fun getMsgVoiceLengthMs(msgId: Long): Long =
+        WeChatMsgFields.msgVoiceLengthMs(msgId)
+
+    fun getMessageMap(msgId: Long): Map<String, Any?>? =
+        WeChatMsgFields.messageMap(msgId)
+
+    fun getMessageMapBySvrId(svrId: Long): Map<String, Any?>? =
+        WeChatMsgFields.messageMapBySvr(svrId)
+
+    fun getMsgField(msgId: Long, field: String): Any? =
+        WeChatMsgFields.msgField(msgId, field)
+
+    fun countTextMessages(talker: String): Int =
+        WeChatMsgStats.countTextMessages(talker)
+
+    fun countImageMessages(talker: String): Int =
+        WeChatMsgStats.countImageMessages(talker)
+
+    fun countVoiceMessages(talker: String): Int =
+        WeChatMsgStats.countVoiceMessages(talker)
+
+    fun countVideoMessages(talker: String): Int =
+        WeChatMsgStats.countVideoMessages(talker)
+
+    fun countEmojiMessages(talker: String): Int =
+        WeChatMsgStats.countEmojiMessages(talker)
+
+    fun countAppMessages(talker: String): Int =
+        WeChatMsgStats.countAppMessages(talker)
+
+    fun countLocationMessages(talker: String): Int =
+        WeChatMsgStats.countLocationMessages(talker)
+
+    fun countShareCardMessages(talker: String): Int =
+        WeChatMsgStats.countShareCardMessages(talker)
+
+    fun countVoipMessages(talker: String): Int =
+        WeChatMsgStats.countVoipMessages(talker)
+
+    fun countSystemMessages(talker: String): Int =
+        WeChatMsgStats.countSystemMessages(talker)
+
+    fun countTransferMessages(talker: String): Int =
+        WeChatMsgStats.countTransferMessages(talker)
+
+    fun countRedPacketMessages(talker: String): Int =
+        WeChatMsgStats.countRedPacketMessages(talker)
+
+    fun countAllTextMessages(): Int =
+        WeChatMsgStats.countAllTextMessages()
+
+    fun countAllImageMessages(): Int =
+        WeChatMsgStats.countAllImageMessages()
+
+    fun countAllVoiceMessages(): Int =
+        WeChatMsgStats.countAllVoiceMessages()
+
+    fun countAllVideoMessages(): Int =
+        WeChatMsgStats.countAllVideoMessages()
+
+    fun countAllEmojiMessages(): Int =
+        WeChatMsgStats.countAllEmojiMessages()
+
+    fun countAllAppMessages(): Int =
+        WeChatMsgStats.countAllAppMessages()
+
+    fun countAllSystemMessages(): Int =
+        WeChatMsgStats.countAllSystemMessages()
+
+    fun countAllMessagesByType(type: Int): Int =
+        WeChatMsgStats.countAllMessagesByType(type)
+
+    fun countGroupMessages(): Int =
+        WeChatMsgStats.countGroupMessages()
+
+    fun countPrivateMessages(): Int =
+        WeChatMsgStats.countPrivateMessages()
+
+    fun countOfficialMessages(): Int =
+        WeChatMsgStats.countOfficialMessages()
+
+    fun countSentMessages(): Int =
+        WeChatMsgStats.countSentMessages()
+
+    fun countReceivedMessages(): Int =
+        WeChatMsgStats.countReceivedMessages()
+
+    fun getTextMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getTextMessages(talker, limit)
+
+    fun getEmojiMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getEmojiMessages(talker, limit)
+
+    fun getAppMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAppMessages(talker, limit)
+
+    fun getLocationMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getLocationMessages(talker, limit)
+
+    fun getShareCardMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getShareCardMessages(talker, limit)
+
+    fun getVoipMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getVoipMessages(talker, limit)
+
+    fun getAllTextMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllTextMessages(limit)
+
+    fun getAllImageMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllImageMessages(limit)
+
+    fun getAllVideoMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllVideoMessages(limit)
+
+    fun getAllVoiceMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllVoiceMessages(limit)
+
+    fun getAllAppMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllAppMessages(limit)
+
+    fun getAllEmojiMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllEmojiMessages(limit)
+
+    fun getAllSystemMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllSystemMessages(limit)
+
+    fun getAllMessagesByType(type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllMessagesByType(type, limit)
+
+    fun getMessagesByTypes(talker: String, typesCsv: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesByTypes(talker, typesCsv, limit)
+
+    fun countMessagesByTypes(talker: String, typesCsv: String): Int =
+        WeChatMsgStats.countMessagesByTypes(talker, typesCsv)
+
+    fun countMessagesBySender(talker: String, wxid: String): Int =
+        WeChatMsgStats.countMessagesBySender(talker, wxid)
+
+    fun getMessagesBySender(talker: String, wxid: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesBySender(talker, wxid, limit)
+
+    fun countMyMessages(talker: String): Int =
+        WeChatMsgStats.countMyMessages(talker)
+
+    fun countTheirMessages(talker: String): Int =
+        WeChatMsgStats.countTheirMessages(talker)
+
+    fun getMyMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMyMessages(talker, limit)
+
+    fun getTheirMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getTheirMessages(talker, limit)
+
+    fun countMessagesYesterday(): Int =
+        WeChatMsgStats.countMessagesYesterday()
+
+    fun countMessagesYesterdayIn(talker: String): Int =
+        WeChatMsgStats.countMessagesYesterdayIn(talker)
+
+    fun countMessagesThisWeek(): Int =
+        WeChatMsgStats.countMessagesThisWeek()
+
+    fun countMessagesThisWeekIn(talker: String): Int =
+        WeChatMsgStats.countMessagesThisWeekIn(talker)
+
+    fun countMessagesThisMonth(): Int =
+        WeChatMsgStats.countMessagesThisMonth()
+
+    fun countMessagesThisMonthIn(talker: String): Int =
+        WeChatMsgStats.countMessagesThisMonthIn(talker)
+
+    fun countMessagesLastDays(days: Int): Int =
+        WeChatMsgStats.countMessagesLastDays(days)
+
+    fun countMessagesLastDaysIn(talker: String, days: Int): Int =
+        WeChatMsgStats.countMessagesLastDaysIn(talker, days)
+
+    fun countMessagesSince(sinceMs: Long): Int =
+        WeChatMsgStats.countMessagesSince(sinceMs)
+
+    fun countMessagesSinceIn(talker: String, sinceMs: Long): Int =
+        WeChatMsgStats.countMessagesSinceIn(talker, sinceMs)
+
+    fun countMessagesBetweenAll(startMs: Long, endMs: Long): Int =
+        WeChatMsgStats.countMessagesBetweenAll(startMs, endMs)
+
+    fun getMessagesTodayList(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesTodayList(talker, limit)
+
+    fun getAllMessagesToday(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllMessagesToday(limit)
+
+    fun getMessagesYesterdayList(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesYesterdayList(talker, limit)
+
+    fun getAllMessagesYesterday(limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllMessagesYesterday(limit)
+
+    fun getMessagesThisWeekList(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesThisWeekList(talker, limit)
+
+    fun getMessagesThisMonthList(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesThisMonthList(talker, limit)
+
+    fun getAllMessagesSince(sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllMessagesSince(sinceMs, limit)
+
+    fun getAllMessagesBetween(startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getAllMessagesBetween(startMs, endMs, limit)
+
+    fun getMessagesBefore(talker: String, beforeMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesBefore(talker, beforeMs, limit)
+
+    fun getMessagesSinceIn(talker: String, sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesSinceIn(talker, sinceMs, limit)
+
+    fun getMessagesOnDate(talker: String, dateStr: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesOnDate(talker, dateStr, limit)
+
+    fun countMessagesOnDate(talker: String, dateStr: String): Int =
+        WeChatMsgStats.countMessagesOnDate(talker, dateStr)
+
+    fun countKeywordMessages(keyword: String): Int =
+        WeChatMsgStats.countKeywordMessages(keyword)
+
+    fun countKeywordMessagesIn(talker: String, keyword: String): Int =
+        WeChatMsgStats.countKeywordMessagesIn(talker, keyword)
+
+    fun searchMessagesSince(keyword: String, sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.searchMessagesSince(keyword, sinceMs, limit)
+
+    fun searchMessagesBetween(keyword: String, startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.searchMessagesBetween(keyword, startMs, endMs, limit)
+
+    fun searchMessagesInTalkerBetween(talker: String, keyword: String, startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.searchMessagesInTalkerBetween(talker, keyword, startMs, endMs, limit)
+
+    fun getKeywordTopTalkers(keyword: String, limit: Int): List<Map<String, Any?>> =
+        WeChatMsgStats.getKeywordTopTalkers(keyword, limit)
+
+    fun searchMessagesByRegex(talker: String, regex: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.searchMessagesByRegex(talker, regex, limit)
+
+    fun getMessagesAround(talker: String, msgId: Long, before: Int, after: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesAround(talker, msgId, before, after)
+
+    fun getFirstMessage(talker: String): MsgInfoBean? =
+        WeChatMsgStats.getFirstMessage(talker)
+
+    fun getFirstMessageTime(talker: String): Long =
+        WeChatMsgStats.getFirstMessageTime(talker)
+
+    fun getLastMessageTime(talker: String): Long =
+        WeChatMsgStats.getLastMessageTime(talker)
+
+    fun getEarliestMessage(): MsgInfoBean? =
+        WeChatMsgStats.getEarliestMessage()
+
+    fun getLatestMessageAll(): MsgInfoBean? =
+        WeChatMsgStats.getLatestMessageAll()
+
+    fun getRandomMessage(talker: String): MsgInfoBean? =
+        WeChatMsgStats.getRandomMessage(talker)
+
+    fun getLongestMessage(talker: String): MsgInfoBean? =
+        WeChatMsgStats.getLongestMessage(talker)
+
+    fun getMessageCountByDay(talker: String, days: Int): List<Map<String, Any?>> =
+        WeChatMsgStats.getMessageCountByDay(talker, days)
+
+    fun getMessageCountByMonth(talker: String): List<Map<String, Any?>> =
+        WeChatMsgStats.getMessageCountByMonth(talker)
+
+    fun getMessageCountByHour(talker: String): List<Map<String, Any?>> =
+        WeChatMsgStats.getMessageCountByHour(talker)
+
+    fun countMessagesByHour(talker: String, hour: Int): Int =
+        WeChatMsgStats.countMessagesByHour(talker, hour)
+
+    fun getMessagesByHour(talker: String, hour: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgStats.getMessagesByHour(talker, hour, limit)
+
+    fun getBusiestHour(talker: String): Int =
+        WeChatMsgStats.getBusiestHour(talker)
+
+    fun getTopTalkers(limit: Int): List<Map<String, Any?>> =
+        WeChatMsgStats.getTopTalkers(limit)
+
+    fun getTopGroupTalkers(limit: Int): List<Map<String, Any?>> =
+        WeChatMsgStats.getTopGroupTalkers(limit)
+
+    fun getTopPrivateTalkers(limit: Int): List<Map<String, Any?>> =
+        WeChatMsgStats.getTopPrivateTalkers(limit)
+
+    fun getMostActiveTalker(): String =
+        WeChatMsgStats.getMostActiveTalker()
+
+    fun getGroupTopSpeakers(roomId: String, limit: Int): List<Map<String, Any?>> =
+        WeChatMsgStats.getGroupTopSpeakers(roomId, limit)
+
+    fun getGroupMemberMessageCount(roomId: String, wxid: String): Int =
+        WeChatMsgStats.getGroupMemberMessageCount(roomId, wxid)
+
+    fun getGroupActiveMemberCount(roomId: String, days: Int): Int =
+        WeChatMsgStats.getGroupActiveMemberCount(roomId, days)
+
+    fun getGroupSilentMembers(roomId: String, days: Int, limit: Int): List<String> =
+        WeChatMsgStats.getGroupSilentMembers(roomId, days, limit)
+
+    fun getChatSpanDays(talker: String): Int =
+        WeChatMsgStats.getChatSpanDays(talker)
+
+    fun getAvgMessagesPerDay(talker: String): Double =
+        WeChatMsgStats.getAvgMessagesPerDay(talker)
+
+    fun exportMessagesText(talker: String, limit: Int): String =
+        WeChatMsgStats.exportMessagesText(talker, limit)
+
+    fun getContactPyInitial(wxid: String): String =
+        WeChatContactExt.contactPyInitial(wxid)
+
+    fun getContactQuanPin(wxid: String): String =
+        WeChatContactExt.contactQuanPin(wxid)
+
+    fun getContactVerifyFlag(wxid: String): Int =
+        WeChatContactExt.contactVerifyFlag(wxid)
+
+    fun getContactLabelIds(wxid: String): String =
+        WeChatContactExt.contactLabelIdsRaw(wxid)
+
+    fun getContactLabelIdList(wxid: String): List<Int> =
+        WeChatContactExt.contactLabelIdList(wxid)
+
+    fun getContactEncryptWxid(wxid: String): String =
+        WeChatContactExt.contactEncryptWxid(wxid)
+
+    fun getContactAvatarBig(wxid: String): String =
+        WeChatContactExt.contactAvatarBig(wxid)
+
+    fun getContactField(wxid: String, field: String): Any? =
+        WeChatContactExt.contactField(wxid, field)
+
+    fun isVerifiedAccount(wxid: String): Boolean =
+        WeChatContactExt.isVerifiedAccount(wxid)
+
+    fun getFriendsWithRemark(limit: Int): List<FriendInfo> =
+        WeChatContactExt.getFriendsWithRemark(limit)
+
+    fun getFriendsWithoutRemark(limit: Int): List<FriendInfo> =
+        WeChatContactExt.getFriendsWithoutRemark(limit)
+
+    fun countFriendsWithRemark(): Int =
+        WeChatContactExt.countFriendsWithRemark()
+
+    fun countFriendsWithoutRemark(): Int =
+        WeChatContactExt.countFriendsWithoutRemark()
+
+    fun getFriendsByPyInitial(initial: String, limit: Int): List<FriendInfo> =
+        WeChatContactExt.getFriendsByPyInitial(initial, limit)
+
+    fun getContactsByPyInitial(initial: String, limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getContactsByPyInitial(initial, limit)
+
+    fun countLabeledFriends(): Int =
+        WeChatContactExt.countLabeledFriends()
+
+    fun getVerifiedAccountList(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getVerifiedAccountList(limit)
+
+    fun getVerifiedAccountCount(): Int =
+        WeChatContactExt.getVerifiedAccountCount()
+
+    fun getOpenImContactList(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getOpenImContactList(limit)
+
+    fun getOpenImContactCount(): Int =
+        WeChatContactExt.getOpenImContactCount()
+
+    fun getDeletedContactList(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getDeletedContactList(limit)
+
+    fun getDeletedContactCount(): Int =
+        WeChatContactExt.getDeletedContactCount()
+
+    fun countBlacklisted(): Int =
+        WeChatContactExt.countBlacklisted()
+
+    fun getImChatroomList(): List<GroupInfo> =
+        WeChatContactExt.getImChatroomList()
+
+    fun getImChatroomCount(): Int =
+        WeChatContactExt.getImChatroomCount()
+
+    fun getLabelIdByName(name: String): Int =
+        WeChatContactExt.getLabelIdByName(name)
+
+    fun getLabelNameById(labelId: Int): String =
+        WeChatContactExt.getLabelNameById(labelId)
+
+    fun getAllLabelIds(): List<Int> =
+        WeChatContactExt.getAllLabelIds()
+
+    fun getLabelCount(): Int =
+        WeChatContactExt.getLabelCount()
+
+    fun getMostUsedLabel(): Map<String, Any?>? =
+        WeChatContactExt.getMostUsedLabel()
+
+    fun getFriendRequestList(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getFriendRequestList(limit)
+
+    fun getFriendRequestMessages(limit: Int): List<String> =
+        WeChatContactExt.getFriendRequestMessages(limit)
+
+    fun getGroupNotice(roomId: String): String =
+        WeChatContactExt.groupNotice(roomId)
+
+    fun getGroupNoticeEditor(roomId: String): String =
+        WeChatContactExt.groupNoticeEditor(roomId)
+
+    fun getGroupNoticeTime(roomId: String): Long =
+        WeChatContactExt.groupNoticeTime(roomId)
+
+    fun getGroupName(roomId: String): String =
+        WeChatContactExt.groupName(roomId)
+
+    fun getGroupOwnerName(roomId: String): String =
+        WeChatContactExt.groupOwnerName(roomId)
+
+    fun getGroupAvatarUrl(roomId: String): String =
+        WeChatContactExt.groupAvatarUrl(roomId)
+
+    fun getGroupsOwnedBy(wxid: String): List<GroupInfo> =
+        WeChatContactExt.getGroupsOwnedBy(wxid)
+
+    fun getMyOwnedGroups(): List<GroupInfo> =
+        WeChatContactExt.getMyOwnedGroups()
+
+    fun countGroupsOwnedBy(wxid: String): Int =
+        WeChatContactExt.countGroupsOwnedBy(wxid)
+
+    fun getBiggestGroup(): Map<String, Any?>? =
+        WeChatContactExt.getBiggestGroup()
+
+    fun getGroupTotalMembers(): Int =
+        WeChatContactExt.getGroupTotalMembers()
+
+    fun getAverageGroupSize(): Double =
+        WeChatContactExt.getAverageGroupSize()
+
+    fun isGroupMember(roomId: String, wxid: String): Boolean =
+        WeChatContactExt.isGroupMember(roomId, wxid)
+
+    fun getGroupMemberIndex(roomId: String, wxid: String): Int =
+        WeChatContactExt.getGroupMemberIndex(roomId, wxid)
+
+    fun getGroupMemberNickname(roomId: String, wxid: String): String =
+        WeChatContactExt.groupMemberNickname(roomId, wxid)
+
+    fun getGroupMemberRemark(roomId: String, wxid: String): String =
+        WeChatContactExt.groupMemberRemark(roomId, wxid)
+
+    fun getGroupMemberAvatarUrl(roomId: String, wxid: String): String =
+        WeChatContactExt.groupMemberAvatarUrl(roomId, wxid)
+
+    fun getGroupMemberInfo(roomId: String, wxid: String): Map<String, Any?>? =
+        WeChatContactExt.getGroupMemberInfo(roomId, wxid)
+
+    fun getGroupMembersInfo(roomId: String, limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getGroupMembersInfo(roomId, limit)
+
+    fun getCommonGroupNames(wxid: String): List<String> =
+        WeChatContactExt.getCommonGroupNames(wxid)
+
+    fun getCommonGroupCount(wxid: String): Int =
+        WeChatContactExt.getCommonGroupCount(wxid)
+
+    fun getFriendsByMessageCount(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getFriendsByMessageCount(limit)
+
+    fun getSnsLikes(snsId: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsLikes(snsId, limit)
+
+    fun getSnsCommentRows(snsId: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsCommentRows(snsId, limit)
+
+    fun getSnsLikeCount(snsId: Long): Int =
+        WeChatSnsExt.getSnsLikeCount(snsId)
+
+    fun getSnsRealCommentCount(snsId: Long): Int =
+        WeChatSnsExt.getSnsRealCommentCount(snsId)
+
+    fun getSnsLikeUsers(snsId: Long): List<String> =
+        WeChatSnsExt.getSnsLikeUsers(snsId)
+
+    fun getSnsCommentUsers(snsId: Long): List<String> =
+        WeChatSnsExt.getSnsCommentUsers(snsId)
+
+    fun getSnsInteractionUsers(snsId: Long): List<String> =
+        WeChatSnsExt.getSnsInteractionUsers(snsId)
+
+    fun getSnsCommentsByUser(snsId: Long, userName: String): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsCommentsByUser(snsId, userName)
+
+    fun getSnsLastInteractionTime(snsId: Long): Long =
+        WeChatSnsExt.getSnsLastInteractionTime(snsId)
+
+    fun isSnsLikedByMe(snsId: Long): Boolean =
+        WeChatSnsExt.isSnsLikedByMe(snsId)
+
+    fun getMyLikedSnsIds(limit: Int): List<Long> =
+        WeChatSnsExt.getMyLikedSnsIds(limit)
+
+    fun getMyLikedSnsCount(): Int =
+        WeChatSnsExt.getMyLikedSnsCount()
+
+    fun getSnsLikesReceivedCount(): Int =
+        WeChatSnsExt.getSnsLikesReceivedCount()
+
+    fun getSnsCommentsReceivedCount(): Int =
+        WeChatSnsExt.getSnsCommentsReceivedCount()
+
+    fun getSnsInteractionsReceivedCount(): Int =
+        WeChatSnsExt.getSnsInteractionsReceivedCount()
+
+    fun getWhoLikedMe(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getWhoLikedMe(limit)
+
+    fun getLikesGivenTo(userName: String): Int =
+        WeChatSnsExt.getLikesGivenTo(userName)
+
+    fun getSnsUserName(snsId: Long): String =
+        WeChatSnsExt.snsUserName(snsId)
+
+    fun getSnsCreateTimeSec(snsId: Long): Long =
+        WeChatSnsExt.snsCreateTimeSec(snsId)
+
+    fun getSnsTypeValue(snsId: Long): Int =
+        WeChatSnsExt.snsTypeValue(snsId)
+
+    fun getSnsSourceType(snsId: Long): Int =
+        WeChatSnsExt.snsSourceType(snsId)
+
+    fun getSnsText(snsId: Long): String =
+        WeChatSnsExt.snsText(snsId)
+
+    fun getSnsContentType(snsId: Long): Int =
+        WeChatSnsExt.snsContentType(snsId)
+
+    fun getSnsTitle(snsId: Long): String =
+        WeChatSnsExt.snsTitle(snsId)
+
+    fun getSnsDescription(snsId: Long): String =
+        WeChatSnsExt.snsDescription(snsId)
+
+    fun getSnsMediaCount(snsId: Long): Int =
+        WeChatSnsExt.snsMediaCount(snsId)
+
+    fun getSnsMediaUrls(snsId: Long): List<String> =
+        WeChatSnsExt.snsMediaUrls(snsId)
+
+    fun getSnsThumbUrls(snsId: Long): List<String> =
+        WeChatSnsExt.snsThumbUrls(snsId)
+
+    fun getSnsFirstMediaUrl(snsId: Long): String =
+        WeChatSnsExt.snsFirstMediaUrl(snsId)
+
+    fun getSnsVideoUrl(snsId: Long): String =
+        WeChatSnsExt.snsVideoUrl(snsId)
+
+    fun getSnsByContentType(contentType: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsByContentType(contentType, limit)
+
+    fun getSnsImagePosts(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsImagePosts(limit)
+
+    fun getSnsVideoPosts(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsVideoPosts(limit)
+
+    fun getSnsTextPosts(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsTextPosts(limit)
+
+    fun getSnsLinkPosts(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsLinkPosts(limit)
+
+    fun searchSnsByKeyword(keyword: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.searchSnsByKeyword(keyword, limit)
+
+    fun getSnsTotalMediaCount(): Int =
+        WeChatSnsExt.getSnsTotalMediaCount()
+
+    fun getSnsTodayCount(): Int =
+        WeChatSnsExt.getSnsTodayCount()
+
+    fun getSnsTodayList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsTodayList(limit)
+
+    fun getSnsBetween(startSec: Long, endSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsBetween(startSec, endSec, limit)
+
+    fun getSnsBySourceType(sourceType: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getSnsBySourceType(sourceType, limit)
+
+    fun countSnsBySourceType(sourceType: Int): Int =
+        WeChatSnsExt.countSnsBySourceType(sourceType)
+
+    fun getMySnsList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getMySnsList(limit)
+
+    fun getMySnsCount(): Int =
+        WeChatSnsExt.getMySnsCount()
+
+    fun getSnsUserStats(userName: String): Map<String, Any?>? =
+        WeChatSnsExt.getSnsUserStats(userName)
+
+    fun getSnsFirstTimeByUser(userName: String): Long =
+        WeChatSnsExt.getSnsFirstTimeByUser(userName)
+
+    fun getSnsLastTimeByUser(userName: String): Long =
+        WeChatSnsExt.getSnsLastTimeByUser(userName)
+
+    fun getCachedSnsDeletedCount(): Int =
+        WeChatSnsExt.getCachedSnsDeletedCount()
+
+    fun getCachedSnsByUser(userName: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getCachedSnsByUser(userName, limit)
+
+    fun getCachedDeletedSnsByUser(userName: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getCachedDeletedSnsByUser(userName, limit)
+
+    fun getCachedSnsCountByUser(userName: String): Int =
+        WeChatSnsExt.getCachedSnsCountByUser(userName)
+
+    fun getCachedSnsAuthors(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.getCachedSnsAuthors(limit)
+
+    fun searchCachedSns(keyword: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsExt.searchCachedSns(keyword, limit)
+
+    fun getCachedSnsMediaTotal(): Int =
+        WeChatSnsExt.getCachedSnsMediaTotal()
+
+    fun isSnsCached(snsId: Long): Boolean =
+        WeChatSnsExt.isSnsCached(snsId)
+
+    fun isSnsMarkedDeleted(snsId: Long): Boolean =
+        WeChatSnsExt.isSnsMarkedDeleted(snsId)
+
+    fun getCachedSnsText(snsId: Long): String =
+        WeChatSnsExt.getCachedSnsText(snsId)
+
+    fun getCachedSnsMediaList(snsId: Long): List<Map<String, Any?>> =
+        WeChatSnsExt.getCachedSnsMediaList(snsId)
+
+    fun getDeletedSnsCommentCount(snsId: Long): Int =
+        WeChatSnsExt.getDeletedSnsCommentCount(snsId)
+
+    fun getConversationDigest(talker: String): String =
+        WeChatConversationExt.conversationDigest(talker)
+
+    fun getConversationDigestUser(talker: String): String =
+        WeChatConversationExt.conversationDigestUser(talker)
+
+    fun getConversationContent(talker: String): String =
+        WeChatConversationExt.conversationContent(talker)
+
+    fun getConversationMsgType(talker: String): String =
+        WeChatConversationExt.conversationMsgType(talker)
+
+    fun getConversationFlag(talker: String): Long =
+        WeChatConversationExt.conversationFlag(talker)
+
+    fun getConversationParentRef(talker: String): String =
+        WeChatConversationExt.conversationParentRef(talker)
+
+    fun getConversationMsgCount(talker: String): Int =
+        WeChatConversationExt.conversationMsgCount(talker)
+
+    fun getConversationIsSend(talker: String): Boolean =
+        WeChatConversationExt.conversationIsSend(talker)
+
+    fun getConversationField(talker: String, field: String): Any? =
+        WeChatConversationExt.conversationField(talker, field)
+
+    fun getTotalConversationMsgCount(): Int =
+        WeChatConversationExt.totalConversationMsgCount()
+
+    fun countGroupConversations(): Int =
+        WeChatConversationExt.countGroupConversations()
+
+    fun countPrivateConversations(): Int =
+        WeChatConversationExt.countPrivateConversations()
+
+    fun countOfficialConversations(): Int =
+        WeChatConversationExt.countOfficialConversations()
+
+    fun countTopConversations(): Int =
+        WeChatConversationExt.countTopConversations()
+
+    fun countDndConversations(): Int =
+        WeChatConversationExt.countDndConversations()
+
+    fun countAtMeConversations(): Int =
+        WeChatConversationExt.countAtMeConversations()
+
+    fun dp2px(v: Any?, dp: Double): Int =
+        WeChatUiTools.dp2px(v, dp)
+
+    fun px2dp(v: Any?, px: Int): Double =
+        WeChatUiTools.px2dp(v, px)
+
+    fun sp2px(v: Any?, sp: Double): Int =
+        WeChatUiTools.sp2px(v, sp)
+
+    fun px2sp(v: Any?, px: Int): Double =
+        WeChatUiTools.px2sp(v, px)
+
+    fun dp2pxGlobal(dp: Double): Int =
+        WeChatUiTools.dp2pxGlobal(dp)
+
+    fun px2dpGlobal(px: Int): Double =
+        WeChatUiTools.px2dpGlobal(px)
+
+    fun findViewByIdIn(root: Any?, id: Int): android.view.View? =
+        WeChatUiTools.findViewByIdIn(root, id)
+
+    fun findViewByClass(root: Any?, className: String): android.view.View? =
+        WeChatUiTools.findViewByClass(root, className)
+
+    fun findViewsByClass(root: Any?, className: String, limit: Int): List<Any?> =
+        WeChatUiTools.findViewsByClass(root, className, limit)
+
+    fun findViewByText(root: Any?, text: String): android.view.View? =
+        WeChatUiTools.findViewByText(root, text)
+
+    fun findViewByExactText(root: Any?, text: String): android.view.View? =
+        WeChatUiTools.findViewByExactText(root, text)
+
+    fun findParentByClass(v: Any?, className: String): android.view.View? =
+        WeChatUiTools.findParentByClass(v, className)
+
+    fun getViewClassName(v: Any?): String =
+        WeChatUiTools.getViewClassName(v)
+
+    fun getViewSimpleClassName(v: Any?): String =
+        WeChatUiTools.getViewSimpleClassName(v)
+
+    fun getViewId(v: Any?): Int =
+        WeChatUiTools.getViewId(v)
+
+    fun getViewIdName(v: Any?): String =
+        WeChatUiTools.getViewIdName(v)
+
+    fun setViewIdValue(v: Any?, id: Int): Boolean =
+        WeChatUiTools.setViewIdValue(v, id)
+
+    fun getViewVisibility(v: Any?): Int =
+        WeChatUiTools.getViewVisibility(v)
+
+    fun getViewVisibilityName(v: Any?): String =
+        WeChatUiTools.getViewVisibilityName(v)
+
+    fun setViewVisibility(v: Any?, visibility: Int): Boolean =
+        WeChatUiTools.setViewVisibility(v, visibility)
+
+    fun setViewVisibilityByName(v: Any?, name: String): Boolean =
+        WeChatUiTools.setViewVisibilityByName(v, name)
+
+    fun showView(v: Any?): Boolean =
+        WeChatUiTools.showView(v)
+
+    fun hideView(v: Any?): Boolean =
+        WeChatUiTools.hideView(v)
+
+    fun goneView(v: Any?): Boolean =
+        WeChatUiTools.goneView(v)
+
+    fun isViewVisible(v: Any?): Boolean =
+        WeChatUiTools.isViewVisible(v)
+
+    fun isViewShown(v: Any?): Boolean =
+        WeChatUiTools.isViewShown(v)
+
+    fun isViewGone(v: Any?): Boolean =
+        WeChatUiTools.isViewGone(v)
+
+    fun getViewWidth(v: Any?): Int =
+        WeChatUiTools.getViewWidth(v)
+
+    fun getViewHeight(v: Any?): Int =
+        WeChatUiTools.getViewHeight(v)
+
+    fun getViewMeasuredWidth(v: Any?): Int =
+        WeChatUiTools.getViewMeasuredWidth(v)
+
+    fun getViewMeasuredHeight(v: Any?): Int =
+        WeChatUiTools.getViewMeasuredHeight(v)
+
+    fun measureViewWidth(v: Any?): Int =
+        WeChatUiTools.measureViewWidth(v)
+
+    fun measureViewHeight(v: Any?): Int =
+        WeChatUiTools.measureViewHeight(v)
+
+    fun getViewLeft(v: Any?): Int =
+        WeChatUiTools.getViewLeft(v)
+
+    fun getViewTop(v: Any?): Int =
+        WeChatUiTools.getViewTop(v)
+
+    fun getViewScreenX(v: Any?): Int =
+        WeChatUiTools.getViewScreenX(v)
+
+    fun getViewScreenY(v: Any?): Int =
+        WeChatUiTools.getViewScreenY(v)
+
+    fun getViewCenterScreenX(v: Any?): Int =
+        WeChatUiTools.getViewCenterScreenX(v)
+
+    fun getViewCenterScreenY(v: Any?): Int =
+        WeChatUiTools.getViewCenterScreenY(v)
+
+    fun isViewOnScreen(v: Any?): Boolean =
+        WeChatUiTools.isViewOnScreen(v)
+
+    fun getViewAlphaValue(v: Any?): Float =
+        WeChatUiTools.getViewAlphaValue(v)
+
+    fun setViewAlphaValue(v: Any?, alpha: Double): Boolean =
+        WeChatUiTools.setViewAlphaValue(v, alpha)
+
+    fun setViewEnabledState(v: Any?, enabled: Boolean): Boolean =
+        WeChatUiTools.setViewEnabledState(v, enabled)
+
+    fun isViewEnabledState(v: Any?): Boolean =
+        WeChatUiTools.isViewEnabledState(v)
+
+    fun setViewClickableState(v: Any?, clickable: Boolean): Boolean =
+        WeChatUiTools.setViewClickableState(v, clickable)
+
+    fun setViewSelectedState(v: Any?, selected: Boolean): Boolean =
+        WeChatUiTools.setViewSelectedState(v, selected)
+
+    fun isViewSelectedState(v: Any?): Boolean =
+        WeChatUiTools.isViewSelectedState(v)
+
+    fun setViewFocusableState(v: Any?, focusable: Boolean): Boolean =
+        WeChatUiTools.setViewFocusableState(v, focusable)
+
+    fun requestViewFocus(v: Any?): Boolean =
+        WeChatUiTools.requestViewFocus(v)
+
+    fun clearViewFocus(v: Any?): Boolean =
+        WeChatUiTools.clearViewFocus(v)
+
+    fun isViewFocused(v: Any?): Boolean =
+        WeChatUiTools.isViewFocused(v)
+
+    fun performViewClick(v: Any?): Boolean =
+        WeChatUiTools.performViewClick(v)
+
+    fun performViewLongClick(v: Any?): Boolean =
+        WeChatUiTools.performViewLongClick(v)
+
+    fun bringViewToFront(v: Any?): Boolean =
+        WeChatUiTools.bringViewToFront(v)
+
+    fun getViewTagValue(v: Any?): Any? =
+        WeChatUiTools.getViewTagValue(v)
+
+    fun setViewTagValue(v: Any?, tag: Any?): Boolean =
+        WeChatUiTools.setViewTagValue(v, tag)
+
+    fun getViewContentDescription(v: Any?): String =
+        WeChatUiTools.getViewContentDescription(v)
+
+    fun setViewContentDescription(v: Any?, desc: String): Boolean =
+        WeChatUiTools.setViewContentDescription(v, desc)
+
+    fun setViewElevationPx(v: Any?, elevation: Double): Boolean =
+        WeChatUiTools.setViewElevationPx(v, elevation)
+
+    fun getViewRotationValue(v: Any?): Float =
+        WeChatUiTools.getViewRotationValue(v)
+
+    fun setViewRotationValue(v: Any?, degrees: Double): Boolean =
+        WeChatUiTools.setViewRotationValue(v, degrees)
+
+    fun setViewScale(v: Any?, scaleX: Double, scaleY: Double): Boolean =
+        WeChatUiTools.setViewScale(v, scaleX, scaleY)
+
+    fun setViewTranslation(v: Any?, xPx: Double, yPx: Double): Boolean =
+        WeChatUiTools.setViewTranslation(v, xPx, yPx)
+
+    fun invalidateView(v: Any?): Boolean =
+        WeChatUiTools.invalidateView(v)
+
+    fun getViewLayoutWidth(v: Any?): Int =
+        WeChatUiTools.getViewLayoutWidth(v)
+
+    fun getViewLayoutHeight(v: Any?): Int =
+        WeChatUiTools.getViewLayoutHeight(v)
+
+    fun setViewLayoutSize(v: Any?, widthPx: Int, heightPx: Int): Boolean =
+        WeChatUiTools.setViewLayoutSize(v, widthPx, heightPx)
+
+    fun setViewLayoutSizeDp(v: Any?, widthDp: Double, heightDp: Double): Boolean =
+        WeChatUiTools.setViewLayoutSizeDp(v, widthDp, heightDp)
+
+    fun getViewMargins(v: Any?): List<Int> =
+        WeChatUiTools.getViewMargins(v)
+
+    fun setViewMargins(v: Any?, left: Int, top: Int, right: Int, bottom: Int): Boolean =
+        WeChatUiTools.setViewMargins(v, left, top, right, bottom)
+
+    fun setViewMarginsDp(v: Any?, left: Double, top: Double, right: Double, bottom: Double): Boolean =
+        WeChatUiTools.setViewMarginsDp(v, left, top, right, bottom)
+
+    fun setViewPaddingPx(v: Any?, left: Int, top: Int, right: Int, bottom: Int): Boolean =
+        WeChatUiTools.setViewPaddingPx(v, left, top, right, bottom)
+
+    fun setViewPaddingDp(v: Any?, left: Double, top: Double, right: Double, bottom: Double): Boolean =
+        WeChatUiTools.setViewPaddingDp(v, left, top, right, bottom)
+
+    fun getViewPadding(v: Any?): List<Int> =
+        WeChatUiTools.getViewPadding(v)
+
+    fun getViewWeight(v: Any?): Float =
+        WeChatUiTools.getViewWeight(v)
+
+    fun setViewWeight(v: Any?, weight: Double): Boolean =
+        WeChatUiTools.setViewWeight(v, weight)
+
+    fun setViewMinSize(v: Any?, widthPx: Int, heightPx: Int): Boolean =
+        WeChatUiTools.setViewMinSize(v, widthPx, heightPx)
+
+    fun getChildCountOf(v: Any?): Int =
+        WeChatUiTools.getChildCountOf(v)
+
+    fun getChildViewAt(v: Any?, index: Int): android.view.View? =
+        WeChatUiTools.getChildViewAt(v, index)
+
+    fun getParentView(v: Any?): android.view.View? =
+        WeChatUiTools.getParentView(v)
+
+    fun addChildView(parent: Any?, child: Any?): Boolean =
+        WeChatUiTools.addChildView(parent, child)
+
+    fun removeChildView(parent: Any?, child: Any?): Boolean =
+        WeChatUiTools.removeChildView(parent, child)
+
+    fun removeViewFromParent(v: Any?): Boolean =
+        WeChatUiTools.removeViewFromParent(v)
+
+    fun removeAllChildViews(v: Any?): Boolean =
+        WeChatUiTools.removeAllChildViews(v)
+
+    fun getChildIndex(parent: Any?, child: Any?): Int =
+        WeChatUiTools.getChildIndex(parent, child)
+
+    fun countViewsInTree(root: Any?): Int =
+        WeChatUiTools.countViewsInTree(root)
+
+    fun getViewText(v: Any?): String =
+        WeChatUiTools.getViewText(v)
+
+    fun setViewText(v: Any?, text: String): Boolean =
+        WeChatUiTools.setViewText(v, text)
+
+    fun appendViewText(v: Any?, text: String): Boolean =
+        WeChatUiTools.appendViewText(v, text)
+
+    fun getViewTextLength(v: Any?): Int =
+        WeChatUiTools.getViewTextLength(v)
+
+    fun getViewHintText(v: Any?): String =
+        WeChatUiTools.getViewHintText(v)
+
+    fun setViewHintText(v: Any?, hint: String): Boolean =
+        WeChatUiTools.setViewHintText(v, hint)
+
+    fun getTextSizePx(v: Any?): Float =
+        WeChatUiTools.getTextSizePx(v)
+
+    fun setTextSizeSp(v: Any?, sp: Double): Boolean =
+        WeChatUiTools.setTextSizeSp(v, sp)
+
+    fun setTextSizePx(v: Any?, px: Double): Boolean =
+        WeChatUiTools.setTextSizePx(v, px)
+
+    fun setTextColorValue(v: Any?, color: Int): Boolean =
+        WeChatUiTools.setTextColorValue(v, color)
+
+    fun setTextColorHex(v: Any?, hex: String): Boolean =
+        WeChatUiTools.setTextColorHex(v, hex)
+
+    fun getTextColorValue(v: Any?): Int =
+        WeChatUiTools.getTextColorValue(v)
+
+    fun setTextBold(v: Any?, bold: Boolean): Boolean =
+        WeChatUiTools.setTextBold(v, bold)
+
+    fun setTextItalic(v: Any?, italic: Boolean): Boolean =
+        WeChatUiTools.setTextItalic(v, italic)
+
+    fun setTextStyleValue(v: Any?, style: Int): Boolean =
+        WeChatUiTools.setTextStyleValue(v, style)
+
+    fun setTextGravityValue(v: Any?, gravity: Int): Boolean =
+        WeChatUiTools.setTextGravityValue(v, gravity)
+
+    fun getTextGravityValue(v: Any?): Int =
+        WeChatUiTools.getTextGravityValue(v)
+
+    fun setTextMaxLines(v: Any?, maxLines: Int): Boolean =
+        WeChatUiTools.setTextMaxLines(v, maxLines)
+
+    fun getTextMaxLines(v: Any?): Int =
+        WeChatUiTools.getTextMaxLines(v)
+
+    fun setTextMinLines(v: Any?, minLines: Int): Boolean =
+        WeChatUiTools.setTextMinLines(v, minLines)
+
+    fun setTextSingleLine(v: Any?, singleLine: Boolean): Boolean =
+        WeChatUiTools.setTextSingleLine(v, singleLine)
+
+    fun setTextAllCaps(v: Any?, allCaps: Boolean): Boolean =
+        WeChatUiTools.setTextAllCaps(v, allCaps)
+
+    fun getTextLineCount(v: Any?): Int =
+        WeChatUiTools.getTextLineCount(v)
+
+    fun setTextLetterSpacing(v: Any?, spacing: Double): Boolean =
+        WeChatUiTools.setTextLetterSpacing(v, spacing)
+
+    fun getTextLetterSpacing(v: Any?): Float =
+        WeChatUiTools.getTextLetterSpacing(v)
+
+    fun setTextLineSpacing(v: Any?, addPx: Double, mult: Double): Boolean =
+        WeChatUiTools.setTextLineSpacing(v, addPx, mult)
+
+    fun setTextUnderline(v: Any?, underline: Boolean): Boolean =
+        WeChatUiTools.setTextUnderline(v, underline)
+
+    fun setTextStrikeThrough(v: Any?, strike: Boolean): Boolean =
+        WeChatUiTools.setTextStrikeThrough(v, strike)
+
+    fun setEditSelection(v: Any?, start: Int, end: Int): Boolean =
+        WeChatUiTools.setEditSelection(v, start, end)
+
+    fun getEditSelectionStart(v: Any?): Int =
+        WeChatUiTools.getEditSelectionStart(v)
+
+    fun getEditSelectionEnd(v: Any?): Int =
+        WeChatUiTools.getEditSelectionEnd(v)
+
+    fun selectAllEditText(v: Any?): Boolean =
+        WeChatUiTools.selectAllEditText(v)
+
+    fun setEditInputType(v: Any?, inputType: Int): Boolean =
+        WeChatUiTools.setEditInputType(v, inputType)
+
+    fun getEditInputType(v: Any?): Int =
+        WeChatUiTools.getEditInputType(v)
+
+    fun setImageFromFile(v: Any?, path: String): Boolean =
+        WeChatUiTools.setImageFromFile(v, path)
+
+    fun setImageScaleType(v: Any?, typeName: String): Boolean =
+        WeChatUiTools.setImageScaleType(v, typeName)
+
+    fun getImageScaleType(v: Any?): String =
+        WeChatUiTools.getImageScaleType(v)
+
+    fun setImageTintColor(v: Any?, color: Int): Boolean =
+        WeChatUiTools.setImageTintColor(v, color)
+
+    fun clearImageTint(v: Any?): Boolean =
+        WeChatUiTools.clearImageTint(v)
+
+    fun getImageIntrinsicSize(v: Any?): List<Int> =
+        WeChatUiTools.getImageIntrinsicSize(v)
+
+    fun setViewBackgroundColorValue(v: Any?, color: Int): Boolean =
+        WeChatUiTools.setViewBackgroundColorValue(v, color)
+
+    fun setViewBackgroundHex(v: Any?, hex: String): Boolean =
+        WeChatUiTools.setViewBackgroundHex(v, hex)
+
+    fun setViewCornerBackground(v: Any?, color: Int, radiusDp: Double): Boolean =
+        WeChatUiTools.setViewCornerBackground(v, color, radiusDp)
+
+    fun setViewStrokeBackground(v: Any?, bgColor: Int, radiusDp: Double, strokeWidthDp: Double, strokeColor: Int): Boolean =
+        WeChatUiTools.setViewStrokeBackground(v, bgColor, radiusDp, strokeWidthDp, strokeColor)
+
+    fun setViewGradientBackground(v: Any?, startColor: Int, endColor: Int, radiusDp: Double): Boolean =
+        WeChatUiTools.setViewGradientBackground(v, startColor, endColor, radiusDp)
+
+    fun setViewCircleBackground(v: Any?, color: Int): Boolean =
+        WeChatUiTools.setViewCircleBackground(v, color)
+
+    fun clearViewBackground(v: Any?): Boolean =
+        WeChatUiTools.clearViewBackground(v)
+
+    fun animateViewAlpha(v: Any?, toAlpha: Double, durationMs: Long): Boolean =
+        WeChatUiTools.animateViewAlpha(v, toAlpha, durationMs)
+
+    fun animateViewTranslation(v: Any?, toX: Double, toY: Double, durationMs: Long): Boolean =
+        WeChatUiTools.animateViewTranslation(v, toX, toY, durationMs)
+
+    fun animateViewScale(v: Any?, toScaleX: Double, toScaleY: Double, durationMs: Long): Boolean =
+        WeChatUiTools.animateViewScale(v, toScaleX, toScaleY, durationMs)
+
+    fun animateViewRotation(v: Any?, toDegrees: Double, durationMs: Long): Boolean =
+        WeChatUiTools.animateViewRotation(v, toDegrees, durationMs)
+
+    fun cancelViewAnimation(v: Any?): Boolean =
+        WeChatUiTools.cancelViewAnimation(v)
+
+    fun getViewScrollX(v: Any?): Int =
+        WeChatUiTools.getViewScrollX(v)
+
+    fun getViewScrollY(v: Any?): Int =
+        WeChatUiTools.getViewScrollY(v)
+
+    fun scrollViewTo(v: Any?, x: Int, y: Int): Boolean =
+        WeChatUiTools.scrollViewTo(v, x, y)
+
+    fun smoothScrollViewTo(v: Any?, x: Int, y: Int): Boolean =
+        WeChatUiTools.smoothScrollViewTo(v, x, y)
+
+    fun scrollViewToTop(v: Any?): Boolean =
+        WeChatUiTools.scrollViewToTop(v)
+
+    fun scrollViewToBottom(v: Any?): Boolean =
+        WeChatUiTools.scrollViewToBottom(v)
+
+    fun isViewChecked(v: Any?): Boolean =
+        WeChatUiTools.isViewChecked(v)
+
+    fun setViewChecked(v: Any?, checked: Boolean): Boolean =
+        WeChatUiTools.setViewChecked(v, checked)
+
+    fun getViewProgress(v: Any?): Int =
+        WeChatUiTools.getViewProgress(v)
+
+    fun setViewProgress(v: Any?, progress: Int): Boolean =
+        WeChatUiTools.setViewProgress(v, progress)
+
+    fun getViewMaxProgress(v: Any?): Int =
+        WeChatUiTools.getViewMaxProgress(v)
+
+    fun viewToImageFile(v: Any?, path: String): Boolean =
+        WeChatUiTools.viewToImageFile(v, path)
+
+    fun activityToImageFile(activity: Any?, path: String): Boolean =
+        WeChatUiTools.activityToImageFile(activity, path)
+
+    fun getStatusBarHeightPx(v: Any?): Int =
+        WeChatUiTools.getStatusBarHeightPx(v)
+
+    fun getNavigationBarHeightPx(v: Any?): Int =
+        WeChatUiTools.getNavigationBarHeightPx(v)
+
+    fun getScreenWidthDp(v: Any?): Int =
+        WeChatUiTools.getScreenWidthDp(v)
+
+    fun getScreenHeightDp(v: Any?): Int =
+        WeChatUiTools.getScreenHeightDp(v)
+
+    fun getScreenOrientationName(v: Any?): String =
+        WeChatUiTools.getScreenOrientationName(v)
+
+    fun getWindowBrightnessValue(activity: Any?): Float =
+        WeChatUiTools.getWindowBrightnessValue(activity)
+
+    fun setWindowBrightnessValue(activity: Any?, brightness: Double): Boolean =
+        WeChatUiTools.setWindowBrightnessValue(activity, brightness)
+
+    fun setKeepScreenOn(activity: Any?, on: Boolean): Boolean =
+        WeChatUiTools.setKeepScreenOn(activity, on)
+
+    fun setStatusBarColorValue(activity: Any?, color: Int): Boolean =
+        WeChatUiTools.setStatusBarColorValue(activity, color)
+
+    fun setNavigationBarColorValue(activity: Any?, color: Int): Boolean =
+        WeChatUiTools.setNavigationBarColorValue(activity, color)
+
+    fun setActivityTitleText(activity: Any?, title: String): Boolean =
+        WeChatUiTools.setActivityTitleText(activity, title)
+
+    fun finishActivity(activity: Any?): Boolean =
+        WeChatUiTools.finishActivity(activity)
+
+    fun isKeyboardVisible(activity: Any?): Boolean =
+        WeChatUiTools.isKeyboardVisible(activity)
+
+    fun getFocusedView(activity: Any?): android.view.View? =
+        WeChatUiTools.getFocusedView(activity)
+
+    fun getFocusedViewText(activity: Any?): String =
+        WeChatUiTools.getFocusedViewText(activity)
+
+    fun getFocusedViewClassName(activity: Any?): String =
+        WeChatUiTools.getFocusedViewClassName(activity)
+
+    fun getRealScreenSize(): List<Int> =
+        WeChatUiTools.getRealScreenSize()
+
+    fun getScreenRefreshRate(): Float =
+        WeChatUiTools.getScreenRefreshRate()
+
+    fun getBuildBrand(): String =
+        WeChatDeviceInfo.buildBrand()
+
+    fun getBuildManufacturer(): String =
+        WeChatDeviceInfo.buildManufacturer()
+
+    fun getBuildProduct(): String =
+        WeChatDeviceInfo.buildProduct()
+
+    fun getBuildDevice(): String =
+        WeChatDeviceInfo.buildDevice()
+
+    fun getBuildDisplay(): String =
+        WeChatDeviceInfo.buildDisplay()
+
+    fun getBuildId(): String =
+        WeChatDeviceInfo.buildId()
+
+    fun getBuildTime(): Long =
+        WeChatDeviceInfo.buildTime()
+
+    fun getAndroidRelease(): String =
+        WeChatDeviceInfo.androidRelease()
+
+    fun getAndroidSdkInt(): Int =
+        WeChatDeviceInfo.androidSdkInt()
+
+    fun getAndroidCodename(): String =
+        WeChatDeviceInfo.androidCodename()
+
+    fun getAndroidSecurityPatch(): String =
+        WeChatDeviceInfo.androidSecurityPatch()
+
+    fun getDeviceName(): String =
+        WeChatDeviceInfo.deviceName()
+
+    fun getScreenInches(): Double =
+        WeChatDeviceInfo.screenInches()
+
+    fun getScreenResolutionText(): String =
+        WeChatDeviceInfo.screenResolutionText()
+
+    fun getScreenAspectRatio(): String =
+        WeChatDeviceInfo.screenAspectRatio()
+
+    fun getBatteryStatusText(): String =
+        WeChatDeviceInfo.batteryStatusText()
+
+    fun getBatteryHealthText(): String =
+        WeChatDeviceInfo.batteryHealthText()
+
+    fun getBatteryPluggedText(): String =
+        WeChatDeviceInfo.batteryPluggedText()
+
+    fun isBatteryPresent(): Boolean =
+        WeChatDeviceInfo.isBatteryPresent()
+
+    fun getBatteryTechnology(): String =
+        WeChatDeviceInfo.batteryTechnology()
+
+    fun isWifiConnected(): Boolean =
+        WeChatDeviceInfo.isWifiConnected()
+
+    fun isMobileConnected(): Boolean =
+        WeChatDeviceInfo.isMobileConnected()
+
+    fun isVpnActive(): Boolean =
+        WeChatDeviceInfo.isVpnActive()
+
+    fun isEthernetConnected(): Boolean =
+        WeChatDeviceInfo.isEthernetConnected()
+
+    fun hasInternet(): Boolean =
+        WeChatDeviceInfo.hasInternet()
+
+    fun isNetworkMetered(): Boolean =
+        WeChatDeviceInfo.isNetworkMetered()
+
+    fun isNetworkRoaming(): Boolean =
+        WeChatDeviceInfo.isNetworkRoaming()
+
+    fun getActiveNetworkTypeName(): String =
+        WeChatDeviceInfo.activeNetworkTypeName()
+
+    fun getDownstreamBandwidthKbps(): Int =
+        WeChatDeviceInfo.downstreamBandwidthKbps()
+
+    fun getUpstreamBandwidthKbps(): Int =
+        WeChatDeviceInfo.upstreamBandwidthKbps()
+
+    fun getWeChatInstallTime(): Long =
+        WeChatDeviceInfo.wechatInstallTime()
+
+    fun getWeChatUpdateTime(): Long =
+        WeChatDeviceInfo.wechatUpdateTime()
+
+    fun getAppInstallTime(packageName: String): Long =
+        WeChatDeviceInfo.appInstallTime(packageName)
+
+    fun getAppUpdateTime(packageName: String): Long =
+        WeChatDeviceInfo.appUpdateTime(packageName)
+
+    fun getAppVersionNameOf(packageName: String): String =
+        WeChatDeviceInfo.appVersionNameOf(packageName)
+
+    fun getAppVersionCodeOf(packageName: String): Long =
+        WeChatDeviceInfo.appVersionCodeOf(packageName)
+
+    fun getAppLabelOf(packageName: String): String =
+        WeChatDeviceInfo.appLabelOf(packageName)
+
+    fun isSystemApp(packageName: String): Boolean =
+        WeChatDeviceInfo.isSystemApp(packageName)
+
+    fun getInstalledAppCount(): Int =
+        WeChatDeviceInfo.installedAppCount()
+
+    fun getHostPackageName(): String =
+        WeChatDeviceInfo.hostPackageName()
+
+    fun getHostTargetSdk(): Int =
+        WeChatDeviceInfo.hostTargetSdk()
+
+    fun getHostAppName(): String =
+        WeChatDeviceInfo.hostAppName()
+
+    fun getHostDataDirPath(): String =
+        WeChatDeviceInfo.hostDataDirPath()
+
+    fun getHostFilesDirPath(): String =
+        WeChatDeviceInfo.hostFilesDirPath()
+
+    fun getHostCacheDirPath(): String =
+        WeChatDeviceInfo.hostCacheDirPath()
+
+    fun getHostExternalFilesPath(): String =
+        WeChatDeviceInfo.hostExternalFilesPath()
+
+    fun getSdcardPath(): String =
+        WeChatDeviceInfo.sdcardPath()
+
+    fun isSdcardMounted(): Boolean =
+        WeChatDeviceInfo.isSdcardMounted()
+
+    fun getDiskFreeForPath(path: String): Long =
+        WeChatDeviceInfo.diskFreeForPath(path)
+
+    fun getDiskTotalForPath(path: String): Long =
+        WeChatDeviceInfo.diskTotalForPath(path)
+
+    fun getSystemCountry(): String =
+        WeChatDeviceInfo.systemCountry()
+
+    fun getSystemLocaleTag(): String =
+        WeChatDeviceInfo.systemLocaleTag()
+
+    fun is24HourFormat(): Boolean =
+        WeChatDeviceInfo.is24HourFormat()
+
+    fun getBootTimeMillis(): Long =
+        WeChatDeviceInfo.bootTimeMillis()
+
+    fun getCurrentTimeSeconds(): Long =
+        WeChatDeviceInfo.currentTimeSeconds()
+
+    fun getTimeZoneOffsetHours(): Double =
+        WeChatDeviceInfo.timeZoneOffsetHours()
+
+    fun strLength(s: String): Int =
+        WeChatToolExt2.strLength(s)
+
+    fun strIsEmpty(s: String): Boolean =
+        WeChatToolExt2.strIsEmpty(s)
+
+    fun strIsBlank(s: String): Boolean =
+        WeChatToolExt2.strIsBlank(s)
+
+    fun strTrim(s: String): String =
+        WeChatToolExt2.strTrim(s)
+
+    fun strUpper(s: String): String =
+        WeChatToolExt2.strUpper(s)
+
+    fun strLower(s: String): String =
+        WeChatToolExt2.strLower(s)
+
+    fun strCapitalize(s: String): String =
+        WeChatToolExt2.strCapitalize(s)
+
+    fun strReverse(s: String): String =
+        WeChatToolExt2.strReverse(s)
+
+    fun strRepeat(s: String, count: Int): String =
+        WeChatToolExt2.strRepeat(s, count)
+
+    fun strReplace(s: String, old: String, newVal: String): String =
+        WeChatToolExt2.strReplace(s, old, newVal)
+
+    fun strReplaceRegex(s: String, regex: String, newVal: String): String =
+        WeChatToolExt2.strReplaceRegex(s, regex, newVal)
+
+    fun strContains(s: String, sub: String): Boolean =
+        WeChatToolExt2.strContains(s, sub)
+
+    fun strContainsIgnoreCase(s: String, sub: String): Boolean =
+        WeChatToolExt2.strContainsIgnoreCase(s, sub)
+
+    fun strStartsWith(s: String, prefix: String): Boolean =
+        WeChatToolExt2.strStartsWith(s, prefix)
+
+    fun strEndsWith(s: String, suffix: String): Boolean =
+        WeChatToolExt2.strEndsWith(s, suffix)
+
+    fun strIndexOf(s: String, sub: String): Int =
+        WeChatToolExt2.strIndexOf(s, sub)
+
+    fun strLastIndexOf(s: String, sub: String): Int =
+        WeChatToolExt2.strLastIndexOf(s, sub)
+
+    fun strSubstring(s: String, start: Int, end: Int): String =
+        WeChatToolExt2.strSubstring(s, start, end)
+
+    fun strSubstringAfter(s: String, sep: String): String =
+        WeChatToolExt2.strSubstringAfter(s, sep)
+
+    fun strSubstringBefore(s: String, sep: String): String =
+        WeChatToolExt2.strSubstringBefore(s, sep)
+
+    fun strSubstringAfterLast(s: String, sep: String): String =
+        WeChatToolExt2.strSubstringAfterLast(s, sep)
+
+    fun strSubstringBeforeLast(s: String, sep: String): String =
+        WeChatToolExt2.strSubstringBeforeLast(s, sep)
+
+    fun strSplit(s: String, sep: String): List<String> =
+        WeChatToolExt2.strSplit(s, sep)
+
+    fun strSplitLines(s: String): List<String> =
+        WeChatToolExt2.strSplitLines(s)
+
+    fun strJoin(list: List<Any?>, sep: String): String =
+        WeChatToolExt2.strJoin(list, sep)
+
+    fun strPadStart(s: String, length: Int, pad: String): String =
+        WeChatToolExt2.strPadStart(s, length, pad)
+
+    fun strPadEnd(s: String, length: Int, pad: String): String =
+        WeChatToolExt2.strPadEnd(s, length, pad)
+
+    fun strCountMatches(s: String, sub: String): Int =
+        WeChatToolExt2.strCountMatches(s, sub)
+
+    fun strRemovePrefix(s: String, prefix: String): String =
+        WeChatToolExt2.strRemovePrefix(s, prefix)
+
+    fun strRemoveSuffix(s: String, suffix: String): String =
+        WeChatToolExt2.strRemoveSuffix(s, suffix)
+
+    fun strMatchesRegex(s: String, regex: String): Boolean =
+        WeChatToolExt2.strMatchesRegex(s, regex)
+
+    fun strFindFirst(s: String, regex: String): String =
+        WeChatToolExt2.strFindFirst(s, regex)
+
+    fun strFindAll(s: String, regex: String): List<String> =
+        WeChatToolExt2.strFindAll(s, regex)
+
+    fun strFindAllGroups(s: String, regex: String): List<String> =
+        WeChatToolExt2.strFindAllGroups(s, regex)
+
+    fun strTruncate(s: String, maxLen: Int, ellipsis: String): String =
+        WeChatToolExt2.strTruncate(s, maxLen, ellipsis)
+
+    fun strMiddleEllipsis(s: String, maxLen: Int): String =
+        WeChatToolExt2.strMiddleEllipsis(s, maxLen)
+
+    fun strWordCount(s: String): Int =
+        WeChatToolExt2.strWordCount(s)
+
+    fun strLineCount(s: String): Int =
+        WeChatToolExt2.strLineCount(s)
+
+    fun strByteLength(s: String): Int =
+        WeChatToolExt2.strByteLength(s)
+
+    fun strCharAt(s: String, index: Int): String =
+        WeChatToolExt2.strCharAt(s, index)
+
+    fun strFirstChars(s: String, n: Int): String =
+        WeChatToolExt2.strFirstChars(s, n)
+
+    fun strLastChars(s: String, n: Int): String =
+        WeChatToolExt2.strLastChars(s, n)
+
+    fun strKeepDigits(s: String): String =
+        WeChatToolExt2.strKeepDigits(s)
+
+    fun strKeepLetters(s: String): String =
+        WeChatToolExt2.strKeepLetters(s)
+
+    fun strRemoveAllRegex(s: String, regex: String): String =
+        WeChatToolExt2.strRemoveAllRegex(s, regex)
+
+    fun strIsNumeric(s: String): Boolean =
+        WeChatToolExt2.strIsNumeric(s)
+
+    fun strIsDigits(s: String): Boolean =
+        WeChatToolExt2.strIsDigits(s)
+
+    fun strIsLetters(s: String): Boolean =
+        WeChatToolExt2.strIsLetters(s)
+
+    fun strContainsChinese(s: String): Boolean =
+        WeChatToolExt2.strContainsChinese(s)
+
+    fun strCountChinese(s: String): Int =
+        WeChatToolExt2.strCountChinese(s)
+
+    fun strIsEmail(s: String): Boolean =
+        WeChatToolExt2.strIsEmail(s)
+
+    fun strIsPhoneCn(s: String): Boolean =
+        WeChatToolExt2.strIsPhoneCn(s)
+
+    fun strIsUrl(s: String): Boolean =
+        WeChatToolExt2.strIsUrl(s)
+
+    fun strMaskMiddle(s: String, head: Int, tail: Int): String =
+        WeChatToolExt2.strMaskMiddle(s, head, tail)
+
+    fun strCamelToSnake(s: String): String =
+        WeChatToolExt2.strCamelToSnake(s)
+
+    fun strSnakeToCamel(s: String): String =
+        WeChatToolExt2.strSnakeToCamel(s)
+
+    fun strStripHtml(s: String): String =
+        WeChatToolExt2.strStripHtml(s)
+
+    fun strEscapeHtml(s: String): String =
+        WeChatToolExt2.strEscapeHtml(s)
+
+    fun strUnescapeHtml(s: String): String =
+        WeChatToolExt2.strUnescapeHtml(s)
+
+    fun strToIntList(s: String, sep: String): List<Int> =
+        WeChatToolExt2.strToIntList(s, sep)
+
+    fun strDomainOfUrl(url: String): String =
+        WeChatToolExt2.strDomainOfUrl(url)
+
+    fun strFileNameOfUrl(url: String): String =
+        WeChatToolExt2.strFileNameOfUrl(url)
+
+    fun strLevenshtein(a: String, b: String): Int =
+        WeChatToolExt2.strLevenshtein(a, b)
+
+    fun strSimilarity(a: String, b: String): Double =
+        WeChatToolExt2.strSimilarity(a, b)
+
+    fun strFormat(format: String, args: List<Any?>): String =
+        WeChatToolExt2.strFormat(format, args)
+
+    fun numClampInt(value: Int, min: Int, max: Int): Int =
+        WeChatToolExt2.numClampInt(value, min, max)
+
+    fun numClampLong(value: Long, min: Long, max: Long): Long =
+        WeChatToolExt2.numClampLong(value, min, max)
+
+    fun numClampDouble(value: Double, min: Double, max: Double): Double =
+        WeChatToolExt2.numClampDouble(value, min, max)
+
+    fun numAbsInt(value: Int): Int =
+        WeChatToolExt2.numAbsInt(value)
+
+    fun numAbsLong(value: Long): Long =
+        WeChatToolExt2.numAbsLong(value)
+
+    fun numAbsDouble(value: Double): Double =
+        WeChatToolExt2.numAbsDouble(value)
+
+    fun numMaxInt(a: Int, b: Int): Int =
+        WeChatToolExt2.numMaxInt(a, b)
+
+    fun numMinInt(a: Int, b: Int): Int =
+        WeChatToolExt2.numMinInt(a, b)
+
+    fun numPow(base: Double, exp: Double): Double =
+        WeChatToolExt2.numPow(base, exp)
+
+    fun numSqrt(value: Double): Double =
+        WeChatToolExt2.numSqrt(value)
+
+    fun numRound(value: Double, digits: Int): Double =
+        WeChatToolExt2.numRound(value, digits)
+
+    fun numFloor(value: Double): Long =
+        WeChatToolExt2.numFloor(value)
+
+    fun numCeil(value: Double): Long =
+        WeChatToolExt2.numCeil(value)
+
+    fun numPercent(part: Double, total: Double): Double =
+        WeChatToolExt2.numPercent(part, total)
+
+    fun numPercentText(part: Double, total: Double, digits: Int): String =
+        WeChatToolExt2.numPercentText(part, total, digits)
+
+    fun numFormatDecimal(value: Double, digits: Int): String =
+        WeChatToolExt2.numFormatDecimal(value, digits)
+
+    fun numFormatThousands(value: Long): String =
+        WeChatToolExt2.numFormatThousands(value)
+
+    fun numFormatMoney(value: Double): String =
+        WeChatToolExt2.numFormatMoney(value)
+
+    fun numFormatCountCn(value: Long): String =
+        WeChatToolExt2.numFormatCountCn(value)
+
+    fun numFormatBytes(bytes: Long): String =
+        WeChatToolExt2.numFormatBytes(bytes)
+
+    fun numFormatDuration(ms: Long): String =
+        WeChatToolExt2.numFormatDuration(ms)
+
+    fun numFormatDistance(meters: Double): String =
+        WeChatToolExt2.numFormatDistance(meters)
+
+    fun numToHex(value: Long): String =
+        WeChatToolExt2.numToHex(value)
+
+    fun numFromHex(hex: String): Long =
+        WeChatToolExt2.numFromHex(hex)
+
+    fun numToBinary(value: Long): String =
+        WeChatToolExt2.numToBinary(value)
+
+    fun numToOctal(value: Long): String =
+        WeChatToolExt2.numToOctal(value)
+
+    fun numRandomInt(min: Int, max: Int): Int =
+        WeChatToolExt2.numRandomInt(min, max)
+
+    fun numRandomLong(min: Long, max: Long): Long =
+        WeChatToolExt2.numRandomLong(min, max)
+
+    fun numRandomDouble(): Double =
+        WeChatToolExt2.numRandomDouble()
+
+    fun numIsPrime(n: Long): Boolean =
+        WeChatToolExt2.numIsPrime(n)
+
+    fun numGcd(a: Long, b: Long): Long =
+        WeChatToolExt2.numGcd(a, b)
+
+    fun numLcm(a: Long, b: Long): Long =
+        WeChatToolExt2.numLcm(a, b)
+
+    fun numFactorial(n: Int): Long =
+        WeChatToolExt2.numFactorial(n)
+
+    fun numDigitSum(n: Long): Int =
+        WeChatToolExt2.numDigitSum(n)
+
+    fun numIsEven(n: Long): Boolean =
+        WeChatToolExt2.numIsEven(n)
+
+    fun numIsOdd(n: Long): Boolean =
+        WeChatToolExt2.numIsOdd(n)
+
+    fun numParseInt(s: String, def: Int): Int =
+        WeChatToolExt2.numParseInt(s, def)
+
+    fun numParseLong(s: String, def: Long): Long =
+        WeChatToolExt2.numParseLong(s, def)
+
+    fun numParseDouble(s: String, def: Double): Double =
+        WeChatToolExt2.numParseDouble(s, def)
+
+    fun numSumList(list: List<Any?>): Double =
+        WeChatToolExt2.numSumList(list)
+
+    fun numAvgList(list: List<Any?>): Double =
+        WeChatToolExt2.numAvgList(list)
+
+    fun numMaxInList(list: List<Any?>): Double =
+        WeChatToolExt2.numMaxInList(list)
+
+    fun numMinInList(list: List<Any?>): Double =
+        WeChatToolExt2.numMinInList(list)
+
+    fun numMedianInList(list: List<Any?>): Double =
+        WeChatToolExt2.numMedianInList(list)
+
+    fun dateNowSeconds(): Long =
+        WeChatToolExt2.dateNowSeconds()
+
+    fun dateParse(text: String, pattern: String): Long =
+        WeChatToolExt2.dateParse(text, pattern)
+
+    fun dateAddDays(ms: Long, days: Int): Long =
+        WeChatToolExt2.dateAddDays(ms, days)
+
+    fun dateAddHours(ms: Long, hours: Int): Long =
+        WeChatToolExt2.dateAddHours(ms, hours)
+
+    fun dateAddMinutes(ms: Long, minutes: Int): Long =
+        WeChatToolExt2.dateAddMinutes(ms, minutes)
+
+    fun dateAddSeconds(ms: Long, seconds: Int): Long =
+        WeChatToolExt2.dateAddSeconds(ms, seconds)
+
+    fun dateAddWeeks(ms: Long, weeks: Int): Long =
+        WeChatToolExt2.dateAddWeeks(ms, weeks)
+
+    fun dateAddMonths(ms: Long, months: Int): Long =
+        WeChatToolExt2.dateAddMonths(ms, months)
+
+    fun dateAddYears(ms: Long, years: Int): Long =
+        WeChatToolExt2.dateAddYears(ms, years)
+
+    fun dateDiffDays(a: Long, b: Long): Long =
+        WeChatToolExt2.dateDiffDays(a, b)
+
+    fun dateDiffHours(a: Long, b: Long): Long =
+        WeChatToolExt2.dateDiffHours(a, b)
+
+    fun dateDiffMinutes(a: Long, b: Long): Long =
+        WeChatToolExt2.dateDiffMinutes(a, b)
+
+    fun dateDiffSeconds(a: Long, b: Long): Long =
+        WeChatToolExt2.dateDiffSeconds(a, b)
+
+    fun dateDiffYears(a: Long, b: Long): Int =
+        WeChatToolExt2.dateDiffYears(a, b)
+
+    fun dateStartOfDay(ms: Long): Long =
+        WeChatToolExt2.dateStartOfDay(ms)
+
+    fun dateEndOfDay(ms: Long): Long =
+        WeChatToolExt2.dateEndOfDay(ms)
+
+    fun dateStartOfMonth(ms: Long): Long =
+        WeChatToolExt2.dateStartOfMonth(ms)
+
+    fun dateEndOfMonth(ms: Long): Long =
+        WeChatToolExt2.dateEndOfMonth(ms)
+
+    fun dateStartOfWeek(ms: Long): Long =
+        WeChatToolExt2.dateStartOfWeek(ms)
+
+    fun dateEndOfWeek(ms: Long): Long =
+        WeChatToolExt2.dateEndOfWeek(ms)
+
+    fun dateStartOfYear(ms: Long): Long =
+        WeChatToolExt2.dateStartOfYear(ms)
+
+    fun dateYearOf(ms: Long): Int =
+        WeChatToolExt2.dateYearOf(ms)
+
+    fun dateMonthOf(ms: Long): Int =
+        WeChatToolExt2.dateMonthOf(ms)
+
+    fun dateDayOf(ms: Long): Int =
+        WeChatToolExt2.dateDayOf(ms)
+
+    fun dateHourOf(ms: Long): Int =
+        WeChatToolExt2.dateHourOf(ms)
+
+    fun dateMinuteOf(ms: Long): Int =
+        WeChatToolExt2.dateMinuteOf(ms)
+
+    fun dateSecondOf(ms: Long): Int =
+        WeChatToolExt2.dateSecondOf(ms)
+
+    fun dateWeekdayOf(ms: Long): Int =
+        WeChatToolExt2.dateWeekdayOf(ms)
+
+    fun dateWeekdayTextCn(ms: Long): String =
+        WeChatToolExt2.dateWeekdayTextCn(ms)
+
+    fun dateDayOfYearOf(ms: Long): Int =
+        WeChatToolExt2.dateDayOfYearOf(ms)
+
+    fun dateWeekOfYearOf(ms: Long): Int =
+        WeChatToolExt2.dateWeekOfYearOf(ms)
+
+    fun dateQuarterOf(ms: Long): Int =
+        WeChatToolExt2.dateQuarterOf(ms)
+
+    fun dateIsLeapYear(year: Int): Boolean =
+        WeChatToolExt2.dateIsLeapYear(year)
+
+    fun dateDaysInMonth(year: Int, month: Int): Int =
+        WeChatToolExt2.dateDaysInMonth(year, month)
+
+    fun dateIsToday(ms: Long): Boolean =
+        WeChatToolExt2.dateIsToday(ms)
+
+    fun dateIsYesterday(ms: Long): Boolean =
+        WeChatToolExt2.dateIsYesterday(ms)
+
+    fun dateIsTomorrow(ms: Long): Boolean =
+        WeChatToolExt2.dateIsTomorrow(ms)
+
+    fun dateIsThisWeek(ms: Long): Boolean =
+        WeChatToolExt2.dateIsThisWeek(ms)
+
+    fun dateIsThisMonth(ms: Long): Boolean =
+        WeChatToolExt2.dateIsThisMonth(ms)
+
+    fun dateIsWeekend(ms: Long): Boolean =
+        WeChatToolExt2.dateIsWeekend(ms)
+
+    fun dateIsSameDay(a: Long, b: Long): Boolean =
+        WeChatToolExt2.dateIsSameDay(a, b)
+
+    fun dateFromYmd(year: Int, month: Int, day: Int): Long =
+        WeChatToolExt2.dateFromYmd(year, month, day)
+
+    fun dateFromYmdHms(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int): Long =
+        WeChatToolExt2.dateFromYmdHms(year, month, day, hour, minute, second)
+
+    fun dateAgeYears(birthMs: Long): Int =
+        WeChatToolExt2.dateAgeYears(birthMs)
+
+    fun dateTimeAgoText(ms: Long): String =
+        WeChatToolExt2.dateTimeAgoText(ms)
+
+    fun dateFormatCn(ms: Long): String =
+        WeChatToolExt2.dateFormatCn(ms)
+
+    fun dateTodayText(pattern: String): String =
+        WeChatToolExt2.dateTodayText(pattern)
+
+    fun listSizeOf(list: List<Any?>): Int =
+        WeChatToolExt2.listSizeOf(list)
+
+    fun listIsEmptyOf(list: List<Any?>): Boolean =
+        WeChatToolExt2.listIsEmptyOf(list)
+
+    fun listGetAt(list: List<Any?>, index: Int): Any? =
+        WeChatToolExt2.listGetAt(list, index)
+
+    fun listGetStringAt(list: List<Any?>, index: Int, def: String): String =
+        WeChatToolExt2.listGetStringAt(list, index, def)
+
+    fun listFirstOf(list: List<Any?>): Any? =
+        WeChatToolExt2.listFirstOf(list)
+
+    fun listLastOf(list: List<Any?>): Any? =
+        WeChatToolExt2.listLastOf(list)
+
+    fun listContainsValue(list: List<Any?>, value: Any?): Boolean =
+        WeChatToolExt2.listContainsValue(list, value)
+
+    fun listIndexOfValue(list: List<Any?>, value: Any?): Int =
+        WeChatToolExt2.listIndexOfValue(list, value)
+
+    fun listReversedOf(list: List<Any?>): List<Any?> =
+        WeChatToolExt2.listReversedOf(list)
+
+    fun listSortedStrings(list: List<Any?>): List<String> =
+        WeChatToolExt2.listSortedStrings(list)
+
+    fun listSortedNumbers(list: List<Any?>): List<Double> =
+        WeChatToolExt2.listSortedNumbers(list)
+
+    fun listDistinctValues(list: List<Any?>): List<Any?> =
+        WeChatToolExt2.listDistinctValues(list)
+
+    fun listTakeOf(list: List<Any?>, n: Int): List<Any?> =
+        WeChatToolExt2.listTakeOf(list, n)
+
+    fun listDropOf(list: List<Any?>, n: Int): List<Any?> =
+        WeChatToolExt2.listDropOf(list, n)
+
+    fun listChunkedOf(list: List<Any?>, size: Int): List<List<Any?>> =
+        WeChatToolExt2.listChunkedOf(list, size)
+
+    fun listFilterContains(list: List<Any?>, keyword: String): List<String> =
+        WeChatToolExt2.listFilterContains(list, keyword)
+
+    fun listRandomItem(list: List<Any?>): Any? =
+        WeChatToolExt2.listRandomItem(list)
+
+    fun listShuffledOf(list: List<Any?>): List<Any?> =
+        WeChatToolExt2.listShuffledOf(list)
+
+    fun listCountValue(list: List<Any?>, value: Any?): Int =
+        WeChatToolExt2.listCountValue(list, value)
+
+    fun listColumnOf(maps: List<Map<String, Any?>>, key: String): List<Any?> =
+        WeChatToolExt2.listColumnOf(maps, key)
+
+    fun listSortMapsByKey(maps: List<Map<String, Any?>>, key: String, desc: Boolean): List<Map<String, Any?>> =
+        WeChatToolExt2.listSortMapsByKey(maps, key, desc)
+
+    fun listFilterMaps(maps: List<Map<String, Any?>>, key: String, value: String): List<Map<String, Any?>> =
+        WeChatToolExt2.listFilterMaps(maps, key, value)
+
+    fun mapGetString(map: Map<String, Any?>, key: String, def: String): String =
+        WeChatToolExt2.mapGetString(map, key, def)
+
+    fun mapGetInt(map: Map<String, Any?>, key: String, def: Int): Int =
+        WeChatToolExt2.mapGetInt(map, key, def)
+
+    fun mapGetLong(map: Map<String, Any?>, key: String, def: Long): Long =
+        WeChatToolExt2.mapGetLong(map, key, def)
+
+    fun mapGetDouble(map: Map<String, Any?>, key: String, def: Double): Double =
+        WeChatToolExt2.mapGetDouble(map, key, def)
+
+    fun mapGetBoolean(map: Map<String, Any?>, key: String, def: Boolean): Boolean =
+        WeChatToolExt2.mapGetBoolean(map, key, def)
+
+    fun mapHasKey(map: Map<String, Any?>, key: String): Boolean =
+        WeChatToolExt2.mapHasKey(map, key)
+
+    fun mapKeysOf(map: Map<String, Any?>): List<String> =
+        WeChatToolExt2.mapKeysOf(map)
+
+    fun mapSizeOf(map: Map<String, Any?>): Int =
+        WeChatToolExt2.mapSizeOf(map)
+
+    fun jsonGetStr(text: String, key: String, def: String): String =
+        WeChatToolExt2.jsonGetStr(text, key, def)
+
+    fun jsonGetIntValue(text: String, key: String, def: Int): Int =
+        WeChatToolExt2.jsonGetIntValue(text, key, def)
+
+    fun jsonGetLongValue(text: String, key: String, def: Long): Long =
+        WeChatToolExt2.jsonGetLongValue(text, key, def)
+
+    fun jsonGetDoubleValue(text: String, key: String, def: Double): Double =
+        WeChatToolExt2.jsonGetDoubleValue(text, key, def)
+
+    fun jsonGetBoolValue(text: String, key: String, def: Boolean): Boolean =
+        WeChatToolExt2.jsonGetBoolValue(text, key, def)
+
+    fun jsonGetObjText(text: String, key: String): String =
+        WeChatToolExt2.jsonGetObjText(text, key)
+
+    fun jsonGetArrText(text: String, key: String): String =
+        WeChatToolExt2.jsonGetArrText(text, key)
+
+    fun jsonArrLength(arrText: String): Int =
+        WeChatToolExt2.jsonArrLength(arrText)
+
+    fun jsonArrItemText(arrText: String, index: Int): String =
+        WeChatToolExt2.jsonArrItemText(arrText, index)
+
+    fun jsonArrToStrList(arrText: String): List<String> =
+        WeChatToolExt2.jsonArrToStrList(arrText)
+
+    fun jsonKeysOf(text: String): List<String> =
+        WeChatToolExt2.jsonKeysOf(text)
+
+    fun jsonHasKey(text: String, key: String): Boolean =
+        WeChatToolExt2.jsonHasKey(text, key)
+
+    fun jsonIsValid(text: String): Boolean =
+        WeChatToolExt2.jsonIsValid(text)
+
+    fun jsonPretty(text: String): String =
+        WeChatToolExt2.jsonPretty(text)
+
+    fun jsonGetPath(text: String, path: String): String =
+        WeChatToolExt2.jsonGetPath(text, path)
+
+    fun jsonRemoveKey(text: String, key: String): String =
+        WeChatToolExt2.jsonRemoveKey(text, key)
+
+    fun jsonPutValue(text: String, key: String, value: String): String =
+        WeChatToolExt2.jsonPutValue(text, key, value)
+
+    fun jsonMerge(a: String, b: String): String =
+        WeChatToolExt2.jsonMerge(a, b)
+
+    fun jsonFlatten(text: String): Map<String, Any?>? =
+        WeChatToolExt2.jsonFlatten(text)
+
+    fun fileLineCount(path: String): Int =
+        WeChatToolExt2.fileLineCount(path)
+
+    fun fileReadLines(path: String): List<String> =
+        WeChatToolExt2.fileReadLines(path)
+
+    fun fileReadFirstLines(path: String, n: Int): List<String> =
+        WeChatToolExt2.fileReadFirstLines(path, n)
+
+    fun fileReadLastLines(path: String, n: Int): List<String> =
+        WeChatToolExt2.fileReadLastLines(path, n)
+
+    fun fileTreeSize(path: String): Long =
+        WeChatToolExt2.fileTreeSize(path)
+
+    fun fileCountInTree(path: String, recursive: Boolean): Int =
+        WeChatToolExt2.fileCountInTree(path, recursive)
+
+    fun fileListByExt(dir: String, ext: String): List<String> =
+        WeChatToolExt2.fileListByExt(dir, ext)
+
+    fun fileListSortedByTime(dir: String, newestFirst: Boolean): List<String> =
+        WeChatToolExt2.fileListSortedByTime(dir, newestFirst)
+
+    fun fileNewestInDir(dir: String): String =
+        WeChatToolExt2.fileNewestInDir(dir)
+
+    fun fileOldestInDir(dir: String): String =
+        WeChatToolExt2.fileOldestInDir(dir)
+
+    fun fileFindByName(dir: String, namePart: String, recursive: Boolean): List<String> =
+        WeChatToolExt2.fileFindByName(dir, namePart, recursive)
+
+    fun fileMimeType(path: String): String =
+        WeChatToolExt2.fileMimeType(path)
+
+    fun fileIsEmptyFile(path: String): Boolean =
+        WeChatToolExt2.fileIsEmptyFile(path)
+
+    fun fileParentPath(path: String): String =
+        WeChatToolExt2.fileParentPath(path)
+
+    fun fileNameNoExt(path: String): String =
+        WeChatToolExt2.fileNameNoExt(path)
+
+    fun fileToBase64(path: String): String =
+        WeChatToolExt2.fileToBase64(path)
+
+    fun fileWriteBase64(path: String, base64: String): Boolean =
+        WeChatToolExt2.fileWriteBase64(path, base64)
+
+    fun fileAppendLine(path: String, line: String): Boolean =
+        WeChatToolExt2.fileAppendLine(path, line)
+
+    fun fileCopyDir(src: String, dst: String): Boolean =
+        WeChatToolExt2.fileCopyDir(src, dst)
+
+    fun fileHumanSize(path: String): String =
+        WeChatToolExt2.fileHumanSize(path)
+
+    fun fileTouch(path: String): Boolean =
+        WeChatToolExt2.fileTouch(path)
+
+    fun fileSetModified(path: String, ms: Long): Boolean =
+        WeChatToolExt2.fileSetModified(path, ms)
+
+    fun zipEntryList(zipPath: String): List<String> =
+        WeChatToolExt2.zipEntryList(zipPath)
+
+    fun zipEntryCount(zipPath: String): Int =
+        WeChatToolExt2.zipEntryCount(zipPath)
+
+    fun colorParse(hex: String): Int =
+        WeChatToolExt2.colorParse(hex)
+
+    fun colorToHex(color: Int): String =
+        WeChatToolExt2.colorToHex(color)
+
+    fun colorRedOf(color: Int): Int =
+        WeChatToolExt2.colorRedOf(color)
+
+    fun colorGreenOf(color: Int): Int =
+        WeChatToolExt2.colorGreenOf(color)
+
+    fun colorBlueOf(color: Int): Int =
+        WeChatToolExt2.colorBlueOf(color)
+
+    fun colorAlphaOf(color: Int): Int =
+        WeChatToolExt2.colorAlphaOf(color)
+
+    fun colorArgbOf(a: Int, r: Int, g: Int, b: Int): Int =
+        WeChatToolExt2.colorArgbOf(a, r, g, b)
+
+    fun colorRgbOf(r: Int, g: Int, b: Int): Int =
+        WeChatToolExt2.colorRgbOf(r, g, b)
+
+    fun colorBlend(c1: Int, c2: Int, ratio: Double): Int =
+        WeChatToolExt2.colorBlend(c1, c2, ratio)
+
+    fun colorDarken(color: Int, factor: Double): Int =
+        WeChatToolExt2.colorDarken(color, factor)
+
+    fun colorLighten(color: Int, factor: Double): Int =
+        WeChatToolExt2.colorLighten(color, factor)
+
+    fun colorWithAlpha(color: Int, alpha: Int): Int =
+        WeChatToolExt2.colorWithAlpha(color, alpha)
+
+    fun colorIsDark(color: Int): Boolean =
+        WeChatToolExt2.colorIsDark(color)
+
+    fun textSha512(text: String): String =
+        WeChatToolExt2.textSha512(text)
+
+    fun fileSha512(path: String): String =
+        WeChatToolExt2.fileSha512(path)
+
+    fun textHmacSha256(text: String, key: String): String =
+        WeChatToolExt2.textHmacSha256(text, key)
+
+    fun textCrc32(text: String): Long =
+        WeChatToolExt2.textCrc32(text)
+
+    fun fileCrc32(path: String): Long =
+        WeChatToolExt2.fileCrc32(path)
+
+    fun textHexEncode(text: String): String =
+        WeChatToolExt2.textHexEncode(text)
+
+    fun textHexDecode(hex: String): String =
+        WeChatToolExt2.textHexDecode(hex)
+
+    fun textGzipBase64(text: String): String =
+        WeChatToolExt2.textGzipBase64(text)
+
+    fun textUngzipBase64(base64: String): String =
+        WeChatToolExt2.textUngzipBase64(base64)
+
+    fun textAesEncrypt(text: String, password: String): String =
+        WeChatToolExt2.textAesEncrypt(text, password)
+
+    fun textAesDecrypt(base64: String, password: String): String =
+        WeChatToolExt2.textAesDecrypt(base64, password)
+
+    fun imageWidthOf(path: String): Int =
+        WeChatToolExt2.imageWidthOf(path)
+
+    fun imageHeightOf(path: String): Int =
+        WeChatToolExt2.imageHeightOf(path)
+
+    fun imageMimeOf(path: String): String =
+        WeChatToolExt2.imageMimeOf(path)
+
+    fun imageScaleToFile(src: String, dst: String, maxSize: Int, quality: Int): Boolean =
+        WeChatToolExt2.imageScaleToFile(src, dst, maxSize, quality)
+
+    fun imageRotateToFile(src: String, dst: String, degrees: Int, quality: Int): Boolean =
+        WeChatToolExt2.imageRotateToFile(src, dst, degrees, quality)
+
+    fun getSelfNickname(): String =
+        WeChatHostExt.selfNickname()
+
+    fun getSelfGender(): Int =
+        WeChatHostExt.selfGender()
+
+    fun getSelfGenderText(): String =
+        WeChatHostExt.selfGenderText()
+
+    fun getSelfSignature(): String =
+        WeChatHostExt.selfSignature()
+
+    fun getSelfCity(): String =
+        WeChatHostExt.selfCity()
+
+    fun getSelfProvince(): String =
+        WeChatHostExt.selfProvince()
+
+    fun getSelfCountryCode(): String =
+        WeChatHostExt.selfCountryCode()
+
+    fun getSelfAvatarUrl(): String =
+        WeChatHostExt.selfAvatarUrl()
+
+    fun getSelfAvatarSmallUrl(): String =
+        WeChatHostExt.selfAvatarUrlSmall()
+
+    fun getSelfDisplayName(): String =
+        WeChatHostExt.selfDisplayName()
+
+    fun getSelfConfigValue(key: Int): Any? =
+        WeChatHostExt.selfConfigValue(key)
+
+    fun isGroupTalker(talker: String): Boolean =
+        WeChatHostExt.isGroupTalker(talker)
+
+    fun isImChatroomTalker(talker: String): Boolean =
+        WeChatHostExt.isImChatroomTalker(talker)
+
+    fun isOpenImTalker(talker: String): Boolean =
+        WeChatHostExt.isOpenImTalker(talker)
+
+    fun isFileHelperTalker(talker: String): Boolean =
+        WeChatHostExt.isFileHelperTalker(talker)
+
+    fun isSystemTalker(talker: String): Boolean =
+        WeChatHostExt.isSystemTalker(talker)
+
+    fun isPrivateTalker(talker: String): Boolean =
+        WeChatHostExt.isPrivateTalker(talker)
+
+    fun getTalkerType(talker: String): String =
+        WeChatHostExt.talkerType(talker)
+
+    fun getCurrentChatType(): String =
+        WeChatHostExt.currentChatType()
+
+    fun querySqlCount(sql: String): Int =
+        WeChatHostExt.querySqlCount(sql)
+
+    fun querySqlFirstValue(sql: String): String =
+        WeChatHostExt.querySqlFirstValue(sql)
+
+    fun querySqlColumn(sql: String): List<String> =
+        WeChatHostExt.querySqlColumn(sql)
+
+    fun querySnsSqlCount(sql: String): Int =
+        WeChatHostExt.querySnsSqlCount(sql)
+
+    fun querySnsSqlFirstValue(sql: String): String =
+        WeChatHostExt.querySnsSqlFirstValue(sql)
+
+    fun querySnsSqlColumn(sql: String): List<String> =
+        WeChatHostExt.querySnsSqlColumn(sql)
+
+    fun isMainThread(): Boolean =
+        WeChatHostExt.isMainThread()
+
+    fun getCurrentThreadName(): String =
+        WeChatHostExt.currentThreadName()
+
+    fun getActiveThreadCount(): Int =
+        WeChatHostExt.activeThreadCount()
 }

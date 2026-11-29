@@ -128,6 +128,12 @@
 //        (SNS 连接未捕获/无样本时跳过属正常)
 //   新回调 —— onSnsDelete / onSnsCommentDelete:只计数打前 3 次;
 //        真机手测:让好友发圈再删 / 删评论,日志里应有触发行
+// 第十二批(朋友圈全量缓存,WA 式):
+//   getCachedSnsCount / getCachedSnsList / getCachedSnsById
+//        —— 只读直调打计数(样本里数 deleted 标记);
+//        clearSnsCache 是写侧,冒烟不调用
+//   真机手测:刷一会儿朋友圈后重进微信触发冒烟,getCachedSnsCount
+//        应 > 0;删掉一条已缓存的圈,样本 deleted 计数应增加
 // 第七批(聊天界面家族):
 //   onBindChatItem(view, msgInfoBean) —— 只统计触发次数并打前
 //        3 次日志,绝不修改 view(条目装饰效果由 ChatTimeTag
@@ -805,6 +811,94 @@ void runSmokeTests() {
         }
     } catch (Throwable e) {
         log("ApiSmokeTest: batch11 FAIL " + e);
+    }
+
+    // ---- 第十二批:朋友圈全量缓存(WA 式,只读计数) ----
+    // 只读缓存总数与样本(数样本里的 deleted 标记);clearSnsCache
+    // 写侧只列名不调用,不真清不真删。
+    try {
+        int cacheCount = getCachedSnsCount();
+        java.util.List cached = getCachedSnsList(3);
+        int delInSample = 0;
+        if (cached != null) {
+            for (int i = 0; i < cached.size(); i++) {
+                Object d = ((java.util.Map) cached.get(i)).get("deleted");
+                if (d != null && "true".equals(String.valueOf(d))) delInSample++;
+            }
+        }
+        log("ApiSmokeTest: getCachedSnsCount -> " + cacheCount
+            + " getCachedSnsList(3) -> " + (cached == null ? -1 : cached.size())
+            + " deletedInSample=" + delInSample);
+        if (cached != null && cached.size() > 0) {
+            Object cid = ((java.util.Map) cached.get(0)).get("snsId");
+            log("ApiSmokeTest: getCachedSnsById(first) -> "
+                + (getCachedSnsById(cid) != null));
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch12 FAIL " + e);
+    }
+
+    // ---- 第十三批:API 冲千(全部只读计数/取值,不真发不真删不真打开) ----
+    // 写侧只列名不调用,留手动验:setViewText/setViewBackgroundHex/
+    // animateViewAlpha/notifyWithId/vibratePattern/showLongToast/
+    // fileAppendLine/fileWriteBase64/imageScaleToFile/setSharedMap。
+    try {
+        log("ApiSmokeTest: b13 apiCount=" + getApiCount()
+            + " apiVersion=" + getApiVersion()
+            + " pluginCount=" + getPluginCount()
+            + " sharedCount=" + getSharedCount()
+            + " chatType=" + getCurrentChatType());
+        log("ApiSmokeTest: b13 msgStats allText=" + countAllTextMessages()
+            + " allImage=" + countAllImageMessages()
+            + " groupMsgs=" + countGroupMessages()
+            + " sent=" + countSentMessages()
+            + " todaySample=" + getAllMessagesToday(1).size()
+            + " topTalker=" + getMostActiveTalker());
+        java.util.List oneText = getAllTextMessages(1);
+        if (oneText != null && oneText.size() > 0) {
+            long mid = ((me.hd.wauxv.data.bean.MsgInfoBean) oneText.get(0)).getMsgId();
+            log("ApiSmokeTest: b13 msgFields msgId=" + mid
+                + " type=" + getMsgType(mid)
+                + " talker=" + getMsgTalker(mid)
+                + " isText=" + isMsgText(mid)
+                + " mapKeys=" + getMessageMap(mid).size());
+        }
+        log("ApiSmokeTest: b13 contact labelCount=" + getLabelCount()
+            + " verified=" + getVerifiedAccountCount()
+            + " deleted=" + getDeletedContactCount()
+            + " imRooms=" + getImChatroomCount()
+            + " groupTotalMembers=" + getGroupTotalMembers());
+        log("ApiSmokeTest: b13 sns myLiked=" + getMyLikedSnsCount()
+            + " likesRecv=" + getSnsLikesReceivedCount()
+            + " commentsRecv=" + getSnsCommentsReceivedCount()
+            + " today=" + getSnsTodayCount()
+            + " cacheDeleted=" + getCachedSnsDeletedCount());
+        log("ApiSmokeTest: b13 conv group=" + countGroupConversations()
+            + " private=" + countPrivateConversations()
+            + " official=" + countOfficialConversations()
+            + " totalMsgCount=" + getTotalConversationMsgCount());
+        log("ApiSmokeTest: b13 device brand=" + getBuildBrand()
+            + " release=" + getAndroidRelease()
+            + " sdk=" + getAndroidSdkInt()
+            + " net=" + getActiveNetworkTypeName()
+            + " apps=" + getInstalledAppCount()
+            + " wxInstall=" + getWeChatInstallTime());
+        log("ApiSmokeTest: b13 self nick=" + getSelfNickname()
+            + " gender=" + getSelfGenderText()
+            + " talkerType(filehelper)=" + getTalkerType("filehelper")
+            + " mainThread=" + isMainThread());
+        log("ApiSmokeTest: b13 tools rev=" + strReverse("abc")
+            + " clamp=" + numClampInt(15, 0, 10)
+            + " fmtBytes=" + numFormatBytes(1536)
+            + " weekday=" + dateWeekdayTextCn(dateNowSeconds())
+            + " jsonPath=" + jsonGetPath("{\"a\":{\"b\":7}}", "a.b")
+            + " sha512len=" + textSha512("webox").length());
+        log("ApiSmokeTest: b13 ui screenDp=" + getScreenWidthDp(getTopActivity()) + "x" + getScreenHeightDp(getTopActivity())
+            + " statusBarPx=" + getStatusBarHeightPx(getTopActivity())
+            + " keyboard=" + isKeyboardVisible(getTopActivity())
+            + " focusClass=" + getFocusedViewClassName(getTopActivity()));
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch13 FAIL " + e);
     }
 
     try {

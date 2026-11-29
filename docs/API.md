@@ -51,8 +51,8 @@ updateTime = 20261129
 | `onScreenOn()` / `onScreenOff()` | 屏幕点亮 / 熄灭(第十批) |
 | `onNetworkChange(type)` | 网络类型变化:"wifi"/"mobile"/"none"/"other"(第十批) |
 | `onBatteryChange(level, isCharging)` | 电量百分比或充电态变化(第十批) |
-| `onSnsDelete(snsId, snapshot)` | 一条朋友圈被删除(第十一批):snapshot 是删除瞬间的整行 Map(口径同 getSnsList,多 deletedAt),行已同时进宿主归档 |
-| `onSnsCommentDelete(snsId, snapshot)` | 一条朋友圈评论被删除(第十一批):snapshot 多 contentText(从 curActionBuf 解出的评论文本) |
+| `onSnsDelete(snsId, snapshot)` | 一条朋友圈被删除(第十一批):snapshot 是删除瞬间的整行 Map(口径同 getSnsList,多 deleted/deletedAt),该条已同时进宿主缓存并打上已删除标记(第十二批) |
+| `onSnsCommentDelete(snsId, snapshot)` | 一条朋友圈评论被删除(第十一批):snapshot 多 contentText(从 curActionBuf 解出的评论文本),同样进缓存打标记 |
 
 ## 3. 配置存储
 
@@ -289,7 +289,8 @@ getSnsList,多 `deletedAt` 毫秒) `getDeletedSnsById(snsId)`
 `clearDeletedSns()`(清空归档)。归档开关:
 `setSnsArchiveEnabled(bool)` / `isSnsArchiveEnabled()`(默认开;
 只管存不存,删除回调照常分发)。上限:动态 500 条 / 评论 1000
-条,超出丢最旧。
+条,超出丢最旧。**(第十二批起归档并入全量缓存:以上 API 改为
+从缓存筛 `deleted` 条目,语义不变;开关与清空语义见下节。)**
 
 媒体解析:`getSnsMediaList(snsId)` 从 TimeLineObject protobuf
 解出媒体数组,每项含 id / type / title / description / url /
@@ -307,6 +308,111 @@ TimelineObjectProto 生产模型;没有证据的字段(aeskey/md5 等)
 > 第十一批新增 **8** 个桥函数 + **2** 个回调。桥函数总数
 > 由 332 增至 340。
 
+### 朋友圈全量缓存(第十二批,WA 式「朋友圈增强」)
+
+第十一批是「删的那一刻才截」;WA 的朋友圈增强是「缓存过的
+朋友圈都有」——流经本地的帖子**全部**先缓存下来,删掉的在
+缓存里照样在。第十二批把宿主 `WeChatSnsGuard` 演进成这个
+形态(删除感知路线不变,在其上加持续缓存):
+
+- **持续缓存**:与删除感知同层同源——hook 同一批 WCDB 候选
+  类的 `insert`/`insertWithOnConflict`/`insertOrThrow`/
+  `replace`/`replaceOrThrow`(写入后)与 `update`/
+  `updateWithOnConflict`(写入后),只认 SnsMicroMsg.db 的
+  `SnsInfo`/`SnsComment` 两张表,从 ContentValues 组装整行
+  快照 upsert(update 的 values 常不带主键,键从 where/
+  whereArgs 解 `snsId`/`commentSvrID`,解不出就跳过)。
+  execSQL 形式的 INSERT 拿不到 ContentValues,不硬凑:只打
+  一条日志(每表一次)。
+- **存储统一**:新缓存文件 `files/WeBox/sns_cache.json` 存
+  全部缓存帖与评论,每条带 `deleted` 标记 + `deletedAt` +
+  `cachedAt`(BLOB 仍 Base64 原样存)。删除感知改为给缓存
+  条目打标记;缓存里没有的条目以 deleted 状态直接插入(即
+  第十一批的归档行为)。第十一批旧归档
+  `sns_deleted_archive.json` 首次启动时并入缓存(标 deleted)
+  并改名 `.migrated`,不再写它。
+- **落盘策略**:内存态 + 脏标记 + 防抖落盘——变更后 2.5 秒
+  无新变更才整文件写一次(单线程定时器);清空/开关变更立即
+  落盘。进程被杀会丢最近几秒未落盘变更,可接受。
+- **上限与淘汰**:帖子 2000 条 / 评论 3000 条,超限按龄淘汰,
+  但 deleted 条目优先保留(先丢未删的最旧,再丢已删的最旧)。
+- **总开关**:沿用 `setSnsArchiveEnabled(bool)` /
+  `isSnsArchiveEnabled()`——关了既不缓存也不归档(删除不打
+  标记),删除回调照常分发。
+
+新 API:`getCachedSnsList(limit)`(全部缓存,createTime
+新→旧,每条带 `deleted` 标记及解出的 `text`/`mediaCount`/
+`contentType`)、`getCachedSnsById(snsId)`、`getCachedSnsCount()`
+(只计动态)、`clearSnsCache()`(帖子+评论全清,含已删除)。
+与第十一批的区别:`clearDeletedSns()` 现在**只清 deleted
+条目**,未删缓存保留。`getDeletedSnsList/ById/Comments`
+改为从缓存筛 deleted 条目(按 deletedAt 新→旧),语义不变。
+`getSnsDetail`/`getSnsMediaList` 的字节来源优先序改为
+**活行 → 缓存**(旧归档已并入缓存):第十二批起未删帖子在
+活行查不到时也能走缓存兜底,`deleted` 字段表示该条是否
+已被删除。内置插件 SnsGuard 改版:整页变「朋友圈缓存」
+时间线(已删除条目带红色标记,顶部有总数/已删除数),面板
+开关改名「朋友圈缓存」,多一个「清空缓存」。
+
+> 第十二批新增 **4** 个桥函数。桥函数总数由 340 增至 344。
+
+### API 冲千(第十三批,系统性铺满)
+
+按用户口径系统性铺满:每个数据对象能读的字段都开接口、
+每种查询维度都给齐、UI 视图工具成套、实用工具库扩容。
+设备域按用户修正只留用户直用项(品牌/型号/系统版本/
+屏幕/电池/内存存储/网络类型/微信版本与安装时间),砍掉
+fingerprint/board/CPU abi/传感器/底层系统设置;工具域
+砍冷门编码算法,只留日常实用的字符串/日期/JSON/文件/
+数字格式化。每个 API 都是真实现(字段 getter 走既有
+Bean/存储层路线,统计走只读 SQL,UI 走真实 View 操作),
+无同义改名、无空壳。签名以源码为准(个别函数带 activity
+参数:窗口类 UI 函数传 `getTopActivity()`)。
+
+**消息字段直读(按 msgId / msgSvrId)(69 个,`WeChatMsgFields`)**:
+
+`getMsgType` `getMsgTalker` `getMsgSender` `getMsgContent` `getMsgRawContent` `getMsgCreateTime` `getMsgIsSend` `getMsgSvrId` `getMsgSourceById` `getMsgAtUsers` `getMsgIdBySvrId` `getMsgTypeBySvrId` `getMsgTalkerBySvrId` `getMsgSenderBySvrId` `getMsgContentBySvrId` `getMsgCreateTimeBySvrId` `getMsgIsSendBySvrId` `isMsgText` `isMsgImage` `isMsgVoice` `isMsgVideo` `isMsgEmoji` `isMsgApp` `isMsgSystem` `isMsgQuote` `isMsgPat` `isMsgFile` `isMsgRecalled` `isMsgAtMe` `isMsgGroupChat` `isMsgLink` `isMsgTransfer` `isMsgRedPacket` `isMsgLocation` `isMsgShareCard` `getMsgImageMd5` `getMsgImageBigUrl` `getMsgImageMidUrl` `getMsgImageThumbUrl` `getMsgImageKey` `getMsgFileTitle` `getMsgFileSize` `getMsgFileExt` `getMsgFileMd5` `getMsgFileUrl` `getMsgFileKey` `getMsgQuoteTitle` `getMsgQuoteContent` `getMsgQuoteSender` `getMsgQuoteDisplayName` `getMsgQuoteType` `getMsgPatFromUser` `getMsgPatTargetUser` `getMsgPatTemplate` `getMsgPatTime` `getMsgAppTitle` `getMsgAppDesc` `getMsgAppUrl` `getMsgAppType` `getMsgAppSourceName` `getMsgLocationX` `getMsgLocationY` `getMsgLocationLabel` `getMsgLocationPoiName` `getMsgLocationScale` `getMsgVoiceLengthMs` `getMessageMap` `getMessageMapBySvrId` `getMsgField`
+
+**消息查询组合与聊天统计(102 个,`WeChatMsgStats`)**:
+
+`countTextMessages` `countImageMessages` `countVoiceMessages` `countVideoMessages` `countEmojiMessages` `countAppMessages` `countLocationMessages` `countShareCardMessages` `countVoipMessages` `countSystemMessages` `countTransferMessages` `countRedPacketMessages` `countAllTextMessages` `countAllImageMessages` `countAllVoiceMessages` `countAllVideoMessages` `countAllEmojiMessages` `countAllAppMessages` `countAllSystemMessages` `countAllMessagesByType` `countGroupMessages` `countPrivateMessages` `countOfficialMessages` `countSentMessages` `countReceivedMessages` `getTextMessages` `getEmojiMessages` `getAppMessages` `getLocationMessages` `getShareCardMessages` `getVoipMessages` `getAllTextMessages` `getAllImageMessages` `getAllVideoMessages` `getAllVoiceMessages` `getAllAppMessages` `getAllEmojiMessages` `getAllSystemMessages` `getAllMessagesByType` `getMessagesByTypes` `countMessagesByTypes` `countMessagesBySender` `getMessagesBySender` `countMyMessages` `countTheirMessages` `getMyMessages` `getTheirMessages` `countMessagesYesterday` `countMessagesYesterdayIn` `countMessagesThisWeek` `countMessagesThisWeekIn` `countMessagesThisMonth` `countMessagesThisMonthIn` `countMessagesLastDays` `countMessagesLastDaysIn` `countMessagesSince` `countMessagesSinceIn` `countMessagesBetweenAll` `getMessagesTodayList` `getAllMessagesToday` `getMessagesYesterdayList` `getAllMessagesYesterday` `getMessagesThisWeekList` `getMessagesThisMonthList` `getAllMessagesSince` `getAllMessagesBetween` `getMessagesBefore` `getMessagesSinceIn` `getMessagesOnDate` `countMessagesOnDate` `countKeywordMessages` `countKeywordMessagesIn` `searchMessagesSince` `searchMessagesBetween` `searchMessagesInTalkerBetween` `getKeywordTopTalkers` `searchMessagesByRegex` `getMessagesAround` `getFirstMessage` `getFirstMessageTime` `getLastMessageTime` `getEarliestMessage` `getLatestMessageAll` `getRandomMessage` `getLongestMessage` `getMessageCountByDay` `getMessageCountByMonth` `getMessageCountByHour` `countMessagesByHour` `getMessagesByHour` `getBusiestHour` `getTopTalkers` `getTopGroupTalkers` `getTopPrivateTalkers` `getMostActiveTalker` `getGroupTopSpeakers` `getGroupMemberMessageCount` `getGroupActiveMemberCount` `getGroupSilentMembers` `getChatSpanDays` `getAvgMessagesPerDay` `exportMessagesText`
+
+**联系人 / 标签 / 群深化(54 个,`WeChatContactExt`)**:
+
+`getContactPyInitial` `getContactQuanPin` `getContactVerifyFlag` `getContactLabelIds` `getContactLabelIdList` `getContactEncryptWxid` `getContactAvatarBig` `getContactField` `isVerifiedAccount` `getFriendsWithRemark` `getFriendsWithoutRemark` `countFriendsWithRemark` `countFriendsWithoutRemark` `getFriendsByPyInitial` `getContactsByPyInitial` `countLabeledFriends` `getVerifiedAccountList` `getVerifiedAccountCount` `getOpenImContactList` `getOpenImContactCount` `getDeletedContactList` `getDeletedContactCount` `countBlacklisted` `getImChatroomList` `getImChatroomCount` `getLabelIdByName` `getLabelNameById` `getAllLabelIds` `getLabelCount` `getMostUsedLabel` `getFriendRequestList` `getFriendRequestMessages` `getGroupNotice` `getGroupNoticeEditor` `getGroupNoticeTime` `getGroupName` `getGroupOwnerName` `getGroupAvatarUrl` `getGroupsOwnedBy` `getMyOwnedGroups` `countGroupsOwnedBy` `getBiggestGroup` `getGroupTotalMembers` `getAverageGroupSize` `isGroupMember` `getGroupMemberIndex` `getGroupMemberNickname` `getGroupMemberRemark` `getGroupMemberAvatarUrl` `getGroupMemberInfo` `getGroupMembersInfo` `getCommonGroupNames` `getCommonGroupCount` `getFriendsByMessageCount`
+
+**朋友圈深化(互动 / 字段 / 缓存侧)(59 个,`WeChatSnsExt`)**:
+
+`getSnsLikes` `getSnsCommentRows` `getSnsLikeCount` `getSnsRealCommentCount` `getSnsLikeUsers` `getSnsCommentUsers` `getSnsInteractionUsers` `getSnsCommentsByUser` `getSnsLastInteractionTime` `isSnsLikedByMe` `getMyLikedSnsIds` `getMyLikedSnsCount` `getSnsLikesReceivedCount` `getSnsCommentsReceivedCount` `getSnsInteractionsReceivedCount` `getWhoLikedMe` `getLikesGivenTo` `getSnsUserName` `getSnsCreateTimeSec` `getSnsTypeValue` `getSnsSourceType` `getSnsText` `getSnsContentType` `getSnsTitle` `getSnsDescription` `getSnsMediaCount` `getSnsMediaUrls` `getSnsThumbUrls` `getSnsFirstMediaUrl` `getSnsVideoUrl` `getSnsByContentType` `getSnsImagePosts` `getSnsVideoPosts` `getSnsTextPosts` `getSnsLinkPosts` `searchSnsByKeyword` `getSnsTotalMediaCount` `getSnsTodayCount` `getSnsTodayList` `getSnsBetween` `getSnsBySourceType` `countSnsBySourceType` `getMySnsList` `getMySnsCount` `getSnsUserStats` `getSnsFirstTimeByUser` `getSnsLastTimeByUser` `getCachedSnsDeletedCount` `getCachedSnsByUser` `getCachedDeletedSnsByUser` `getCachedSnsCountByUser` `getCachedSnsAuthors` `searchCachedSns` `getCachedSnsMediaTotal` `isSnsCached` `isSnsMarkedDeleted` `getCachedSnsText` `getCachedSnsMediaList` `getDeletedSnsCommentCount`
+
+**会话字段直读与分类计数(16 个,`WeChatConversationExt`)**:
+
+`getConversationDigest` `getConversationDigestUser` `getConversationContent` `getConversationMsgType` `getConversationFlag` `getConversationParentRef` `getConversationMsgCount` `getConversationIsSend` `getConversationField` `getTotalConversationMsgCount` `countGroupConversations` `countPrivateConversations` `countOfficialConversations` `countTopConversations` `countDndConversations` `countAtMeConversations`
+
+**UI 视图工具(给美化回调与整页插件)(169 个,`WeChatUiTools`)**:
+
+`dp2px` `px2dp` `sp2px` `px2sp` `dp2pxGlobal` `px2dpGlobal` `findViewByIdIn` `findViewByClass` `findViewsByClass` `findViewByText` `findViewByExactText` `findParentByClass` `getViewClassName` `getViewSimpleClassName` `getViewId` `getViewIdName` `setViewIdValue` `getViewVisibility` `getViewVisibilityName` `setViewVisibility` `setViewVisibilityByName` `showView` `hideView` `goneView` `isViewVisible` `isViewShown` `isViewGone` `getViewWidth` `getViewHeight` `getViewMeasuredWidth` `getViewMeasuredHeight` `measureViewWidth` `measureViewHeight` `getViewLeft` `getViewTop` `getViewScreenX` `getViewScreenY` `getViewCenterScreenX` `getViewCenterScreenY` `isViewOnScreen` `getViewAlphaValue` `setViewAlphaValue` `setViewEnabledState` `isViewEnabledState` `setViewClickableState` `setViewSelectedState` `isViewSelectedState` `setViewFocusableState` `requestViewFocus` `clearViewFocus` `isViewFocused` `performViewClick` `performViewLongClick` `bringViewToFront` `getViewTagValue` `setViewTagValue` `getViewContentDescription` `setViewContentDescription` `setViewElevationPx` `getViewRotationValue` `setViewRotationValue` `setViewScale` `setViewTranslation` `invalidateView` `getViewLayoutWidth` `getViewLayoutHeight` `setViewLayoutSize` `setViewLayoutSizeDp` `getViewMargins` `setViewMargins` `setViewMarginsDp` `setViewPaddingPx` `setViewPaddingDp` `getViewPadding` `getViewWeight` `setViewWeight` `setViewMinSize` `getChildCountOf` `getChildViewAt` `getParentView` `addChildView` `removeChildView` `removeViewFromParent` `removeAllChildViews` `getChildIndex` `countViewsInTree` `getViewText` `setViewText` `appendViewText` `getViewTextLength` `getViewHintText` `setViewHintText` `getTextSizePx` `setTextSizeSp` `setTextSizePx` `setTextColorValue` `setTextColorHex` `getTextColorValue` `setTextBold` `setTextItalic` `setTextStyleValue` `setTextGravityValue` `getTextGravityValue` `setTextMaxLines` `getTextMaxLines` `setTextMinLines` `setTextSingleLine` `setTextAllCaps` `getTextLineCount` `setTextLetterSpacing` `getTextLetterSpacing` `setTextLineSpacing` `setTextUnderline` `setTextStrikeThrough` `setEditSelection` `getEditSelectionStart` `getEditSelectionEnd` `selectAllEditText` `setEditInputType` `getEditInputType` `setImageFromFile` `setImageScaleType` `getImageScaleType` `setImageTintColor` `clearImageTint` `getImageIntrinsicSize` `setViewBackgroundColorValue` `setViewBackgroundHex` `setViewCornerBackground` `setViewStrokeBackground` `setViewGradientBackground` `setViewCircleBackground` `clearViewBackground` `animateViewAlpha` `animateViewTranslation` `animateViewScale` `animateViewRotation` `cancelViewAnimation` `getViewScrollX` `getViewScrollY` `scrollViewTo` `smoothScrollViewTo` `scrollViewToTop` `scrollViewToBottom` `isViewChecked` `setViewChecked` `getViewProgress` `setViewProgress` `getViewMaxProgress` `viewToImageFile` `activityToImageFile` `getStatusBarHeightPx` `getNavigationBarHeightPx` `getScreenWidthDp` `getScreenHeightDp` `getScreenOrientationName` `getWindowBrightnessValue` `setWindowBrightnessValue` `setKeepScreenOn` `setStatusBarColorValue` `setNavigationBarColorValue` `setActivityTitleText` `finishActivity` `isKeyboardVisible` `getFocusedView` `getFocusedViewText` `getFocusedViewClassName` `getRealScreenSize` `getScreenRefreshRate`
+
+**设备 / 系统读数(只留用户直用项)(56 个,`WeChatDeviceInfo`)**:
+
+`getBuildBrand` `getBuildManufacturer` `getBuildProduct` `getBuildDevice` `getBuildDisplay` `getBuildId` `getBuildTime` `getAndroidRelease` `getAndroidSdkInt` `getAndroidCodename` `getAndroidSecurityPatch` `getDeviceName` `getScreenInches` `getScreenResolutionText` `getScreenAspectRatio` `getBatteryStatusText` `getBatteryHealthText` `getBatteryPluggedText` `isBatteryPresent` `getBatteryTechnology` `isWifiConnected` `isMobileConnected` `isVpnActive` `isEthernetConnected` `hasInternet` `isNetworkMetered` `isNetworkRoaming` `getActiveNetworkTypeName` `getDownstreamBandwidthKbps` `getUpstreamBandwidthKbps` `getWeChatInstallTime` `getWeChatUpdateTime` `getAppInstallTime` `getAppUpdateTime` `getAppVersionNameOf` `getAppVersionCodeOf` `getAppLabelOf` `isSystemApp` `getInstalledAppCount` `getHostPackageName` `getHostTargetSdk` `getHostAppName` `getHostDataDirPath` `getHostFilesDirPath` `getHostCacheDirPath` `getHostExternalFilesPath` `getSdcardPath` `isSdcardMounted` `getDiskFreeForPath` `getDiskTotalForPath` `getSystemCountry` `getSystemLocaleTag` `is24HourFormat` `getBootTimeMillis` `getCurrentTimeSeconds` `getTimeZoneOffsetHours`
+
+**实用工具库(字符串 / 数字 / 日期 / 集合 / JSON / 文件 / 颜色 / 摘要)(258 个,`WeChatToolExt2`)**:
+
+`strLength` `strIsEmpty` `strIsBlank` `strTrim` `strUpper` `strLower` `strCapitalize` `strReverse` `strRepeat` `strReplace` `strReplaceRegex` `strContains` `strContainsIgnoreCase` `strStartsWith` `strEndsWith` `strIndexOf` `strLastIndexOf` `strSubstring` `strSubstringAfter` `strSubstringBefore` `strSubstringAfterLast` `strSubstringBeforeLast` `strSplit` `strSplitLines` `strJoin` `strPadStart` `strPadEnd` `strCountMatches` `strRemovePrefix` `strRemoveSuffix` `strMatchesRegex` `strFindFirst` `strFindAll` `strFindAllGroups` `strTruncate` `strMiddleEllipsis` `strWordCount` `strLineCount` `strByteLength` `strCharAt` `strFirstChars` `strLastChars` `strKeepDigits` `strKeepLetters` `strRemoveAllRegex` `strIsNumeric` `strIsDigits` `strIsLetters` `strContainsChinese` `strCountChinese` `strIsEmail` `strIsPhoneCn` `strIsUrl` `strMaskMiddle` `strCamelToSnake` `strSnakeToCamel` `strStripHtml` `strEscapeHtml` `strUnescapeHtml` `strToIntList` `strDomainOfUrl` `strFileNameOfUrl` `strLevenshtein` `strSimilarity` `strFormat` `numClampInt` `numClampLong` `numClampDouble` `numAbsInt` `numAbsLong` `numAbsDouble` `numMaxInt` `numMinInt` `numPow` `numSqrt` `numRound` `numFloor` `numCeil` `numPercent` `numPercentText` `numFormatDecimal` `numFormatThousands` `numFormatMoney` `numFormatCountCn` `numFormatBytes` `numFormatDuration` `numFormatDistance` `numToHex` `numFromHex` `numToBinary` `numToOctal` `numRandomInt` `numRandomLong` `numRandomDouble` `numIsPrime` `numGcd` `numLcm` `numFactorial` `numDigitSum` `numIsEven` `numIsOdd` `numParseInt` `numParseLong` `numParseDouble` `numSumList` `numAvgList` `numMaxInList` `numMinInList` `numMedianInList` `dateNowSeconds` `dateParse` `dateAddDays` `dateAddHours` `dateAddMinutes` `dateAddSeconds` `dateAddWeeks` `dateAddMonths` `dateAddYears` `dateDiffDays` `dateDiffHours` `dateDiffMinutes` `dateDiffSeconds` `dateDiffYears` `dateStartOfDay` `dateEndOfDay` `dateStartOfMonth` `dateEndOfMonth` `dateStartOfWeek` `dateEndOfWeek` `dateStartOfYear` `dateYearOf` `dateMonthOf` `dateDayOf` `dateHourOf` `dateMinuteOf` `dateSecondOf` `dateWeekdayOf` `dateWeekdayTextCn` `dateDayOfYearOf` `dateWeekOfYearOf` `dateQuarterOf` `dateIsLeapYear` `dateDaysInMonth` `dateIsToday` `dateIsYesterday` `dateIsTomorrow` `dateIsThisWeek` `dateIsThisMonth` `dateIsWeekend` `dateIsSameDay` `dateFromYmd` `dateFromYmdHms` `dateAgeYears` `dateTimeAgoText` `dateFormatCn` `dateTodayText` `listSizeOf` `listIsEmptyOf` `listGetAt` `listGetStringAt` `listFirstOf` `listLastOf` `listContainsValue` `listIndexOfValue` `listReversedOf` `listSortedStrings` `listSortedNumbers` `listDistinctValues` `listTakeOf` `listDropOf` `listChunkedOf` `listFilterContains` `listRandomItem` `listShuffledOf` `listCountValue` `listColumnOf` `listSortMapsByKey` `listFilterMaps` `mapGetString` `mapGetInt` `mapGetLong` `mapGetDouble` `mapGetBoolean` `mapHasKey` `mapKeysOf` `mapSizeOf` `jsonGetStr` `jsonGetIntValue` `jsonGetLongValue` `jsonGetDoubleValue` `jsonGetBoolValue` `jsonGetObjText` `jsonGetArrText` `jsonArrLength` `jsonArrItemText` `jsonArrToStrList` `jsonKeysOf` `jsonHasKey` `jsonIsValid` `jsonPretty` `jsonGetPath` `jsonRemoveKey` `jsonPutValue` `jsonMerge` `jsonFlatten` `fileLineCount` `fileReadLines` `fileReadFirstLines` `fileReadLastLines` `fileTreeSize` `fileCountInTree` `fileListByExt` `fileListSortedByTime` `fileNewestInDir` `fileOldestInDir` `fileFindByName` `fileMimeType` `fileIsEmptyFile` `fileParentPath` `fileNameNoExt` `fileToBase64` `fileWriteBase64` `fileAppendLine` `fileCopyDir` `fileHumanSize` `fileTouch` `fileSetModified` `zipEntryList` `zipEntryCount` `colorParse` `colorToHex` `colorRedOf` `colorGreenOf` `colorBlueOf` `colorAlphaOf` `colorArgbOf` `colorRgbOf` `colorBlend` `colorDarken` `colorLighten` `colorWithAlpha` `colorIsDark` `textSha512` `fileSha512` `textHmacSha256` `textCrc32` `fileCrc32` `textHexEncode` `textHexDecode` `textGzipBase64` `textUngzipBase64` `textAesEncrypt` `textAesDecrypt` `imageWidthOf` `imageHeightOf` `imageMimeOf` `imageScaleToFile` `imageRotateToFile`
+
+**自身账号 / 会话类型 / SQL 便捷口径(28 个,`WeChatHostExt`)**:
+
+`getSelfNickname` `getSelfGender` `getSelfGenderText` `getSelfSignature` `getSelfCity` `getSelfProvince` `getSelfCountryCode` `getSelfAvatarUrl` `getSelfAvatarSmallUrl` `getSelfDisplayName` `getSelfConfigValue` `isGroupTalker` `isImChatroomTalker` `isOpenImTalker` `isFileHelperTalker` `isSystemTalker` `isPrivateTalker` `getTalkerType` `getCurrentChatType` `querySqlCount` `querySqlFirstValue` `querySqlColumn` `querySnsSqlCount` `querySnsSqlFirstValue` `querySnsSqlColumn` `isMainThread` `getCurrentThreadName` `getActiveThreadCount`
+
+**插件生态 / 宿主(32 个,桥内直写)**:
+
+`getApiCount` `getApiNames` `getApiVersion` `getPluginCount` `getPluginIdList` `getPluginNameById` `getPluginVersionById` `getPluginAuthorById` `getPluginUpdateTimeById` `isPluginInstalled` `isPluginEnabledById` `pluginHasSettingsPanel` `pluginHasPage` `getCurrentPluginName` `getCurrentPluginVersion` `getCurrentPluginAuthor` `getSharedKeysWithPrefix` `hasSharedKey` `getSharedCount` `setSharedMap` `getForegroundActivityClass` `getForegroundActivitySimpleName` `getForegroundPackageName` `notifyWithId` `cancelNotificationById` `cancelAllNotifications` `hasClipboardText` `clearClipboardText` `vibratePattern` `cancelVibrate` `hasVibrator` `showLongToast`
+
+> 第十三批新增 **843** 个桥函数。桥函数公开名总数
+> 由 322 增至 1165(`grep -c ' fun ' ApiBridge.kt` = 1206,
+> 含 private 内部函数与重载;`getApiCount()` 反射实测
+> declaredMethods = 1213)。PRELUDE 包装与桥函数名差集为 0。
 ### 未落地(第九批评估后跳过,不硬凑)
 
 - `setFriendRemark(wxid, remark)`:备注必须走微信存储层(联系人

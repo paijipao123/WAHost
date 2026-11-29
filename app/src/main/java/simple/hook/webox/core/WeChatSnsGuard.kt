@@ -9,40 +9,52 @@ import de.robv.android.xposed.XposedHelpers
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.ScheduledThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
- * 朋友圈删除感知 + 已删除归档(第十一批,宿主通用能力,业务在插件层)。
+ * 朋友圈全量缓存 + 删除感知(第十一批删除归档,第十二批演进为
+ * WA 式全量缓存,宿主通用能力,业务在插件层)。
  *
- * 删除在本地怎么落地(证据):
- * - 动态:微信对 SnsInfo 执行真 DELETE(旧 WeChatKit 按 8.0.71 dex
- *   核实:classes 里多条 `DELETE FROM SnsInfo where ...`;其防删即
- *   hook WCDB 的 delete(table, whereClause, whereArgs) 按表名拦)。
- * - 评论:两条路——①存储层硬删 SnsCommentStorage.deleteComment /
- *   deleteBySnsId(WeKit AntiMomentCommentsDelete 的 DexKit 定位,
- *   eqStrings "deleteComment"/"com.tencent.mm.plugin.sns.storage.
- *   SnsCommentStorage"),落到底层是 WCDB 的 delete 或 SnsSqliteDB
- *   的 execSQL DELETE(WeKit 还专门 hook execSQL 做安全网);
- *   ②软删:SnsComment.commentflag 的 bit 0 是微信自己的删除标记
- *   (WeKit 同一功能实证),行留在库里、靠 update 写回 commentflag。
+ * WA 的「朋友圈增强」口径:流经本地的朋友圈**全部缓存下来**,
+ * 删掉的帖子在缓存里照样在、打上「已删除」标记。本层即按此做:
  *
- * 本层路线(只感知+归档,不拦删、不写微信的库):
- * 1. hook WCDB SQLiteDatabase 的 delete/deleteWithOnConflict:
- *    表是 SnsInfo/SnsComment 时,在删除执行**前**用删除方自己的
- *    连接按 whereClause 把待删行整行抓下来(快照),执行后归档+回调;
- * 2. hook execSQL:SQL 形如 DELETE FROM SnsInfo/SnsComment 时,从
- *    SQL 文本/绑定参数里解出 snsId/commentSvrID 再按 id 抓快照
- *    (解不出 id 只打日志,不硬猜);
- * 3. hook update/updateWithOnConflict:SnsComment 的 values 里
- *    commentflag 带 bit 0 → 软删事件,同样抓快照(尽力而为:
- *    存储层若不走 ContentValues 写 commentflag 则此路不触发,
- *    硬删两路不受影响)。
- * 快照轮询 diff 没采用:删除路径证据确凿,hook 是即时且零轮询成本。
+ * 1. 持续缓存(写事件):hook WCDB SQLiteDatabase 的
+ *    insert/insertWithOnConflict/insertOrThrow/replace/
+ *    replaceOrThrow(after)与 update/updateWithOnConflict(after),
+ *    只认 SnsMicroMsg.db 上的 SnsInfo/SnsComment 两张表(表名即
+ *    连接归属判据,同 DbCapture 截获 SNS 连接的路线),从
+ *    ContentValues 组装整行快照 upsert 进缓存;update 的
+ *    ContentValues 常不带主键,键从 where/whereArgs 里解
+ *    (snsId/commentSvrID),解不出键就跳过。execSQL 形式的
+ *    INSERT 拿不到 ContentValues,不硬凑:只打一条日志(每表
+ *    一次),其余路径不受影响。
+ * 2. 删除感知(第十一批路线不变):动态是真 DELETE(旧 WeChatKit
+ *    按 8.0.71 dex 核实),评论有存储层硬删(最终落到 WCDB
+ *    delete 或 SnsSqliteDB 的 execSQL DELETE)与 commentflag
+ *    bit 0 软删(WeKit AntiMomentCommentsDelete 实证)两条路。
+ *    删除执行**前**在同一条连接上快照待删整行,执行后不再单独
+ *    存归档,而是给缓存里对应条目打 deleted 标记 + deletedAt
+ *    (缓存里没有的以 deleted 状态直接插入,即第十一批的归档
+ *    行为),再分发 onSnsDelete / onSnsCommentDelete 回调。
  *
- * 归档:宿主私有文件 files/WeBox/sns_deleted_archive.json(与插件
- * 目录同级,不是哪个插件的私有数据),content/curActionBuf 等
- * BLOB 以 Base64 原样保存(UTF-8 串是有损的,媒体解析要原始字节)。
- * 上限:动态 500 条 / 评论 1000 条,超出丢最旧。归档开关只管
- * 「存不存」,回调分发不受开关影响(插件自己决定理不理)。
+ * 存储:宿主私有文件 files/WeBox/sns_cache.json(与插件目录
+ * 同级),帖子与评论同存一份,每条带 deleted/deletedAt/
+ * cachedAt;content/curActionBuf 等 BLOB 以 Base64 原样保存
+ * (UTF-8 串有损,媒体解析要原始字节)。第十一批的旧归档
+ * sns_deleted_archive.json 首次加载时并入缓存(条目本就全是
+ * 已删除,标 deleted)并改名 .migrated,不再写它。
+ *
+ * 落盘策略:SNS 写入频繁,内存态 + 脏标记 + 防抖落盘——变更后
+ * 2.5 秒无新变更才整文件写一次(单线程定时器);进程被杀会丢
+ * 最近几秒未落盘的变更,可接受。清空/开关变更走立即落盘。
+ * 上限:帖子 2000 条 / 评论 3000 条,超限按龄淘汰,但 deleted
+ * 条目优先保留(先丢未删的最旧,再丢已删的最旧)。
+ *
+ * 总开关沿用 setSnsArchiveEnabled 命名:关了既不缓存也不
+ * 归档(删除不打标记),删除回调照常分发(插件自己决定理不理)。
+ * 本层只感知与缓存,不拦截删除、不写微信的库。
  */
 object WeChatSnsGuard {
 
@@ -54,24 +66,36 @@ object WeChatSnsGuard {
 
     private const val TBL_SNS = "SnsInfo"
     private const val TBL_COMMENT = "SnsComment"
-    private const val MAX_SNS = 500
-    private const val MAX_COMMENTS = 1000
+    private const val MAX_CACHE_SNS = 2000
+    private const val MAX_CACHE_COMMENTS = 3000
     private const val SNAPSHOT_LIMIT = 200
+    private const val FLUSH_DELAY_MS = 2500L
 
     private val hooked = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val snsInsertSqlLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val commentInsertSqlLogged = java.util.concurrent.atomic.AtomicBoolean(false)
 
-    /** 待处理删除(before 抓快照存这里,after 归档+分发;同 DbCapture 的 chatroom 前后配对)。 */
+    /** 待处理删除(before 抓快照存这里,after 打标记+分发;同 DbCapture 的 chatroom 前后配对)。 */
     private class Pending(val table: String, val rows: List<LinkedHashMap<String, Any?>>)
 
     private val pending = ThreadLocal<MutableList<Pending>>()
 
-    // ---- 归档状态(全部在 archiveLock 下访问) ----
+    // ---- 缓存状态(全部在 cacheLock 下访问) ----
 
-    private val archiveLock = Any()
-    private var archiveLoaded = false
-    private var archiveEnabled = true
+    private val cacheLock = Any()
+    private var cacheLoaded = false
+    private var cacheEnabled = true
+    private var cacheDirty = false
     private val snsRecords = ArrayList<JSONObject>()
     private val commentRecords = ArrayList<JSONObject>()
+
+    /** 防抖落盘定时器(守护线程,进程退出即弃)。 */
+    private val flushExecutor by lazy {
+        ScheduledThreadPoolExecutor(1) { r ->
+            Thread(r, "WeBox-SnsCacheFlush").apply { isDaemon = true }
+        }
+    }
+    private var flushFuture: ScheduledFuture<*>? = null
 
     /** 同一删除被多个候选类 hook 重复上报的去重(key → 时间戳,5 秒窗)。 */
     private val recentEvents = HashMap<String, Long>()
@@ -126,12 +150,115 @@ object WeChatSnsGuard {
                             override fun afterHookedMethod(param: MethodHookParam) {
                                 runCatching { flushPending() }
                                     .onFailure { Logger.w("WeChatSnsGuard: update 后处理异常: ${DbCapture.describe(it)}") }
+                                runCatching { onUpdateAfter(param) }
+                                    .onFailure { Logger.w("WeChatSnsGuard: update 后缓存异常: ${DbCapture.describe(it)}") }
                             }
                         })
                     }
                 }
-                Logger.i("WeChatSnsGuard: 已监听 $clsName (delete/execSQL/update)")
+                // 持续缓存:insert/replace 系列在写入完成后从
+                // ContentValues 组装整行 upsert(after 时机,失败的
+                // 写入抛异常走不到这里,天然只缓存成功写入的行)
+                listOf(
+                    "insert", "insertWithOnConflict", "insertOrThrow",
+                    "replace", "replaceOrThrow"
+                ).forEach { mn ->
+                    runCatching {
+                        XposedBridge.hookAllMethods(clazz, mn, object : XC_MethodHook() {
+                            override fun afterHookedMethod(param: MethodHookParam) {
+                                runCatching { onWriteAfter(param) }
+                                    .onFailure { Logger.w("WeChatSnsGuard: 写事件缓存异常: ${DbCapture.describe(it)}") }
+                            }
+                        })
+                    }
+                }
+                Logger.i("WeChatSnsGuard: 已监听 $clsName (insert/replace/update/delete/execSQL)")
             }.onFailure { Logger.w("WeChatSnsGuard: hook $clsName 失败: $it") }
+        }
+    }
+
+    // ================= 写事件 → 持续缓存 =================
+
+    /** insert 家族(table, nullColumnHack, values[, conflict]):values 即整行。 */
+    private fun onWriteAfter(param: XC_MethodHook.MethodHookParam) {
+        val table = param.args.getOrNull(0) as? String ?: return
+        if (table != TBL_SNS && table != TBL_COMMENT) return
+        DbCapture.noteSnsConnection(param.thisObject)
+        if (!isArchiveEnabled()) return
+        val values = param.args.getOrNull(2) as? ContentValues ?: return
+        upsertFromRow(table, valuesToRow(values))
+    }
+
+    /** update 家族(table, values, where, whereArgs[, conflict]):values 常为半行,键从 where 解。 */
+    private fun onUpdateAfter(param: XC_MethodHook.MethodHookParam) {
+        val table = param.args.getOrNull(0) as? String ?: return
+        if (table != TBL_SNS && table != TBL_COMMENT) return
+        if (!isArchiveEnabled()) return
+        val values = param.args.getOrNull(1) as? ContentValues ?: return
+        val row = valuesToRow(values)
+        injectKeyFromWhere(
+            table, row,
+            param.args.getOrNull(2) as? String,
+            normalizeArgs(param.args.getOrNull(3))
+        )
+        upsertFromRow(table, row)
+    }
+
+    private fun valuesToRow(values: ContentValues): LinkedHashMap<String, Any?> {
+        val row = LinkedHashMap<String, Any?>()
+        runCatching {
+            for ((k, v) in values.valueSet()) row[k] = v
+        }.onFailure {
+            Logger.w("WeChatSnsGuard: ContentValues 展开失败: ${DbCapture.describe(it)}")
+        }
+        return row
+    }
+
+    /** where 里的 ? 按 whereArgs 顺序回填后,用 id 正则把主键注入 row(values 里已有则不覆盖)。 */
+    private fun injectKeyFromWhere(
+        table: String,
+        row: LinkedHashMap<String, Any?>,
+        where: String?,
+        args: Array<String>
+    ) {
+        if (where.isNullOrBlank()) return
+        var bi = 0
+        val resolved = StringBuilder()
+        for (ch in where) {
+            if (ch == '?' && bi < args.size) {
+                resolved.append(args[bi++])
+            } else {
+                resolved.append(ch)
+            }
+        }
+        idEqRe.findAll(resolved).forEach { hit ->
+            val name = hit.groupValues[1]
+            val value = hit.groupValues[2].toLongOrNull() ?: return@forEach
+            when {
+                table == TBL_SNS && name.equals("snsId", ignoreCase = true) &&
+                    numOf(row, "snsId") == 0L -> row["snsId"] = value
+                table == TBL_COMMENT && name.equals("commentSvrID", ignoreCase = true) &&
+                    numOf(row, "commentSvrID") == 0L -> row["commentSvrID"] = value
+                table == TBL_COMMENT && name.equals("snsId", ignoreCase = true) &&
+                    numOf(row, "snsID") == 0L -> row["snsID"] = value
+            }
+        }
+    }
+
+    private fun upsertFromRow(table: String, row: LinkedHashMap<String, Any?>) {
+        val key = keyOf(table, row)
+        if (key == 0L) return
+        synchronized(cacheLock) {
+            ensureLoadedLocked()
+            val list = listOf(table)
+            val existing = list.lastOrNull { keyOfRecord(table, it) == key }
+            if (existing != null) {
+                mergeIntoRecord(table, existing, row)
+            } else {
+                buildRecord(table, row)?.let { list.add(it) } ?: return
+            }
+            trimLocked(table)
+            markDirtyLocked()
         }
     }
 
@@ -150,13 +277,31 @@ object WeChatSnsGuard {
     private val deleteSqlRe = Regex(
         """^\s*delete\s+from\s+(SnsInfo|SnsComment)\b""", RegexOption.IGNORE_CASE
     )
+    private val insertSqlRe = Regex(
+        """^\s*(insert|replace)\s+into\s+(SnsInfo|SnsComment)\b""",
+        RegexOption.IGNORE_CASE
+    )
     private val idEqRe = Regex(
         """(snsId|commentSvrID)\s*=\s*(\d+)""", RegexOption.IGNORE_CASE
     )
 
-    /** execSQL("DELETE FROM SnsInfo WHERE snsId = ?"[, bindArgs]) 安全网。 */
+    /** execSQL("DELETE FROM SnsInfo WHERE snsId = ?"[, bindArgs]) 安全网;INSERT 只记一次日志。 */
     private fun onExecSqlBefore(param: XC_MethodHook.MethodHookParam) {
         val sql = param.args.getOrNull(0) as? String ?: return
+        insertSqlRe.find(sql)?.let { im ->
+            // execSQL 直写拿不到 ContentValues,组装不出整行:不硬凑,
+            // 每表只打一条日志说明这条路没缓存到(其余路径不受影响)
+            val isSns = im.groupValues[2].equals(TBL_SNS, ignoreCase = true)
+            val flag = if (isSns) snsInsertSqlLogged else commentInsertSqlLogged
+            if (flag.compareAndSet(false, true)) {
+                Logger.w(
+                    "WeChatSnsGuard: execSQL INSERT INTO " +
+                        (if (isSns) TBL_SNS else TBL_COMMENT) +
+                        " 无 ContentValues 可组装,该路径未缓存(仅记录一次)"
+                )
+            }
+            return
+        }
         val m = deleteSqlRe.find(sql) ?: return
         val table = if (m.groupValues[1].equals(TBL_SNS, ignoreCase = true)) {
             TBL_SNS
@@ -273,18 +418,22 @@ object WeChatSnsGuard {
         return out
     }
 
-    // ================= 归档 + 分发 =================
+    // ================= 删除 → 打标记 + 分发 =================
 
     private fun flushPending() {
         val list = pending.get() ?: return
         pending.remove()
         for (pd in list) {
             for (row in pd.rows) {
-                val record = toRecord(pd.table, row) ?: continue
+                val record = buildRecord(pd.table, row) ?: continue
                 val key = dedupeKey(pd.table, record) ?: continue
                 if (!markRecent(key)) continue
-                if (isArchiveEnabled()) archiveRecord(pd.table, record)
+                if (isArchiveEnabled()) markDeleted(pd.table, record)
+                // 回调快照口径同第十一批:这是删除瞬间的行,带本次
+                // 删除的标记与时间(缓存关着没落盘时也一样)
                 val snap = recordToMap(pd.table, record)
+                snap["deleted"] = true
+                snap["deletedAt"] = System.currentTimeMillis()
                 runCatching {
                     if (pd.table == TBL_SNS) {
                         snsDeleteListener?.invoke(record.optLong("snsId"), snap)
@@ -295,10 +444,43 @@ object WeChatSnsGuard {
                     Logger.w("WeChatSnsGuard: 删除回调分发异常: ${DbCapture.describe(it)}")
                 }
                 Logger.i(
-                    "WeChatSnsGuard: 已归档删除 table=${pd.table} " +
-                        "key=$key"
+                    "WeChatSnsGuard: 删除已感知 table=${pd.table} key=$key" +
+                        "(缓存条目已打已删除标记)"
                 )
             }
+        }
+    }
+
+    /** 删除落点:缓存里有对应条目就用删除瞬间快照刷新并打标记,没有就以 deleted 状态插入。 */
+    private fun markDeleted(table: String, fresh: JSONObject) {
+        val key = keyOfRecord(table, fresh)
+        if (key == 0L) return
+        synchronized(cacheLock) {
+            ensureLoadedLocked()
+            val list = listOf(table)
+            val existing = list.lastOrNull { keyOfRecord(table, it) == key }
+            val now = System.currentTimeMillis()
+            if (existing != null) {
+                val raw = existing.optJSONObject("raw")
+                    ?: JSONObject().also { existing.put("raw", it) }
+                val add = fresh.optJSONObject("raw")
+                if (add != null) {
+                    val ks = add.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        raw.put(k, add.opt(k))
+                    }
+                }
+                applyDerived(table, existing)
+                existing.put("deleted", true)
+                existing.put("deletedAt", now)
+            } else {
+                fresh.put("deleted", true)
+                fresh.put("deletedAt", now)
+                list.add(fresh)
+            }
+            trimLocked(table)
+            markDirtyLocked()
         }
     }
 
@@ -322,9 +504,25 @@ object WeChatSnsGuard {
         return true
     }
 
-    /** 原始行 → 归档记录:BLOB 列进 Base64 字段,其余列原样保留在 raw 里。 */
-    private fun toRecord(table: String, row: LinkedHashMap<String, Any?>): JSONObject? {
-        val record = JSONObject()
+    // ================= 记录组装 =================
+
+    private fun keyOf(table: String, row: Map<String, Any?>): Long =
+        if (table == TBL_SNS) numOf(row, "snsId") else numOf(row, "commentSvrID")
+
+    private fun keyOfRecord(table: String, record: JSONObject): Long =
+        if (table == TBL_SNS) record.optLong("snsId") else record.optLong("commentSvrID")
+
+    private fun listOf(table: String): ArrayList<JSONObject> =
+        if (table == TBL_SNS) snsRecords else commentRecords
+
+    private fun numOf(row: Map<String, Any?>, key: String): Long = when (val v = row[key]) {
+        is Number -> v.toLong()
+        is String -> v.toLongOrNull() ?: 0L
+        else -> 0L
+    }
+
+    /** 原始行 → JSON raw:BLOB 列进 {$b64} 字段,其余列原样。 */
+    private fun rowToRawJson(row: Map<String, Any?>): JSONObject {
         val raw = JSONObject()
         for ((k, v) in row) {
             when (v) {
@@ -337,39 +535,65 @@ object WeChatSnsGuard {
                 else -> raw.put(k, v.toString())
             }
         }
-        record.put("raw", raw)
-        record.put("deletedAt", System.currentTimeMillis())
-        if (table == TBL_SNS) {
-            val snsId = (row["snsId"] as? Number)?.toLong() ?: 0L
-            if (snsId == 0L) return null
-            record.put("snsId", snsId)
-            record.put("userName", row["userName"] as? String ?: "")
-            record.put("createTime", (row["createTime"] as? Number)?.toLong() ?: 0L)
-            record.put("type", (row["type"] as? Number)?.toInt() ?: 0)
-            record.put("sourceType", (row["sourceType"] as? Number)?.toInt() ?: 0)
-            record.put(
-                "contentB64",
-                (row["content"] as? ByteArray)?.let { b64(it) } ?: ""
-            )
-        } else {
-            val cid = (row["commentSvrID"] as? Number)?.toLong() ?: 0L
-            if (cid == 0L) return null
-            record.put("commentSvrID", cid)
-            record.put("snsID", (row["snsID"] as? Number)?.toLong() ?: 0L)
-            record.put(
-                "commentflag",
-                (row["commentflag"] as? Number)?.toInt() ?: 0
-            )
-            record.put(
-                "curActionBufB64",
-                (row["curActionBuf"] as? ByteArray)?.let { b64(it) } ?: ""
-            )
-        }
-        return record
+        return raw
     }
 
-    /** 归档记录 → 对外 Map(与 WeChatSnsQuery 的行口径一致,BLOB 给 UTF-8 尽力串)。 */
-    private fun recordToMap(table: String, record: JSONObject): Map<String, Any?> {
+    /** 从 raw 派生顶层索引字段(媒体解析/按 id 查都走顶层字段)。 */
+    private fun applyDerived(table: String, record: JSONObject) {
+        val raw = record.optJSONObject("raw") ?: return
+        if (table == TBL_SNS) {
+            record.put("snsId", rawNum(raw, "snsId"))
+            record.put("userName", raw.optString("userName"))
+            record.put("createTime", rawNum(raw, "createTime"))
+            record.put("type", rawNum(raw, "type").toInt())
+            record.put("sourceType", rawNum(raw, "sourceType").toInt())
+            record.put("contentB64", rawB64(raw, "content"))
+        } else {
+            record.put("commentSvrID", rawNum(raw, "commentSvrID"))
+            record.put("snsID", rawNum(raw, "snsID"))
+            record.put("commentflag", rawNum(raw, "commentflag").toInt())
+            record.put("curActionBufB64", rawB64(raw, "curActionBuf"))
+        }
+    }
+
+    private fun rawNum(raw: JSONObject, key: String): Long = when (val v = raw.opt(key)) {
+        is Number -> v.toLong()
+        is String -> v.toLongOrNull() ?: 0L
+        else -> 0L
+    }
+
+    private fun rawB64(raw: JSONObject, key: String): String {
+        val v = raw.optJSONObject(key) ?: return ""
+        return if (v.has("\$b64")) v.optString("\$b64") else ""
+    }
+
+    /** 整行 → 新缓存记录(未删);主键为 0 组不出记录,返回 null。 */
+    private fun buildRecord(table: String, row: Map<String, Any?>): JSONObject? {
+        val record = JSONObject()
+        record.put("raw", rowToRawJson(row))
+        record.put("deleted", false)
+        record.put("deletedAt", 0L)
+        record.put("cachedAt", System.currentTimeMillis())
+        applyDerived(table, record)
+        return if (keyOfRecord(table, record) == 0L) null else record
+    }
+
+    /** 半行(update 的 values)合并进既有记录:逐列覆盖 raw 并重派生,deleted 标记不动。 */
+    private fun mergeIntoRecord(table: String, record: JSONObject, row: Map<String, Any?>) {
+        val raw = record.optJSONObject("raw")
+            ?: JSONObject().also { record.put("raw", it) }
+        val add = rowToRawJson(row)
+        val ks = add.keys()
+        while (ks.hasNext()) {
+            val k = ks.next()
+            raw.put(k, add.opt(k))
+        }
+        record.put("cachedAt", System.currentTimeMillis())
+        applyDerived(table, record)
+    }
+
+    /** 缓存记录 → 对外 Map(与 WeChatSnsQuery 的行口径一致,BLOB 给 UTF-8 尽力串,多 deleted/deletedAt)。 */
+    private fun recordToMap(table: String, record: JSONObject): LinkedHashMap<String, Any?> {
         val out = LinkedHashMap<String, Any?>()
         val raw = record.optJSONObject("raw")
         if (raw != null) {
@@ -385,6 +609,7 @@ object WeChatSnsGuard {
                 }
             }
         }
+        out["deleted"] = record.optBoolean("deleted")
         out["deletedAt"] = record.optLong("deletedAt")
         if (table == TBL_COMMENT) {
             val buf = unb64(record.optString("curActionBufB64"))
@@ -393,9 +618,55 @@ object WeChatSnsGuard {
         return out
     }
 
-    // ================= 归档存取 =================
+    /** 缓存列表口径:行 Map + 从 content 解出的 text/mediaCount/contentType(列表页直接用,不必逐条查详情)。 */
+    private fun cachedToMap(record: JSONObject): Map<String, Any?> {
+        val out = recordToMap(TBL_SNS, record)
+        val bytes = record.optString("contentB64")
+            .takeIf { it.isNotEmpty() }?.let { unb64(it) }
+        val detail = WeChatSnsMedia.parseTimeline(bytes)
+        out["text"] = detail?.get("text") as? String ?: ""
+        out["mediaCount"] = (detail?.get("mediaCount") as? Number)?.toInt() ?: 0
+        out["contentType"] = (detail?.get("contentType") as? Number)?.toInt() ?: 0
+        return out
+    }
 
-    private fun archiveFile(): File {
+    // ================= 淘汰 =================
+
+    /** 超限淘汰:先丢未删的最旧,再丢已删的最旧(deleted 条目优先保留)。 */
+    private fun trimLocked(table: String) {
+        val list = listOf(table)
+        val cap = if (table == TBL_SNS) MAX_CACHE_SNS else MAX_CACHE_COMMENTS
+        while (list.size > cap) {
+            var victim = 0
+            var victimRank = Int.MAX_VALUE
+            var victimAge = Long.MAX_VALUE
+            for (i in list.indices) {
+                val r = list[i]
+                val rank = if (r.optBoolean("deleted")) 1 else 0
+                val age = ageOf(table, r)
+                if (rank < victimRank || (rank == victimRank && age < victimAge)) {
+                    victim = i
+                    victimRank = rank
+                    victimAge = age
+                }
+            }
+            list.removeAt(victim)
+        }
+    }
+
+    private fun ageOf(table: String, record: JSONObject): Long {
+        if (table == TBL_SNS) {
+            val ct = record.optLong("createTime")
+            if (ct > 0) return ct * 1000L
+        }
+        val ca = record.optLong("cachedAt")
+        if (ca > 0) return ca
+        return record.optLong("deletedAt")
+    }
+
+    // ================= 缓存存取 =================
+
+    private fun weboxDir(): File {
         val app = DexResolver.hostApp()
         val dir = if (app != null && app.packageName == "com.tencent.mm") {
             File(app.filesDir, "WeBox")
@@ -403,134 +674,253 @@ object WeChatSnsGuard {
             File("/data/data/com.tencent.mm/files/WeBox")
         }
         runCatching { if (!dir.exists()) dir.mkdirs() }
-        return File(dir, "sns_deleted_archive.json")
+        return dir
     }
 
+    private fun cacheFile(): File = File(weboxDir(), "sns_cache.json")
+
+    private fun legacyArchiveFile(): File = File(weboxDir(), "sns_deleted_archive.json")
+
     private fun ensureLoadedLocked() {
-        if (archiveLoaded) return
-        archiveLoaded = true
-        val f = archiveFile()
-        if (!f.exists()) return
+        if (cacheLoaded) return
+        cacheLoaded = true
+        val cf = cacheFile()
+        if (cf.exists()) {
+            runCatching {
+                val root = JSONObject(cf.readText())
+                cacheEnabled = root.optBoolean("enabled", true)
+                loadArray(root.optJSONArray("sns"), snsRecords)
+                loadArray(root.optJSONArray("comments"), commentRecords)
+                Logger.i(
+                    "WeChatSnsGuard: 朋友圈缓存已加载 sns=${snsRecords.size} " +
+                        "comments=${commentRecords.size} enabled=$cacheEnabled"
+                )
+            }.onFailure {
+                Logger.w("WeChatSnsGuard: 缓存读取失败(按空缓存继续): ${DbCapture.describe(it)}")
+            }
+            return
+        }
+        // 第十一批旧归档迁移:条目全是已删除,标 deleted 并入缓存,
+        // 同步落盘一次再把旧文件改名 .migrated,之后不再写它
+        val lf = legacyArchiveFile()
+        if (!lf.exists()) return
         runCatching {
-            val root = JSONObject(f.readText())
-            archiveEnabled = root.optBoolean("enabled", true)
+            val root = JSONObject(lf.readText())
+            cacheEnabled = root.optBoolean("enabled", true)
             val sns = root.optJSONArray("sns")
             if (sns != null) {
                 for (i in 0 until sns.length()) {
-                    sns.optJSONObject(i)?.let { snsRecords.add(it) }
+                    sns.optJSONObject(i)?.let {
+                        it.put("deleted", true)
+                        if (!it.has("cachedAt")) {
+                            it.put("cachedAt", it.optLong("deletedAt"))
+                        }
+                        snsRecords.add(it)
+                    }
                 }
             }
             val comments = root.optJSONArray("comments")
             if (comments != null) {
                 for (i in 0 until comments.length()) {
-                    comments.optJSONObject(i)?.let { commentRecords.add(it) }
+                    comments.optJSONObject(i)?.let {
+                        it.put("deleted", true)
+                        if (!it.has("cachedAt")) {
+                            it.put("cachedAt", it.optLong("deletedAt"))
+                        }
+                        commentRecords.add(it)
+                    }
                 }
             }
+            cf.writeText(serializeLocked())
+            val renamed = runCatching {
+                lf.renameTo(File(lf.parentFile, lf.name + ".migrated"))
+            }.getOrDefault(false)
             Logger.i(
-                "WeChatSnsGuard: 归档已加载 sns=${snsRecords.size} " +
-                    "comments=${commentRecords.size} enabled=$archiveEnabled"
+                "WeChatSnsGuard: 旧已删除归档已并入朋友圈缓存 sns=${snsRecords.size} " +
+                    "comments=${commentRecords.size} 旧文件改名=$renamed"
             )
         }.onFailure {
-            Logger.w("WeChatSnsGuard: 归档读取失败(按空归档继续): ${DbCapture.describe(it)}")
+            Logger.w("WeChatSnsGuard: 旧归档迁移失败(按空缓存继续): ${DbCapture.describe(it)}")
         }
     }
 
-    private fun saveLocked() {
+    private fun loadArray(arr: JSONArray?, into: ArrayList<JSONObject>) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { into.add(it) }
+        }
+    }
+
+    /** 序列化当前内存态(cacheLock 下调用)。 */
+    private fun serializeLocked(): String {
+        val root = JSONObject()
+        root.put("enabled", cacheEnabled)
+        root.put("sns", JSONArray(snsRecords))
+        root.put("comments", JSONArray(commentRecords))
+        return root.toString()
+    }
+
+    /** 标脏 + 防抖:2.5 秒无新变更才落盘一次(SNS 写入频繁,不能每条都整文件重写)。 */
+    private fun markDirtyLocked() {
+        cacheDirty = true
         runCatching {
-            val root = JSONObject()
-            root.put("enabled", archiveEnabled)
-            root.put("sns", JSONArray(snsRecords))
-            root.put("comments", JSONArray(commentRecords))
-            archiveFile().writeText(root.toString())
+            flushFuture?.cancel(false)
+            flushFuture = flushExecutor.schedule(
+                Runnable { flushNow() }, FLUSH_DELAY_MS, TimeUnit.MILLISECONDS
+            )
         }.onFailure {
-            Logger.w("WeChatSnsGuard: 归档保存失败: ${DbCapture.describe(it)}")
+            Logger.w("WeChatSnsGuard: 安排缓存落盘失败: ${DbCapture.describe(it)}")
         }
     }
 
-    private fun archiveRecord(table: String, record: JSONObject) {
-        synchronized(archiveLock) {
+    /** 立即落盘(防抖到期/清空/开关变更时调用):序列化在锁内,写文件在锁外。 */
+    private fun flushNow() {
+        val text: String? = synchronized(cacheLock) {
             ensureLoadedLocked()
-            if (table == TBL_SNS) {
-                snsRecords.removeAll { it.optLong("snsId") == record.optLong("snsId") }
-                snsRecords.add(record)
-                while (snsRecords.size > MAX_SNS) snsRecords.removeAt(0)
+            if (cacheDirty) {
+                cacheDirty = false
+                serializeLocked()
             } else {
-                commentRecords.removeAll {
-                    it.optLong("commentSvrID") == record.optLong("commentSvrID")
-                }
-                commentRecords.add(record)
-                while (commentRecords.size > MAX_COMMENTS) commentRecords.removeAt(0)
+                null
             }
-            saveLocked()
+        }
+        if (text == null) return
+        runCatching {
+            cacheFile().writeText(text)
+        }.onFailure {
+            synchronized(cacheLock) { cacheDirty = true }
+            Logger.w("WeChatSnsGuard: 缓存保存失败: ${DbCapture.describe(it)}")
         }
     }
 
     // ================= 对外 API(ApiBridge 调用) =================
 
-    fun isArchiveEnabled(): Boolean = synchronized(archiveLock) {
+    fun isArchiveEnabled(): Boolean = synchronized(cacheLock) {
         ensureLoadedLocked()
-        archiveEnabled
+        cacheEnabled
     }
 
     fun setArchiveEnabled(enabled: Boolean) {
-        synchronized(archiveLock) {
+        synchronized(cacheLock) {
             ensureLoadedLocked()
-            archiveEnabled = enabled
-            saveLocked()
+            cacheEnabled = enabled
+            cacheDirty = true
         }
-        Logger.i("WeChatSnsGuard: 归档开关 -> $enabled")
+        flushNow()
+        Logger.i("WeChatSnsGuard: 朋友圈缓存开关 -> $enabled(关=既不缓存也不归档,回调照常)")
     }
 
-    /** 已删除动态列表(最新删除在前)。 */
-    fun deletedSnsList(limit: Int): List<Map<String, Any?>> {
+    // ---- 全量缓存(第十二批) ----
+
+    /** 全部缓存帖子(按 createTime 新→旧),每条带 deleted 标记与解出的 text/mediaCount。 */
+    fun cachedSnsList(limit: Int): List<Map<String, Any?>> {
         val n = limit.coerceIn(1, 500)
-        return synchronized(archiveLock) {
+        return synchronized(cacheLock) {
             ensureLoadedLocked()
-            snsRecords.asReversed().take(n).map { recordToMap(TBL_SNS, it) }
+            snsRecords
+                .sortedByDescending { sortKey(it) }
+                .take(n)
+                .map { cachedToMap(it) }
+        }
+    }
+
+    fun cachedSnsById(snsId: Long): Map<String, Any?>? {
+        if (snsId == 0L) return null
+        return synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.lastOrNull { it.optLong("snsId") == snsId }
+                ?.let { cachedToMap(it) }
+        }
+    }
+
+    /** 缓存帖子总数(只计动态,不含评论)。 */
+    fun cachedSnsCount(): Int = synchronized(cacheLock) {
+        ensureLoadedLocked()
+        snsRecords.size
+    }
+
+    /** 某条缓存记录的 content 原始字节 + 是否已删除(详情/媒体解析的缓存兜底)。 */
+    fun cachedContentBytes(snsId: Long): Pair<ByteArray, Boolean>? {
+        if (snsId == 0L) return null
+        return synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.lastOrNull { it.optLong("snsId") == snsId }?.let { rec ->
+                rec.optString("contentB64")
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { unb64(it) to rec.optBoolean("deleted") }
+            }
+        }
+    }
+
+    /** 清空整个缓存(帖子+评论,含已删除条目)。 */
+    fun clearCache(): Boolean {
+        synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.clear()
+            commentRecords.clear()
+            cacheDirty = true
+        }
+        flushNow()
+        Logger.i("WeChatSnsGuard: 朋友圈缓存已清空")
+        return true
+    }
+
+    // ---- 已删除视图(第十一批 API,第十二批起改为从缓存筛 deleted 条目,语义不变) ----
+
+    /** 已删除动态列表(按 deletedAt 新→旧)。 */
+    fun deletedSnsList(limit: Int): List<Map<String, Any?>> {
+        val n = limit.coerceIn(1, MAX_CACHE_SNS)
+        return synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.filter { it.optBoolean("deleted") }
+                .sortedByDescending { it.optLong("deletedAt") }
+                .take(n)
+                .map { recordToMap(TBL_SNS, it) }
         }
     }
 
     fun deletedSnsById(snsId: Long): Map<String, Any?>? {
         if (snsId == 0L) return null
-        return synchronized(archiveLock) {
+        return synchronized(cacheLock) {
             ensureLoadedLocked()
-            snsRecords.lastOrNull { it.optLong("snsId") == snsId }
-                ?.let { recordToMap(TBL_SNS, it) }
+            snsRecords.lastOrNull {
+                it.optLong("snsId") == snsId && it.optBoolean("deleted")
+            }?.let { recordToMap(TBL_SNS, it) }
         }
     }
 
-    /** 某条动态下已删除的评论列表(最新删除在前)。 */
+    /** 某条动态下已删除的评论列表(按 deletedAt 新→旧)。 */
     fun deletedSnsComments(snsId: Long): List<Map<String, Any?>> {
         if (snsId == 0L) return emptyList()
-        return synchronized(archiveLock) {
+        return synchronized(cacheLock) {
             ensureLoadedLocked()
-            commentRecords.asReversed()
-                .filter { it.optLong("snsID") == snsId }
+            commentRecords.filter {
+                it.optLong("snsID") == snsId && it.optBoolean("deleted")
+            }.sortedByDescending { it.optLong("deletedAt") }
                 .map { recordToMap(TBL_COMMENT, it) }
         }
     }
 
-    /** 归档里某条动态的 content 原始字节(媒体解析用)。 */
-    fun deletedSnsContentBytes(snsId: Long): ByteArray? {
-        if (snsId == 0L) return null
-        return synchronized(archiveLock) {
+    /** 已删除归档里某条动态的 content 原始字节(媒体解析用;第十二批起即缓存口径)。 */
+    fun deletedSnsContentBytes(snsId: Long): ByteArray? =
+        cachedContentBytes(snsId)?.first
+
+    /** 只清已删除条目(帖子+评论),未删的缓存保留——与 clearCache 区分。 */
+    fun clearDeleted(): Boolean {
+        synchronized(cacheLock) {
             ensureLoadedLocked()
-            snsRecords.lastOrNull { it.optLong("snsId") == snsId }
-                ?.optString("contentB64")
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { unb64(it) }
+            snsRecords.removeAll { it.optBoolean("deleted") }
+            commentRecords.removeAll { it.optBoolean("deleted") }
+            cacheDirty = true
         }
+        flushNow()
+        Logger.i("WeChatSnsGuard: 已删除记录已清空(未删缓存保留)")
+        return true
     }
 
-    fun clearDeleted(): Boolean {
-        synchronized(archiveLock) {
-            ensureLoadedLocked()
-            snsRecords.clear()
-            commentRecords.clear()
-            saveLocked()
-        }
-        Logger.i("WeChatSnsGuard: 归档已清空")
-        return true
+    private fun sortKey(record: JSONObject): Long {
+        val ct = record.optLong("createTime")
+        return if (ct > 0) ct * 1000L else record.optLong("cachedAt")
     }
 
     private fun b64(bytes: ByteArray): String =
