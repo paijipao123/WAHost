@@ -670,7 +670,14 @@ object SettingsInjector {
 
     // ---- 导入插件(zip → 微信私有插件目录) ----
 
+    @Volatile
+    private var importing = false
+
     private fun handleImportResult(activity: Activity, uri: Uri) {
+        // 防并发导入:结果回调重入/连点会起两个线程同时删目录解压,
+        // 互相打架(真机日志里出现过同秒两次导入同一插件)。
+        if (importing) return
+        importing = true
         Thread {
             val result = runCatching { importPluginZip(activity, uri) }
             activity.runOnUiThread {
@@ -688,6 +695,7 @@ object SettingsInjector {
                     ).show()
                 }
                 // 刷新管理页(重新扫描后的列表)
+                importing = false
                 showPluginManager(activity)
             }
         }.start()
@@ -778,6 +786,13 @@ object SettingsInjector {
             }
 
             val target = File(root, folderName)
+            // 保留用户配置:整目录删了重装会把 config.prop 一起扬了,
+            // 插件设置一重启/重导入就回默认(2026-11-29 真机反馈)。
+            // 删前把旧 config.prop 抠出来,装完再盖回去。
+            val savedConfig = runCatching {
+                val cf = File(target, "config.prop")
+                if (cf.isFile) cf.readBytes() else null
+            }.getOrNull()
             if (target.exists()) target.deleteRecursively()
             if (pluginRoot == staging) {
                 // 插件文件就在解压区根下:逐个搬进目标文件夹
@@ -788,6 +803,9 @@ object SettingsInjector {
             } else if (!pluginRoot.renameTo(target)) {
                 pluginRoot.copyRecursively(target, overwrite = true)
                 pluginRoot.deleteRecursively()
+            }
+            if (savedConfig != null) {
+                runCatching { File(target, "config.prop").writeBytes(savedConfig) }
             }
             Logger.i("SettingsInjector: 插件已导入 $folderName -> ${target.absolutePath}")
             return folderName

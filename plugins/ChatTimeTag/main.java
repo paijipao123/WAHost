@@ -208,7 +208,7 @@ void onBindChatItem(Object viewObj, Object bean) {
 void onLoad() {
     timeFormat = getString("time_format", "HH:mm:ss");
     timeSize = getInt("time_size", 8);
-    log("ChatTimeTag: 头像下显示时间已启用 v9(格式=" + timeFormat + " 字号=" + timeSize + ")");
+    log("ChatTimeTag: 头像下显示时间已启用 v10(格式=" + timeFormat + " 字号=" + timeSize + ")");
 }
 
 // 设置面板控件(脚本级字段,onClick 里按身份分发)
