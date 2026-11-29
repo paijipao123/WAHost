@@ -51,6 +51,8 @@ updateTime = 20261129
 | `onScreenOn()` / `onScreenOff()` | 屏幕点亮 / 熄灭(第十批) |
 | `onNetworkChange(type)` | 网络类型变化:"wifi"/"mobile"/"none"/"other"(第十批) |
 | `onBatteryChange(level, isCharging)` | 电量百分比或充电态变化(第十批) |
+| `onSnsDelete(snsId, snapshot)` | 一条朋友圈被删除(第十一批):snapshot 是删除瞬间的整行 Map(口径同 getSnsList,多 deletedAt),行已同时进宿主归档 |
+| `onSnsCommentDelete(snsId, snapshot)` | 一条朋友圈评论被删除(第十一批):snapshot 多 contentText(从 curActionBuf 解出的评论文本) |
 
 ## 3. 配置存储
 
@@ -270,6 +272,40 @@ List/数组/单值/null,返回目标方法的返回值;目标未加载/方法不
 > 第十批合计新增 **120** 个桥函数(ApiBridge public 函数口径,
 > 含 querySql/formatTime 等同名重载;PRELUDE 均有同名包装)。
 > 桥函数总数由 212 增至 332。
+
+### 朋友圈防删除归档 + 媒体解析(第十一批)
+
+宿主在朋友圈动态/评论被删的瞬间把整行抓进宿主归档
+(`files/WeBox/sns_deleted_archive.json`,与插件目录同级,不是
+某个插件的私有数据),并分发 `onSnsDelete` / `onSnsCommentDelete`
+回调(见 §2)。感知路线:hook WCDB 的 delete/execSQL(动态是真
+DELETE、评论存储层硬删最终也落到这两处)+ update 里 SnsComment
+的 commentflag bit 0 软删标记(WeKit 实证)。本层只感知与归档,
+不拦截删除、不写微信的库。
+
+归档读取:`getDeletedSnsList(limit)`(最新删除在前,行口径同
+getSnsList,多 `deletedAt` 毫秒) `getDeletedSnsById(snsId)`
+`getDeletedSnsComments(snsId)`(评论快照多 `contentText`)
+`clearDeletedSns()`(清空归档)。归档开关:
+`setSnsArchiveEnabled(bool)` / `isSnsArchiveEnabled()`(默认开;
+只管存不存,删除回调照常分发)。上限:动态 500 条 / 评论 1000
+条,超出丢最旧。
+
+媒体解析:`getSnsMediaList(snsId)` 从 TimeLineObject protobuf
+解出媒体数组,每项含 id / type / title / description / url /
+thumbUrl / width / height / hasLivePhoto(实况照片时另有
+liveVideoUrl);`getSnsDetail(snsId)` 返回解析后的详情:
+text(正文) / contentType(1=图片 2=纯文字 3=链接 5=视频
+54=实况照片…) / userName / createTime / title / description /
+media / mediaCount,并附 snsId 与 deleted(是否来自已删除
+归档)。活行与已删除归档都可解。字段图出自 WeKit 的
+TimelineObjectProto 生产模型;没有证据的字段(aeskey/md5 等)
+不提供——url 是 CDN 地址,部分媒体是加密地址,能否直接下载
+看地址本身,下不了就把 url 展示出来。内置演示插件:SnsGuard
+(朋友圈守护)。
+
+> 第十一批新增 **8** 个桥函数 + **2** 个回调。桥函数总数
+> 由 332 增至 340。
 
 ### 未落地(第九批评估后跳过,不硬凑)
 

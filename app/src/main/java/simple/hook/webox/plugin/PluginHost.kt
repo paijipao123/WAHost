@@ -17,6 +17,7 @@ import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.Targets
 import simple.hook.webox.core.WeChatEventExt
 import simple.hook.webox.core.WeChatRedPacket
+import simple.hook.webox.core.WeChatSnsGuard
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -174,6 +175,12 @@ object PluginHost {
         // 系统事件监听(第十批:剪贴板/屏幕/网络/电量 → 插件回调);
         // hostApp 未就绪时内部会延迟重试,不会硬崩
         WeChatEventExt.install()
+        // 朋友圈删除分发(第十一批):WeChatSnsGuard 在删除瞬间抓的
+        // 快照经这里转成插件回调 onSnsDelete / onSnsCommentDelete
+        WeChatSnsGuard.snsDeleteListener = { id, snap -> dispatchSnsDelete(id, snap) }
+        WeChatSnsGuard.snsCommentDeleteListener = { id, snap ->
+            dispatchSnsCommentDelete(id, snap)
+        }
         // 收款消息分发(onRecvPayMsg):init 在 Targets 定位完成后才被
         // HookEntry 调用,此时 payMsgMethod 已就绪(挂载点同 WeKit
         // JavaScriptingHook:分发方法的 beforeHook)
@@ -550,6 +557,44 @@ object PluginHost {
                 loaded, "onNetworkChange",
                 arrayOf(type), arrayOf<Class<*>>(String::class.java)
             )
+        }
+    }
+
+    /** 分发 onSnsDelete(snsId, snapshot):一条朋友圈被删除(第十一批,快照为删除瞬间的整行 Map)。 */
+    fun dispatchSnsDelete(snsId: Long, snapshot: Map<String, Any?>) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!invokeCallback(
+                    loaded, "onSnsDelete",
+                    arrayOf(snsId, snapshot),
+                    arrayOf<Class<*>>(java.lang.Long.TYPE, Any::class.java)
+                )
+            ) {
+                invokeCallback(
+                    loaded, "onSnsDelete",
+                    arrayOf(snsId, snapshot),
+                    arrayOf<Class<*>>(Any::class.java, Any::class.java)
+                )
+            }
+        }
+    }
+
+    /** 分发 onSnsCommentDelete(snsId, snapshot):一条朋友圈评论被删除(第十一批,快照含 contentText)。 */
+    fun dispatchSnsCommentDelete(snsId: Long, snapshot: Map<String, Any?>) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!invokeCallback(
+                    loaded, "onSnsCommentDelete",
+                    arrayOf(snsId, snapshot),
+                    arrayOf<Class<*>>(java.lang.Long.TYPE, Any::class.java)
+                )
+            ) {
+                invokeCallback(
+                    loaded, "onSnsCommentDelete",
+                    arrayOf(snsId, snapshot),
+                    arrayOf<Class<*>>(Any::class.java, Any::class.java)
+                )
+            }
         }
     }
 
@@ -1366,6 +1411,17 @@ object PluginHost {
         getSnsComments(m, n) { return __webox.getSnsComments(Long.parseLong(String.valueOf(m)), n.intValue()); }
         getSnsAuthorList(n) { return __webox.getSnsAuthorList(n.intValue()); }
         getSnsSince(s, n) { return __webox.getSnsSince(s.longValue(), n.intValue()); }
+        // 第十一批:朋友圈防删除归档 + 媒体解析(宿主 WeChatSnsGuard /
+        // WeChatSnsMedia)。新回调(无转发,插件按需定义):
+        // onSnsDelete(snsId, snapshot) / onSnsCommentDelete(snsId, snapshot)。
+        getDeletedSnsList(n) { return __webox.getDeletedSnsList(n.intValue()); }
+        getDeletedSnsById(m) { return __webox.getDeletedSnsById(Long.parseLong(String.valueOf(m))); }
+        getDeletedSnsComments(m) { return __webox.getDeletedSnsComments(Long.parseLong(String.valueOf(m))); }
+        clearDeletedSns() { return __webox.clearDeletedSns(); }
+        getSnsMediaList(m) { return __webox.getSnsMediaList(Long.parseLong(String.valueOf(m))); }
+        getSnsDetail(m) { return __webox.getSnsDetail(Long.parseLong(String.valueOf(m))); }
+        setSnsArchiveEnabled(b) { __webox.setSnsArchiveEnabled(b); }
+        isSnsArchiveEnabled() { return __webox.isSnsArchiveEnabled(); }
         getMuteUnreadTotal() { return __webox.getMuteUnreadTotal(); }
         getUnreadConversationCount() { return __webox.getUnreadConversationCount(); }
         getTotalConversationCount() { return __webox.getTotalConversationCount(); }

@@ -27,6 +27,8 @@ import simple.hook.webox.core.WeChatMsgQuery
 import simple.hook.webox.core.WeChatOpenDb
 import simple.hook.webox.core.WeChatRedPacket
 import simple.hook.webox.core.WeChatToolExt
+import simple.hook.webox.core.WeChatSnsGuard
+import simple.hook.webox.core.WeChatSnsMedia
 import simple.hook.webox.core.WeChatSnsQuery
 import simple.hook.webox.core.WeChatSystemExt
 import simple.hook.webox.core.WeChatExtraSender
@@ -1918,6 +1920,61 @@ class ApiBridge(
 
     fun getSnsSince(sinceSec: Long, limit: Int): List<Map<String, Any?>> =
         WeChatSnsQuery.getSnsSince(sinceSec, limit)
+
+    // ===== 第十一批:朋友圈防删除归档 + 媒体解析(WeChatSnsGuard / WeChatSnsMedia) =====
+
+    /** getDeletedSnsList(limit):宿主归档的已删除朋友圈(最新删除在前,行口径同 getSnsList,多 deletedAt)。 */
+    fun getDeletedSnsList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsGuard.deletedSnsList(limit)
+
+    /** getDeletedSnsById(snsId):归档里的一条已删除朋友圈;没有返回 null。 */
+    fun getDeletedSnsById(snsId: Long): Map<String, Any?>? =
+        WeChatSnsGuard.deletedSnsById(snsId)
+
+    /** getDeletedSnsComments(snsId):某条朋友圈下已删除的评论归档(含 contentText 解出的评论文本)。 */
+    fun getDeletedSnsComments(snsId: Long): List<Map<String, Any?>> =
+        WeChatSnsGuard.deletedSnsComments(snsId)
+
+    /** clearDeletedSns():清空宿主已删除归档(动态+评论)。 */
+    fun clearDeletedSns(): Boolean = WeChatSnsGuard.clearDeleted()
+
+    /** setSnsArchiveEnabled(b):宿主已删除归档总开关(只管存不存,删除回调照常分发)。 */
+    fun setSnsArchiveEnabled(enabled: Boolean) =
+        WeChatSnsGuard.setArchiveEnabled(enabled)
+
+    /** isSnsArchiveEnabled():归档开关当前状态(默认开)。 */
+    fun isSnsArchiveEnabled(): Boolean = WeChatSnsGuard.isArchiveEnabled()
+
+    /** 一条朋友圈的 content 原始字节:活行优先,已删除的从归档取。 */
+    private fun snsContentBytes(snsId: Long): Pair<ByteArray, Boolean>? {
+        WeChatSnsQuery.getSnsContentBytes(snsId)?.let { return it to false }
+        WeChatSnsGuard.deletedSnsContentBytes(snsId)?.let { return it to true }
+        return null
+    }
+
+    /**
+     * getSnsMediaList(snsId):从 TimeLineObject protobuf 解出的媒体
+     * 数组(id/type/url/thumbUrl/宽高/实况标记;字段证据见
+     * WeChatSnsMedia)。活行与已删除归档都可解;无此条/无媒体返回空。
+     */
+    fun getSnsMediaList(snsId: Long): List<Map<String, Any?>> {
+        val (bytes, _) = snsContentBytes(snsId) ?: return emptyList()
+        return WeChatSnsMedia.parseMediaList(bytes)
+    }
+
+    /**
+     * getSnsDetail(snsId):解析后的朋友圈详情——text(正文)/
+     * contentType/userName/createTime/title/description/media,
+     * 附 snsId 与 deleted(是否来自已删除归档)。解析不出返回 null。
+     */
+    fun getSnsDetail(snsId: Long): Map<String, Any?>? {
+        val (bytes, fromArchive) = snsContentBytes(snsId) ?: return null
+        val detail = WeChatSnsMedia.parseTimeline(bytes) ?: return null
+        val out = LinkedHashMap<String, Any?>(detail)
+        out["snsId"] = snsId
+        out["deleted"] = fromArchive
+        return out
+    }
 
     // ===== 第十批:会话状态扩展(只读) =====
 

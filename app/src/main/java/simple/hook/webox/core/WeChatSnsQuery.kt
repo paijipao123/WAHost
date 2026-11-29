@@ -55,6 +55,30 @@ object WeChatSnsQuery {
         }
     }
 
+    /**
+     * 一条朋友圈的 content 原始字节(TimeLineObject protobuf)。
+     * getSnsById 返回的是 UTF-8 尽力串(有损),媒体解析必须走原始
+     * 字节(第十一批 WeChatSnsMedia)。查不到/连接未就绪返回 null。
+     */
+    fun getSnsContentBytes(snsId: Long): ByteArray? {
+        if (snsId == 0L) return null
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(
+                "SELECT content FROM SnsInfo WHERE snsId = ? LIMIT 1",
+                arrayOf(snsId.toString())
+            )
+            cursor.use { c ->
+                if (c.moveToFirst()) runCatching { c.getBlob(0) }.getOrNull() else null
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatSnsQuery: getSnsContentBytes 失败 snsId=$snsId: " +
+                    DbCapture.describe(e)
+            )
+            null
+        }
+    }
+
     // ===== 第十批:朋友圈只读扩展(作者筛选/计数/评论计数与列表) =====
     /*
      * SnsComment 列证据(WeKit AntiMomentCommentsDelete 的删除

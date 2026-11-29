@@ -17,6 +17,7 @@ import simple.hook.webox.core.WeChatChatItemHooks
 import simple.hook.webox.core.WeChatConversationItemHooks
 import simple.hook.webox.core.WeChatProfilePageHooks
 import simple.hook.webox.core.WeChatSender
+import simple.hook.webox.core.WeChatSnsGuard
 import simple.hook.webox.core.WeChatUiExt
 import simple.hook.webox.core.WeChatUiHooks
 import simple.hook.webox.plugin.PluginHost
@@ -159,6 +160,11 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // 数据库捕获(供 insertSystemMsg / 成员变动 / 好友申请 / 兜底分发)
         runCatching { DbCapture.hook(realLoader) }
             .onFailure { Logger.e("HookEntry: DbCapture 挂载失败", it) }
+
+        // 朋友圈删除感知(第十一批:hook WCDB delete/execSQL/update,
+        // 删除瞬间抓快照 → 宿主归档 + onSnsDelete/onSnsCommentDelete)
+        runCatching { WeChatSnsGuard.hook(realLoader) }
+            .onFailure { Logger.e("HookEntry: WeChatSnsGuard 挂载失败", it) }
 
         // 当前会话 + 发送按钮拦截
         runCatching { CurrentConversation.hook(realLoader) }

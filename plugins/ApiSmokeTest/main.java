@@ -120,6 +120,14 @@
 //        onScreenOn / onScreenOff / onNetworkChange /
 //        onBatteryChange:只计数打前 3 次日志;真机手测:复制一段
 //        文本 / 灭屏亮屏 / 开关飞行模式,日志里应有触发行
+// 第十一批(朋友圈防删除归档 + 媒体解析):
+//   getDeletedSnsList / getDeletedSnsById / getDeletedSnsComments
+//        —— 只读直调打计数;isSnsArchiveEnabled 只读打值;
+//        clearDeletedSns / setSnsArchiveEnabled 是写侧,冒烟不调用
+//   getSnsMediaList / getSnsDetail —— 对最新一条活朋友圈试解
+//        (SNS 连接未捕获/无样本时跳过属正常)
+//   新回调 —— onSnsDelete / onSnsCommentDelete:只计数打前 3 次;
+//        真机手测:让好友发圈再删 / 删评论,日志里应有触发行
 // 第七批(聊天界面家族):
 //   onBindChatItem(view, msgInfoBean) —— 只统计触发次数并打前
 //        3 次日志,绝不修改 view(条目装饰效果由 ChatTimeTag
@@ -767,6 +775,38 @@ void runSmokeTests() {
         log("ApiSmokeTest: batch10 FAIL " + e);
     }
 
+    // ---- 第十一批:朋友圈防删除归档 + 媒体解析(全部只读) ----
+    // 只读归档计数 + 对最新一条活朋友圈试解媒体;绝不真删真发,
+    // clearDeletedSns / setSnsArchiveEnabled 这类写侧只列名不调用。
+    try {
+        java.util.List deleted = getDeletedSnsList(5);
+        log("ApiSmokeTest: getDeletedSnsList(5) -> " + (deleted == null ? -1 : deleted.size())
+            + " isSnsArchiveEnabled -> " + isSnsArchiveEnabled());
+        if (deleted != null && deleted.size() > 0) {
+            Object firstDelId = ((java.util.Map) deleted.get(0)).get("snsId");
+            log("ApiSmokeTest: getDeletedSnsById(first) -> "
+                + (getDeletedSnsById(firstDelId) != null)
+                + " getDeletedSnsComments(first) -> "
+                + getDeletedSnsComments(firstDelId).size());
+        }
+        java.util.List latest = getSnsList(1);
+        if (latest != null && latest.size() > 0) {
+            Object sid = ((java.util.Map) latest.get(0)).get("snsId");
+            java.util.List media = getSnsMediaList(sid);
+            log("ApiSmokeTest: getSnsMediaList(latest) -> "
+                + (media == null ? -1 : media.size()));
+            Object detail = getSnsDetail(sid);
+            log("ApiSmokeTest: getSnsDetail(latest) -> "
+                + (detail == null ? "null"
+                    : ("type=" + ((java.util.Map) detail).get("contentType")
+                        + " mediaCount=" + ((java.util.Map) detail).get("mediaCount"))));
+        } else {
+            log("ApiSmokeTest: getSnsMediaList 跳过(无活朋友圈样本,SNS 连接可能未捕获)");
+        }
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch11 FAIL " + e);
+    }
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");
@@ -902,6 +942,34 @@ void onBatteryChange(Object level, Object charging) {
     if (batteryChangeCount <= 3) {
         log("ApiSmokeTest: onBatteryChange 触发 #" + batteryChangeCount
             + " level=" + level + " charging=" + charging);
+    }
+}
+
+// ---- 第十一批:朋友圈删除回调(宿主分发) ----
+// 只统计触发次数、打前 3 次日志;真机手测:让好友发圈再删(或删
+// 评论),日志里应有触发行,且 getDeletedSnsList 计数随之增长。
+
+int snsDeleteCount = 0;
+
+void onSnsDelete(Object snsId, Object snapshot) {
+    snsDeleteCount++;
+    if (snsDeleteCount <= 3) {
+        log("ApiSmokeTest: onSnsDelete 触发 #" + snsDeleteCount
+            + " snsId=" + snsId
+            + " user=" + (snapshot == null ? "null"
+                : ((java.util.Map) snapshot).get("userName")));
+    }
+}
+
+int snsCommentDeleteCount = 0;
+
+void onSnsCommentDelete(Object snsId, Object snapshot) {
+    snsCommentDeleteCount++;
+    if (snsCommentDeleteCount <= 3) {
+        log("ApiSmokeTest: onSnsCommentDelete 触发 #" + snsCommentDeleteCount
+            + " snsId=" + snsId
+            + " text=" + (snapshot == null ? "null"
+                : ((java.util.Map) snapshot).get("contentText")));
     }
 }
 

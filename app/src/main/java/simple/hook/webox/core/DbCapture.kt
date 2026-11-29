@@ -63,6 +63,17 @@ object DbCapture {
      */
     fun snsDb(): Any? = snsDbRef?.get()
 
+    /**
+     * 外部钩子(如朋友圈删除感知 WeChatSnsGuard)在 SNS 表的 delete/
+     * execSQL/update 事件上认出 SNS 库连接时回填捕获——删除事件往往
+     * 是本进程第一次碰 SNS 表,只靠 insert/update 截获会漏。
+     */
+    fun noteSnsConnection(obj: Any) = captureSnsDb(obj)
+
+    /** 在指定连接上查询(删除感知在删除执行前用删除方自己的连接抓快照)。失败抛异常。 */
+    fun queryOn(dbObj: Any, sql: String, args: Array<String>): Cursor =
+        rawQueryOn(dbObj, sql, args)
+
     private fun captureSnsDb(obj: Any) {
         if (snsDbRef?.get() == null) {
             snsDbRef = WeakReference(obj)
