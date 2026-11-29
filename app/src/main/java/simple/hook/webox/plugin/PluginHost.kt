@@ -6,6 +6,7 @@ import de.robv.android.xposed.XposedBridge
 import me.hd.wauxv.data.bean.ConversationBean
 import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.PayMsgBean
+import me.hd.wauxv.data.bean.RedPacketBean
 import org.json.JSONObject
 import simple.hook.webox.core.DbCapture
 import simple.hook.webox.core.DexResolver
@@ -13,6 +14,7 @@ import simple.hook.webox.core.Logger
 import simple.hook.webox.core.MsgInfoModel
 import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.Targets
+import simple.hook.webox.core.WeChatRedPacket
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
@@ -287,6 +289,12 @@ object PluginHost {
     fun dispatchHandleMsg(model: MsgInfoModel) {
         if (plugins.isEmpty()) return
         val bean = MsgInfoBean(model)
+        // 第八批:红包消息额外分发 onRecvRedPacket(类型判定与解析
+        // 在 WeChatRedPacket,口径同 WeKit MessageType.isRedPacket)
+        if (bean.isRedBag()) {
+            runCatching { WeChatRedPacket.beanFrom(model) }
+                .getOrNull()?.let { dispatchRecvRedPacket(it) }
+        }
         plugins.values.forEach { loaded ->
             val ok = invokeCallback(
                 loaded, "onHandleMsg",
@@ -346,6 +354,23 @@ object PluginHost {
                 arrayOf(wxid, ticket, scene, info),
                 arrayOf(String::class.java, String::class.java, Integer.TYPE, JSONObject::class.java)
             )
+        }
+    }
+
+    /** 分发红包消息回调:onRecvRedPacket(redPacketBean)(第八批)。 */
+    fun dispatchRecvRedPacket(bean: RedPacketBean) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!invokeCallback(
+                    loaded, "onRecvRedPacket",
+                    arrayOf(bean), arrayOf<Class<*>>(Any::class.java)
+                )
+            ) {
+                invokeCallback(
+                    loaded, "onRecvRedPacket",
+                    arrayOf(bean), arrayOf(RedPacketBean::class.java)
+                )
+            }
         }
     }
 
@@ -882,6 +907,45 @@ object PluginHost {
         getCurrentChatInfo() { return __webox.getCurrentChatInfo(); }
         showKeyboard() { return __webox.showKeyboard(); }
         hideKeyboard() { return __webox.hideKeyboard(); }
+        // 第八批:批发扩容 —— 会话列表 / 聊天界面 / 个人 / 通讯录 /
+        // 发现 / 系统工具 / 朋友圈消息 / 红包(onRecvRedPacket 为回调,
+        // 无转发)。switchToTab 按参数类型分流(数字走序号、字符串走名)。
+        getConversationList() { return __webox.getConversationList(); }
+        getTopConversations() { return __webox.getTopConversations(); }
+        searchConversation(k) { return __webox.searchConversation(k); }
+        deleteConversation(t) { return __webox.deleteConversation(t); }
+        switchToTab(x) {
+            s = String.valueOf(x);
+            if (s.matches("-?[0-9]+")) { return __webox.switchToTabIndex(Integer.parseInt(s)); }
+            return __webox.switchToTab(s);
+        }
+        clickSendButton() { return __webox.clickSendButton(); }
+        sendInputContent() { return __webox.sendInputContent(); }
+        getChatTitle() { return __webox.getChatTitle(); }
+        openAddressBook() { return __webox.openAddressBook(); }
+        getSelfInfo() { return __webox.getSelfInfo(); }
+        openSelfInfo() { return __webox.openSelfInfo(); }
+        openMyQrCode() { return __webox.openMyQrCode(); }
+        openShopping() { return __webox.openShopping(); }
+        openMomentsMsg() { return __webox.openMomentsMsg(); }
+        searchContact(k) { return __webox.searchContact(k); }
+        getFriendInfo(w) { return __webox.getFriendInfo(w); }
+        getContactCount() { return __webox.getContactCount(); }
+        getBlackList() { return __webox.getBlackList(); }
+        getNewFriendList() { return __webox.getNewFriendList(); }
+        getMessageById(m) { return __webox.getMessageById(Long.parseLong(String.valueOf(m))); }
+        getMessageBySvrId(m) { return __webox.getMessageBySvrId(Long.parseLong(String.valueOf(m))); }
+        getRedPacketInfo(m) { return __webox.getRedPacketInfo(Long.parseLong(String.valueOf(m))); }
+        openRedPacket(m) { return __webox.openRedPacket(Long.parseLong(String.valueOf(m))); }
+        showToast(t) { return __webox.showToast(t); }
+        getClipboardText() { return __webox.getClipboardText(); }
+        setClipboardText(t) { return __webox.setClipboardText(t); }
+        vibrate(ms) { return __webox.vibrate(Long.parseLong(String.valueOf(ms))); }
+        saveImageToGallery(p) { return __webox.saveImageToGallery(p); }
+        getDeviceModel() { return __webox.getDeviceModel(); }
+        getAndroidVersion() { return __webox.getAndroidVersion(); }
+        getWeChatVersionName() { return __webox.getWeChatVersionName(); }
+        openUrl(u) { return __webox.openUrl(u); }
     """.trimIndent()
 }
 

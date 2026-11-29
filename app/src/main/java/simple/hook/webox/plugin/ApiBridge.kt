@@ -23,6 +23,8 @@ import simple.hook.webox.core.Reflect
 import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.WeChatContacts
 import simple.hook.webox.core.WeChatConversationState
+import simple.hook.webox.core.WeChatRedPacket
+import simple.hook.webox.core.WeChatSystemExt
 import simple.hook.webox.core.WeChatExtraSender
 import simple.hook.webox.core.WeChatMediaSender
 import simple.hook.webox.core.WeChatSender
@@ -1264,6 +1266,169 @@ class ApiBridge(
 
     /** hideKeyboard():收起软键盘;不在聊天页返回 false。 */
     fun hideKeyboard(): Boolean = WeChatUiHooks.hideKeyboard()
+
+    // ===== 第八批:批发扩容(会话列表 / 聊天界面 / 个人 / 通讯录 / 发现 / 系统工具 / 红包) =====
+    // 实现分别在 WeChatConversationState(会话列表)、WeChatUiExt /
+    // WeChatUiHooks(界面)、WeChatContacts(通讯录/消息查)、
+    // WeChatSystemExt(系统工具)、WeChatRedPacket(红包);本节只做
+    // 参数校验与转发。各 API 的证据与置信度见 README 第八批条目。
+
+    /** getConversationList():全部会话打包列表(显示名/未读/置顶/免打扰/最后消息摘要,按时间倒序)。 */
+    fun getConversationList(): List<Map<String, Any?>> =
+        WeChatConversationState.getConversationList()
+
+    /** getTopConversations():只含置顶会话的列表。 */
+    fun getTopConversations(): List<Map<String, Any?>> =
+        WeChatConversationState.getTopConversations()
+
+    /** searchConversation(keyword):按会话 id/显示名/摘要搜会话;空关键词返回空列表。 */
+    fun searchConversation(keyword: String): List<Map<String, Any?>> {
+        if (keyword.isBlank()) return emptyList()
+        return WeChatConversationState.searchConversation(keyword)
+    }
+
+    /** deleteConversation(talker):删会话不删聊天记录(微信原生「不显示该聊天」);空 talker 返回 false。 */
+    fun deleteConversation(talker: String): Boolean {
+        if (talker.isBlank()) {
+            Logger.w("[$pluginId] deleteConversation 忽略空 talker")
+            return false
+        }
+        return WeChatConversationState.deleteConversation(talker)
+    }
+
+    /** switchToTab(name):按名切主页 tab(wechat/contacts/discover/me 或 微信/通讯录/发现/我)。 */
+    fun switchToTab(name: String): Boolean = WeChatUiExt.switchToTabByName(name)
+
+    /** switchToTabIndex(index):按序号切主页 tab(0 微信 / 1 通讯录 / 2 发现 / 3 我)。 */
+    fun switchToTabIndex(index: Int): Boolean = WeChatUiExt.switchToTab(index)
+
+    /** clickSendButton():点击聊天页发送按钮(走微信原生发送监听);不在聊天页/输入为空返回 false。 */
+    fun clickSendButton(): Boolean = WeChatUiHooks.clickSendButton()
+
+    /** sendInputContent():把当前输入框内容直接发出并清空输入框;不在聊天页/输入为空返回 false。 */
+    fun sendInputContent(): Boolean = WeChatUiHooks.sendInputContent()
+
+    /** getChatTitle():当前聊天页标题文本;不在聊天页返回空串。 */
+    fun getChatTitle(): String = WeChatUiExt.getChatTitle()
+
+    /** openAddressBook():打开通讯录 —— 通讯录是主页 tab 而非独立 Activity,等价 switchToTab(1)。 */
+    fun openAddressBook(): Boolean = WeChatUiExt.switchToTab(1)
+
+    /**
+     * getSelfInfo():本人资料打包 —— wxid / alias(微信号)/ nickname /
+     * avatarUrl(大图)/ gender(1 男 / 2 女 / 0 未设置)/ signature /
+     * country / province / city。来源:ConfigStorage 资料键(WeKit
+     * SelfProfileField)+ img_flag 头像,拿不到的字段为空串/0。
+     */
+    fun getSelfInfo(): Map<String, Any?> {
+        val wxid = SelfInfo.wxId
+        val info = LinkedHashMap<String, Any?>()
+        info["wxid"] = wxid
+        info["alias"] = SelfInfo.alias
+        info["nickname"] = runCatching { SelfInfo.nickname }.getOrDefault("")
+        info["avatarUrl"] = if (wxid.isEmpty()) "" else
+            runCatching { WeChatContacts.getAvatarUrl(wxid, true) }.getOrDefault("")
+        info["gender"] = runCatching { SelfInfo.gender }.getOrDefault(0)
+        info["signature"] = runCatching { SelfInfo.signature }.getOrDefault("")
+        info["country"] = runCatching { SelfInfo.countryCode }.getOrDefault("")
+        info["province"] = runCatching { SelfInfo.province }.getOrDefault("")
+        info["city"] = runCatching { SelfInfo.city }.getOrDefault("")
+        return info
+    }
+
+    /** openSelfInfo():打开个人信息页(setting_new 容器 + 个人信息组,失败回退旧版页)。 */
+    fun openSelfInfo(): Boolean = WeChatUiExt.openSelfInfo()
+
+    /** openMyQrCode():打开我的二维码页。 */
+    fun openMyQrCode(): Boolean = WeChatUiExt.openMyQrCode()
+
+    /** openShopping():打开购物页(MallIndexUIv2)。 */
+    fun openShopping(): Boolean = WeChatUiExt.openShopping()
+
+    /** openMomentsMsg():打开朋友圈互动消息页(全部互动)。 */
+    fun openMomentsMsg(): Boolean = WeChatUiExt.openMomentsMsg()
+
+    /** searchContact(keyword):按昵称/备注/wxid/微信号模糊查好友;空关键词返回空列表。 */
+    fun searchContact(keyword: String): List<FriendInfo> {
+        if (keyword.isBlank()) return emptyList()
+        return WeChatContacts.searchContacts(keyword)
+    }
+
+    /** getFriendInfo(wxid):单个好友的完整 FriendInfo;查不到返回 null。 */
+    fun getFriendInfo(wxid: String): FriendInfo? {
+        if (wxid.isBlank()) return null
+        return WeChatContacts.getFriendInfo(wxid)
+    }
+
+    /** getContactCount():好友总数。 */
+    fun getContactCount(): Int = WeChatContacts.getContactCount()
+
+    /** getBlackList():黑名单好友列表(rcontact type 黑名单位)。 */
+    fun getBlackList(): List<FriendInfo> = WeChatContacts.getBlackList()
+
+    /** getNewFriendList():收到的好友申请列表(wxid/ticket/scene/content)。 */
+    fun getNewFriendList(): List<Map<String, Any?>> = WeChatContacts.getNewFriendList()
+
+    /** getMessageById(msgId):按本地 msgId 查单条消息(扫尾差集);查不到返回 null。 */
+    fun getMessageById(msgId: Long): MsgInfoBean? {
+        if (msgId <= 0) return null
+        return WeChatContacts.getMessageById(msgId)
+    }
+
+    /** getMessageBySvrId(svrId):按服务端 msgSvrId 查单条消息(扫尾差集);查不到返回 null。 */
+    fun getMessageBySvrId(svrId: Long): MsgInfoBean? {
+        if (svrId <= 0) return null
+        return WeChatContacts.getMessageBySvrId(svrId)
+    }
+
+    /** getRedPacketInfo(msgId):只读解析一条红包消息(金额不在消息 XML 内,不提供);消息不存在返回 null。 */
+    fun getRedPacketInfo(msgId: Long): Map<String, Any?>? {
+        if (msgId <= 0) return null
+        return WeChatRedPacket.getInfo(msgId)
+    }
+
+    /**
+     * openRedPacket(msgId):打开该红包的宿主领取页(「开」由用户自己
+     * 点,宿主不发领取请求)。**敏感自动化:自动打开红包领取页可能
+     * 触发微信风控,谨慎使用。** 非红包/不存在返回 false。
+     */
+    fun openRedPacket(msgId: Long): Boolean {
+        if (msgId <= 0) return false
+        return WeChatRedPacket.open(msgId)
+    }
+
+    /** showToast(text):微信进程内 Toast(无插件前缀);空文本返回 false。 */
+    fun showToast(text: String): Boolean = WeChatSystemExt.showToast(text)
+
+    /** getClipboardText():系统剪贴板纯文本(无内容为空串)。 */
+    fun getClipboardText(): String = WeChatSystemExt.getClipboardText()
+
+    /** setClipboardText(text):写系统剪贴板纯文本。 */
+    fun setClipboardText(text: String): Boolean = WeChatSystemExt.setClipboardText(text)
+
+    /** vibrate(ms):震动指定毫秒;非正数返回 false。 */
+    fun vibrate(ms: Long): Boolean = WeChatSystemExt.vibrate(ms)
+
+    /** saveImageToGallery(path):把本地图片存进系统相册(需 Android 10+);文件不存在返回 false。 */
+    fun saveImageToGallery(path: String): Boolean {
+        if (path.isBlank()) return false
+        return WeChatSystemExt.saveImageToGallery(path)
+    }
+
+    /** getDeviceModel():设备型号(Build 直读)。 */
+    fun getDeviceModel(): String = WeChatSystemExt.getDeviceModel()
+
+    /** getAndroidVersion():系统版本串("Android 14 (API 34)" 形态)。 */
+    fun getAndroidVersion(): String = WeChatSystemExt.getAndroidVersion()
+
+    /** getWeChatVersionName():当前微信版本名(如 8.0.80)。 */
+    fun getWeChatVersionName(): String = PluginHost.hostVerName
+
+    /** openUrl(url):用系统浏览器打开 http/https 链接;其他协议返回 false。 */
+    fun openUrl(url: String): Boolean {
+        if (url.isBlank()) return false
+        return WeChatSystemExt.openUrl(url)
+    }
 
     fun getLoginWxid(): String = SelfInfo.wxId
 

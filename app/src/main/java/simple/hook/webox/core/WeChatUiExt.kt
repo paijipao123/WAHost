@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Handler
 import android.os.Looper
 import android.widget.EditText
+import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import java.lang.ref.WeakReference
@@ -51,6 +52,22 @@ object WeChatUiExt {
     private const val CLS_ADD_FRIENDS_UI = "com.tencent.mm.plugin.subapp.ui.pluginapp.AddMoreFriendsUI"
     private const val CLS_CHATROOM_INFO_UI = "com.tencent.mm.chatroom.ui.ChatroomInfoUI"
     private const val CLS_SNS_UPLOAD_UI = "com.tencent.mm.plugin.sns.ui.SnsUploadUI"
+    // 第八批:个人信息页(setting_new 容器 + key_config_item 定位到
+    // 个人信息组,WeKit HomeSidePanelState.openPersonalProfileActivity
+    // 实证;旧版回退 legacy 类,WeKit CenterProfileCard 亦直开此类)
+    private const val CLS_COMMON_SETTINGS_UI = "com.tencent.mm.plugin.setting.ui.setting_new.CommonSettingsUI"
+    private const val CLS_LEGACY_PERSONAL_INFO_UI = "com.tencent.mm.plugin.setting.ui.setting.SettingsPersonalInfoUI"
+    // 第八批:我的二维码页(WeKit Themes 以该类名识别二维码页 Activity)
+    private const val CLS_SELF_QR_UI = "com.tencent.mm.plugin.setting.ui.setting.ColorfulSelfQRCodeUI"
+    // 第八批:朋友圈互动消息页(WeKit AlwaysShowInteractionEntry 实证:
+    // SnsMsgUIWithAll 为「全部互动消息」页)
+    private const val CLS_SNS_MSG_UI = "com.tencent.mm.plugin.sns.ui.SnsMsgUIWithAll"
+    // 第八批:购物页(WeKit AddMainScreenFab / HomeSidePanelActions 预设类名)
+    private const val CLS_MALL_UI = "com.tencent.mm.plugin.mall.ui.MallIndexUIv2"
+    // 第八批:主页 tab 容器(WeKit ReplaceNavigationBar 实证:MainTabUI
+    // 持有 mViewPager,类型为此 WxViewPager;逻辑序 0 微信 / 1 通讯录
+    // / 2 发现 / 3 我)
+    private const val CLS_WX_VIEW_PAGER = "com.tencent.mm.ui.mogic.WxViewPager"
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -170,6 +187,50 @@ object WeChatUiExt {
         return submitted[0]
     }
 
+    /**
+     * 带类型 extras 的页面打开(第八批,红包领取页用):extras 值支持
+     * String / Int / Boolean / ByteArray,主线程同步执行并回传结果
+     * (类不可解析 / 启动异常返回 false)。类名可为 DexKit 定位到的
+     * 混淆页(红包领取页),不要求是未混淆入口类。
+     */
+    fun openActivityTyped(className: String, extras: Map<String, Any?>): Boolean {
+        if (className.isBlank()) return false
+        return runOnMain {
+            val intent = Intent().apply {
+                setClassName(PKG_WECHAT, className)
+                for ((k, v) in extras) {
+                    when (v) {
+                        is String -> putExtra(k, v)
+                        is Int -> putExtra(k, v)
+                        is Boolean -> putExtra(k, v)
+                        is ByteArray -> putExtra(k, v)
+                        null -> Unit
+                        else -> putExtra(k, v.toString())
+                    }
+                }
+            }
+            val act = currentActivity()
+            if (act != null) {
+                if (intent.resolveActivity(act.packageManager) == null) {
+                    Logger.w("WeChatUiExt: openActivityTyped 类不可解析 $className")
+                    return@runOnMain false
+                }
+                runCatching { act.startActivity(intent) }.getOrElse {
+                    Logger.w("WeChatUiExt: openActivityTyped 启动失败 $className: $it")
+                    return@runOnMain false
+                }
+            } else {
+                val app = DexResolver.hostApp() ?: return@runOnMain false
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                runCatching { (app as Context).startActivity(intent) }.getOrElse {
+                    Logger.w("WeChatUiExt: openActivityTyped 启动失败 $className: $it")
+                    return@runOnMain false
+                }
+            }
+            true
+        }
+    }
+
     /** 打开与某人的聊天页(WeKit WeApi:ChattingUI + Chat_User)。 */
     fun openChat(talker: String): Boolean =
         openActivity(CLS_CHATTING_UI, mapOf("Chat_User" to talker))
@@ -221,6 +282,150 @@ object WeChatUiExt {
      * extra 直开即空白图文编辑页。置信度:中高。
      */
     fun openSnsPost(): Boolean = openActivity(CLS_SNS_UPLOAD_UI, emptyMap())
+
+    // ---- 第八批:个人/发现页面 ----
+
+    /**
+     * 打开个人信息页(第八批):先试 setting_new 容器 CommonSettingsUI
+     * + extra key_config_item="SettingGroup_Main_PersonalInfo"
+     * (WeKit HomeSidePanelState.openPersonalProfileActivity 原样),
+     * 类不可解析时回退旧版 SettingsPersonalInfoUI(WeKit
+     * CenterProfileCard 直开实证)。同步在主线程判定,两条都失败
+     * 返回 false。置信度:高(WeKit 两处实证)。
+     */
+    fun openSelfInfo(): Boolean {
+        return runOnMain {
+            val ctx = currentActivity() ?: run {
+                Logger.w("WeChatUiExt: openSelfInfo 无当前 Activity,放弃")
+                return@runOnMain false
+            }
+            val newIntent = Intent().apply {
+                setClassName(PKG_WECHAT, CLS_COMMON_SETTINGS_UI)
+                putExtra("key_config_item", "SettingGroup_Main_PersonalInfo")
+            }
+            if (newIntent.resolveActivity(ctx.packageManager) != null) {
+                runCatching { ctx.startActivity(newIntent) }.isSuccess
+            } else {
+                val legacyIntent = Intent().setClassName(PKG_WECHAT, CLS_LEGACY_PERSONAL_INFO_UI)
+                if (legacyIntent.resolveActivity(ctx.packageManager) == null) {
+                    Logger.w("WeChatUiExt: openSelfInfo 两条类名都不可解析")
+                    false
+                } else {
+                    runCatching { ctx.startActivity(legacyIntent) }.isSuccess
+                }
+            }
+        }
+    }
+
+    /** 打开我的二维码页(第八批;WeKit Themes 类名识别实证)。置信度:中。 */
+    fun openMyQrCode(): Boolean = openActivity(CLS_SELF_QR_UI, emptyMap())
+
+    /** 打开朋友圈互动消息页(第八批;WeKit AlwaysShowInteractionEntry 实证)。置信度:中高。 */
+    fun openMomentsMsg(): Boolean = openActivity(CLS_SNS_MSG_UI, emptyMap())
+
+    /** 打开购物页(第八批;WeKit FAB 预设类名 MallIndexUIv2)。置信度:中高。 */
+    fun openShopping(): Boolean = openActivity(CLS_MALL_UI, emptyMap())
+
+    // ---- 第八批:主页 tab 切换 / 聊天标题 ----
+
+    /**
+     * 切换微信主页 tab(第八批):index 逻辑序 0=微信 / 1=通讯录 /
+     * 2=发现 / 3=我。路线:当前 Activity 须为 LauncherUI,在其视图
+     * 树里找 MainTabUI 的 WxViewPager(WeKit ReplaceNavigationBar
+     * 实证 MainTabUI 持有 mViewPager 且 setCurrentItem(int, boolean)
+     * 即原生的切页入口,手指滑动走的也是它,底部栏高亮由 pager 的
+     * 页面变更监听同步),反射调 setCurrentItem(index, false)。
+     * 不在主页 / 找不到 pager 返回 false。置信度:中。
+     */
+    fun switchToTab(index: Int): Boolean {
+        if (index !in 0..3) return false
+        return runOnMain {
+            val act = currentActivity() ?: return@runOnMain false
+            if (!act.javaClass.name.endsWith(".LauncherUI")) {
+                Logger.w("WeChatUiExt: switchToTab 当前不在主页(${act.javaClass.name})")
+                return@runOnMain false
+            }
+            val decor = act.window?.decorView ?: return@runOnMain false
+            val pager = findViewByClassName(decor, CLS_WX_VIEW_PAGER) ?: run {
+                Logger.w("WeChatUiExt: switchToTab 未找到 WxViewPager")
+                return@runOnMain false
+            }
+            val method = Reflect.allMethods(pager.javaClass).firstOrNull { m ->
+                m.name == "setCurrentItem" && m.parameterCount == 2 &&
+                    (m.parameterTypes[0] == Int::class.javaPrimitiveType ||
+                        m.parameterTypes[0] == Int::class.java)
+            } ?: Reflect.allMethods(pager.javaClass).firstOrNull { m ->
+                m.name == "setCurrentItem" && m.parameterCount == 1
+            } ?: run {
+                Logger.w("WeChatUiExt: switchToTab WxViewPager 无 setCurrentItem 方法")
+                return@runOnMain false
+            }
+            runCatching {
+                if (method.parameterCount == 2) method.invoke(pager, index, false)
+                else method.invoke(pager, index)
+                true
+            }.getOrElse {
+                Logger.w("WeChatUiExt: switchToTab 调用失败: $it")
+                false
+            }
+        }
+    }
+
+    /** 按名切换主页 tab(name 见 ApiBridge.switchToTab 的映射表)。 */
+    fun switchToTabByName(name: String): Boolean {
+        val index = when (name.trim().lowercase()) {
+            "wechat", "chat", "home", "微信" -> 0
+            "contacts", "address", "addressbook", "通讯录" -> 1
+            "discover", "find", "发现" -> 2
+            "me", "profile", "mine", "我" -> 3
+            else -> return false
+        }
+        return switchToTab(index)
+    }
+
+    /**
+     * 当前聊天页标题文本(第八批):在 ChattingUI 的视图树里找与当前
+     * 会话显示名一致(或以其开头的,如群标题带 "(93)" 后缀)的
+     * TextView 并返回其全文;找不到回退显示名本身。不在聊天页
+     * 返回空串。置信度:中低(标题控件无定位实证,靠文本匹配)。
+     */
+    fun getChatTitle(): String {
+        if (!isInChat()) return ""
+        val talker = CurrentConversation.targetTalker
+        if (talker.isEmpty()) return ""
+        val display = runCatching { WeChatContacts.getDisplayName(talker) }.getOrDefault("")
+        if (display.isEmpty()) return ""
+        val act = currentActivity() ?: return display
+        val decor = act.window?.decorView ?: return display
+        val texts = ArrayList<String>()
+        collectTextViewTexts(decor, texts)
+        return texts.firstOrNull { it == display }
+            ?: texts.firstOrNull { it.startsWith(display) }
+            ?: display
+    }
+
+    private fun findViewByClassName(root: android.view.View, className: String): android.view.View? {
+        if (root.javaClass.name == className) return root
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val hit = findViewByClassName(root.getChildAt(i), className)
+                if (hit != null) return hit
+            }
+        }
+        return null
+    }
+
+    private fun collectTextViewTexts(root: android.view.View, out: ArrayList<String>) {
+        if (root is android.widget.TextView) {
+            val t = root.text?.toString() ?: ""
+            if (t.isNotEmpty()) out.add(t)
+        }
+        if (root is android.view.ViewGroup) {
+            for (i in 0 until root.childCount) {
+                collectTextViewTexts(root.getChildAt(i), out)
+            }
+        }
+    }
 
     // ---- 对话框 ----
 

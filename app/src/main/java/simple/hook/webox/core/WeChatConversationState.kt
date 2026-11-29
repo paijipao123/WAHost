@@ -284,6 +284,124 @@ object WeChatConversationState {
         }
     }
 
+    // ---- 第八批:会话列表 / 删除会话 ----
+
+    /**
+     * 全部会话列表(第八批):一条 SQL 联查 rconversation + rcontact
+     * (列口径同 WeKit WeMessageApi.getConversationUnreadStates 的
+     * 联查与 Conversation 存储模型字段:username / unReadCount /
+     * unReadMuteCount / conversationTime / content / msgType /
+     * isSend / flag / attrflag / parentRef,联系人侧 nickname /
+     * conRemark / type / lvbuff)。免打扰在行内按 WeKit 同法判定
+     * (群看 lvbuff 的 ChatRoomNotify、非群看 type 的 512 位);
+     * 置顶逐行调原生 isPlacedTop(存储实例已缓存)。按会话时间
+     * 倒序,上限 500 条。每行打包为 Map(键见 ApiBridge 文档)。
+     */
+    fun getConversationList(): List<Map<String, Any?>> =
+        queryConversationList(extraWhere = "", args = emptyArray())
+
+    /** 只含置顶会话的列表(在 [getConversationList] 结果上过滤)。 */
+    fun getTopConversations(): List<Map<String, Any?>> =
+        getConversationList().filter { it["isTop"] == true }
+
+    /** 按关键词搜会话(会话 id / 显示名 / 最后消息摘要 任一包含即命中)。 */
+    fun searchConversation(keyword: String): List<Map<String, Any?>> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return emptyList()
+        return queryConversationList(
+            extraWhere = "WHERE c.username LIKE '%' || ? || '%' OR r.nickname LIKE '%' || ? || '%' " +
+                "OR r.conRemark LIKE '%' || ? || '%' OR c.content LIKE '%' || ? || '%'",
+            args = arrayOf(kw, kw, kw, kw)
+        )
+    }
+
+    private fun queryConversationList(
+        extraWhere: String,
+        args: Array<String>
+    ): List<Map<String, Any?>> {
+        val sql = """
+            SELECT c.username, c.unReadCount, c.unReadMuteCount, c.conversationTime,
+                   c.content, c.msgType, c.isSend, c.flag, c.attrflag, c.parentRef,
+                   r.nickname, r.conRemark, r.type, r.lvbuff
+            FROM rconversation c
+            LEFT JOIN rcontact r ON r.username = c.username
+            $extraWhere
+            ORDER BY c.conversationTime DESC LIMIT 500
+        """.trimIndent()
+        return try {
+            val cursor = DbCapture.rawQueryOrThrow(sql, args)
+            val out = ArrayList<Map<String, Any?>>()
+            cursor.use { c ->
+                while (c.moveToNext()) {
+                    val username = c.strAt(0)
+                    if (username.isEmpty()) continue
+                    val group = isGroup(username)
+                    val nickname = c.strAt(10)
+                    val remark = c.strAt(11)
+                    val item = LinkedHashMap<String, Any?>()
+                    item["username"] = username
+                    item["displayName"] = when {
+                        group -> nickname.ifEmpty { username }
+                        remark.isNotEmpty() -> remark
+                        nickname.isNotEmpty() -> nickname
+                        else -> username
+                    }
+                    item["unreadCount"] = c.intAt(1)
+                    item["muteUnreadCount"] = c.intAt(2)
+                    item["conversationTime"] = c.longAt(3)
+                    item["content"] = c.strAt(4)
+                    item["msgType"] = c.strAt(5)
+                    item["isSend"] = c.intAt(6) != 0
+                    item["flag"] = c.longAt(7)
+                    item["attrflag"] = c.intAt(8)
+                    item["parentRef"] = c.strAt(9)
+                    item["isGroup"] = group
+                    item["isDnd"] = if (group) {
+                        val blob = runCatching {
+                            if (c.isNull(13)) null else c.getBlob(13)
+                        }.getOrNull()
+                        parseChatRoomNotify(blob) == 0
+                    } else {
+                        (c.intAt(12) and 512) != 0
+                    }
+                    item["isTop"] = runCatching { isTop(username) }.getOrDefault(false)
+                    out.add(item)
+                }
+            }
+            out
+        } catch (e: Throwable) {
+            Logger.w("WeChatConversationState: 会话列表查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
+    /**
+     * 删除会话(第八批):走 ConversationStorage 的原生 delChatContact
+     * (Targets.convDeleteMethod)—— 删 rconversation 行并通知列表
+     * 观察者,即微信原生「不显示该聊天」,**不删聊天记录**。原生
+     * 通知要求主线程,同置顶一组走 onMainSync。
+     */
+    fun deleteConversation(talker: String): Boolean {
+        val method = Targets.convDeleteMethod ?: run {
+            Logger.w("WeChatConversationState: delChatContact 未定位,deleteConversation 不可用")
+            return false
+        }
+        val storage = conversationStorage() ?: return false
+        return onMainSync {
+            method.invoke(storage, talker)
+            true
+        } ?: false
+    }
+
+    private fun android.database.Cursor.strAt(index: Int): String =
+        if (isNull(index)) "" else (runCatching { getString(index) }.getOrNull() ?: "")
+
+    private fun android.database.Cursor.intAt(index: Int): Int =
+        if (isNull(index)) 0 else runCatching { getInt(index) }.getOrDefault(0)
+
+    private fun android.database.Cursor.longAt(index: Int): Long =
+        if (isNull(index)) 0L else runCatching { getLong(index) }.getOrDefault(0L)
+
     // ---- 聊天信息包(自创) ----
 
     /**

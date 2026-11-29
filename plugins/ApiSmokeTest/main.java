@@ -536,6 +536,40 @@ void runSmokeTests() {
         log("ApiSmokeTest: chatUi FAIL " + e);
     }
 
+    // ---- 第八批:批发扩容 ----
+    // 只读项直接真调打样本;打开类/写类/发送类只测空参校验,
+    // 绝不真切 tab、不真开页、不真发输入框内容、不真开红包。
+    try {
+        log("ApiSmokeTest: getConversationList -> " + getConversationList());
+        log("ApiSmokeTest: getTopConversations size -> " + getTopConversations().size());
+        log("ApiSmokeTest: searchConversation(文件) size -> " + searchConversation("文件").size());
+        log("ApiSmokeTest: searchConversation(empty) size -> " + searchConversation("").size());
+        log("ApiSmokeTest: deleteConversation(empty) -> " + deleteConversation("") + " (期望 false)");
+        log("ApiSmokeTest: getSelfInfo -> " + getSelfInfo());
+        log("ApiSmokeTest: searchContact(文件) size -> " + searchContact("文件").size());
+        log("ApiSmokeTest: searchContact(empty) size -> " + searchContact("").size());
+        log("ApiSmokeTest: getFriendInfo(filehelper) -> " + getFriendInfo("filehelper"));
+        log("ApiSmokeTest: getContactCount -> " + getContactCount());
+        log("ApiSmokeTest: getBlackList size -> " + getBlackList().size());
+        log("ApiSmokeTest: getNewFriendList size -> " + getNewFriendList().size());
+        log("ApiSmokeTest: getMessageById(-1) -> " + getMessageById(-1L) + " (期望 null)");
+        log("ApiSmokeTest: getMessageBySvrId(-1) -> " + getMessageBySvrId(-1L) + " (期望 null)");
+        log("ApiSmokeTest: getRedPacketInfo(-1) -> " + getRedPacketInfo(-1L) + " (期望 null)");
+        log("ApiSmokeTest: getChatTitle -> " + getChatTitle());
+        log("ApiSmokeTest: getDeviceModel -> " + getDeviceModel());
+        log("ApiSmokeTest: getAndroidVersion -> " + getAndroidVersion());
+        log("ApiSmokeTest: getWeChatVersionName -> " + getWeChatVersionName());
+        log("ApiSmokeTest: switchToTab(empty) -> " + switchToTab("") + " (期望 false)");
+        log("ApiSmokeTest: openRedPacket(-1) -> " + openRedPacket(-1L) + " (期望 false)");
+        log("ApiSmokeTest: openUrl(empty) -> " + openUrl("") + " (期望 false)");
+        log("ApiSmokeTest: openUrl(weixin) -> " + openUrl("weixin://x") + " (期望 false)");
+        log("ApiSmokeTest: showToast(empty) -> " + showToast("") + " (期望 false)");
+        log("ApiSmokeTest: vibrate(0) -> " + vibrate(0L) + " (期望 false)");
+        log("ApiSmokeTest: saveImageToGallery(empty) -> " + saveImageToGallery("") + " (期望 false)");
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch8 FAIL " + e);
+    }
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");

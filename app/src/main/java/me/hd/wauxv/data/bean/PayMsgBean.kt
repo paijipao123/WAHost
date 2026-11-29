@@ -25,6 +25,13 @@ class PayMsgBean(val origin: Any) {
     val status: Int
     val statusDesc: String
 
+    /**
+     * 支付面类型标记(第八批补):本 bean 来自收款到账分发,恒为
+     * "transfer"(转账/收款);红包消息走独立的 RedPacketBean
+     * (payType = "redpacket"),插件可用本字段区分支付消息类型。
+     */
+    val payType: String = "transfer"
+
     init {
         val fields = origin.javaClass.declaredFields
         fields.forEach { it.isAccessible = true }
@@ -68,6 +75,7 @@ class PayMsgBean(val origin: Any) {
             put("fee", fee)
             put("status", status)
             put("statusDesc", statusDesc)
+            put("payType", payType)
         }.toString()
     }
 }

@@ -14,6 +14,7 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.BaseAdapter
 import android.widget.EditText
+import android.widget.TextView
 import de.robv.android.xposed.XC_MethodHook
 import de.robv.android.xposed.XposedBridge
 import de.robv.android.xposed.XposedHelpers
@@ -508,5 +509,58 @@ object WeChatUiHooks {
             }.onFailure { Logger.w("WeChatUiHooks: hideKeyboard 执行失败: $it") }
         }
         return true
+    }
+
+    // ---- 发送按钮点击 / 发送输入框内容(第八批) ----
+
+    /** 在视图树里找文本恰为「发送」的 TextView(微信发送按钮形态)。 */
+    private fun findSendButton(root: View): View? {
+        if (root is android.widget.TextView && root !is EditText) {
+            if (root.text?.toString() == "发送") return root
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                val hit = findSendButton(root.getChildAt(i))
+                if (hit != null) return hit
+            }
+        }
+        return null
+    }
+
+    /**
+     * 点击聊天页发送按钮(第八批):在已捕获的 ChatFooter 视图树里找
+     * 「发送」按钮并 performClick(走微信原生发送监听,插件的
+     * onClickSendBtn 拦截同样生效)。输入为空时发送按钮不出现,
+     * 找不到返回 false。置信度:中(按钮靠文本识别,无定位实证)。
+     */
+    fun clickSendButton(): Boolean {
+        val footer = chatFooterRef?.get() ?: return false
+        val button = runCatching { findSendButton(footer) }.getOrNull() ?: run {
+            Logger.w("WeChatUiHooks: clickSendButton 未找到发送按钮(输入为空?)")
+            return false
+        }
+        mainHandler.post {
+            runCatching { button.performClick() }
+                .onFailure { Logger.w("WeChatUiHooks: clickSendButton 点击失败: $it") }
+        }
+        return true
+    }
+
+    /**
+     * 把当前输入框内容直接发出(第八批):读输入框 → 经宿主既有
+     * WeChatSender.sendText 异步发送到当前会话 → 清空输入框。
+     * 不在聊天页 / 输入为空返回 false。
+     */
+    fun sendInputContent(): Boolean {
+        val talker = CurrentConversation.targetTalker
+        if (talker.isEmpty()) return false
+        val text = getInputText()
+        if (text.isEmpty()) {
+            Logger.w("WeChatUiHooks: sendInputContent 输入为空")
+            return false
+        }
+        val submitted = WeChatSender.sendText(talker, text)
+        if (submitted) setInputText("")
+        return submitted
     }
 }

@@ -261,6 +261,9 @@ object Targets {
     /** 取消置顶方法(unSetPlacedTop,实例方法,参数 (String))。 */
     var convUnSetPlacedTopMethod: Method? = null
         private set
+    /** 删除会话方法(delChatContact,实例方法,参数 (String) 返回 void;第八批)。 */
+    var convDeleteMethod: Method? = null
+        private set
     /** 联系人免打扰开启方法(ContactStorageLogic 静态方法,参数 (联系人桩, boolean))。 */
     var convSetDndMethod: Method? = null
         private set
@@ -282,6 +285,13 @@ object Targets {
         private set
     /** 聊天数据适配器类(ChattingDataAdapterV3;绑定方法 thisObject 上按此类型取字段,调其 getItem(位置) 得 MsgInfo 实例)。 */
     var chattingDataAdapterClass: Class<*>? = null
+        private set
+
+    // 红包领取页(第八批红包面,定位移植 WeKit AutoOpenRedPackets 的
+    // classLuckyMoneyNotHookReceiveUI:usingEqStrings
+    // ("LuckyMoneyNotHookReceiveUI") 圈类;打开方式见 WeChatRedPacket)
+    /** 红包领取页 Activity 类(宿主 LuckyMoneyNotHookReceiveUI)。 */
+    var luckyMoneyReceiveUiClass: Class<*>? = null
         private set
 
     @Volatile
@@ -1453,11 +1463,28 @@ object Targets {
                     strings = setOf("MicroMsg.ConversationStorage", "unSetPlacedTop conversation failed"),
                     declaredClassName = storageName
                 ).firstOrNull { it.parameterCount == 1 }
+                // 删除会话(第八批):WeKit WeConversationApi.
+                //   methodDelChatContact 原文 —— declaredClass =
+                //   ConversationStorage,usingStrings(
+                //   "MicroMsg.ConversationStorage",
+                //   "delChatContact username:"),paramCount = 1,
+                //   paramTypes(String),returnType void;即微信原生
+                //   「不显示该聊天」的存储层实现(删 rconversation 行
+                //   并通知列表观察者,不删聊天记录)。
+                convDeleteMethod = resolver.findMethods(
+                    loader,
+                    strings = setOf("MicroMsg.ConversationStorage", "delChatContact username:"),
+                    declaredClassName = storageName
+                ).firstOrNull {
+                    it.parameterCount == 1 &&
+                        it.parameterTypes[0] == String::class.java &&
+                        it.returnType == Void.TYPE
+                }
             }
             Logger.i(
                 "Targets: 会话存储=$storageName 清未读=$convUpdateUnreadMethod " +
                     "isTop=$convIsPlacedTopMethod setTop=$convSetPlacedTopMethod " +
-                    "unTop=$convUnSetPlacedTopMethod"
+                    "unTop=$convUnSetPlacedTopMethod 删会话=$convDeleteMethod"
             )
         }.onFailure { Logger.w("Targets: 会话存储/置顶方法定位失败: $it") }
 
@@ -1595,5 +1622,23 @@ object Targets {
                     "(候选 ${candidates.size} 个)"
             )
         }.onFailure { Logger.w("Targets: 聊天条目绑定方法定位失败: $it") }
+
+        // ---- 红包领取页类(第八批) ----
+        // 依据:WeKit AutoOpenRedPackets.classLuckyMoneyNotHookReceiveUI
+        //   —— dexClass usingEqStrings("LuckyMoneyNotHookReceiveUI")。
+        //   WeKit 的「点击领取」模式即以 Intent 打开该页并传
+        //   key_native_url / key_username / key_way 等 extra(见
+        //   WeChatRedPacket.openRedPacketUi)。置信度:中高(WeKit
+        //   同串;类名本身即日志标签,8.0.80 待真机复核)。
+        runCatching {
+            val name = resolver.findClassName(
+                strings = emptySet(),
+                eqStrings = setOf("LuckyMoneyNotHookReceiveUI")
+            )
+            if (name != null) {
+                luckyMoneyReceiveUiClass = runCatching { loader.loadClass(name) }.getOrNull()
+            }
+            Logger.i("Targets: 红包领取页类=$name")
+        }.onFailure { Logger.w("Targets: 红包领取页类定位失败: $it") }
     }
 }

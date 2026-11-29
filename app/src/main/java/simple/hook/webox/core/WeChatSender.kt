@@ -76,6 +76,34 @@ object WeChatSender {
         return true
     }
 
+    // [AtWx=wxid] 标记(生态文档 sendText 的 @ 语法,扫尾差集补齐):
+    // WA 文档示例 sendText(talker, "[AtWx=wxid_123] 你好") 与
+    // "[AtWx=notify@all] 请注意"。宿主在此解析:标记从可见文本里
+    // 摘除并换成「@显示名」(notify@all 换「@所有人」),目标 wxid
+    // 汇总进 msgsource 的 atuserlist,经 NetSceneSendMsg 六参构造
+    // 的 msgsource 位传入 —— 该位可传显式 msgsource 是 WeKit
+    // WeMessageApi.createSendMsgScene 的原文注释实证(空串 = 宿主
+    // 自生成)。五参构造无 msgsource 位,@ 降级为纯文本提及并打日志。
+    private val atMarkerRegex = Regex("\\[AtWx=([^\\]]+)\\]")
+
+    /** 解析 [AtWx] 标记,返回 (可见文本, msgsource;无标记时 msgsource 为空串)。 */
+    private fun parseAtMarkers(content: String): Pair<String, String> {
+        if (!content.contains("[AtWx=")) return content to ""
+        val ats = ArrayList<String>()
+        val visible = atMarkerRegex.replace(content) { m ->
+            val target = m.groupValues[1].trim()
+            if (target.isEmpty()) {
+                ""
+            } else {
+                ats.add(target)
+                if (target == "notify@all") "@所有人"
+                else "@" + WeChatContacts.getDisplayName(target)
+            }
+        }
+        if (ats.isEmpty()) return visible to ""
+        return visible to "<msgsource><atuserlist>${ats.joinToString(",")}</atuserlist></msgsource>"
+    }
+
     /** sendText 的实际工作(构造场景 + 入队),只在 WeBox-Sender 线程执行。 */
     private fun sendTextBlocking(talker: String, content: String): Boolean {
         return runCatching {
@@ -83,10 +111,14 @@ object WeChatSender {
                 Logger.w("WeChatSender: NetSceneSendMsg 构造器未定位,sendText 不可用")
                 return false
             }
+            val (visibleText, msgSource) = parseAtMarkers(content)
             val scene = if (ctor.parameterCount == 6) {
-                ctor.newInstance(talker, content, 1, 0, null, "")
+                ctor.newInstance(talker, visibleText, 1, 0, null, msgSource)
             } else {
-                ctor.newInstance(talker, content, 1, 0, null)
+                if (msgSource.isNotEmpty()) {
+                    Logger.w("WeChatSender: 五参构造无 msgsource 位,@ 降级为纯文本提及")
+                }
+                ctor.newInstance(talker, visibleText, 1, 0, null)
             }
             val queue = resolveQueueInstance() ?: run {
                 Logger.w("WeChatSender: NetSceneQueue 实例获取失败")

@@ -611,39 +611,7 @@ object WeChatContacts {
         return try {
             timedQuery("queryHistoryMsg", sql) {
                 val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(talker))
-                val out = ArrayList<MsgInfoBean>()
-                cursor.use { c ->
-                    val iMsgId = c.getColumnIndex("msgId")
-                    val iSvrId = c.getColumnIndex("msgSvrId")
-                    val iType = c.getColumnIndex("type")
-                    val iIsSend = c.getColumnIndex("isSend")
-                    val iTime = c.getColumnIndex("createTime")
-                    val iTalker = c.getColumnIndex("talker")
-                    val iContent = c.getColumnIndex("content")
-                    val iImgPath = c.getColumnIndex("imgPath")
-                    val iLv = c.getColumnIndex("lvbuffer")
-                    check(iMsgId >= 0 && iType >= 0 && iTalker >= 0) {
-                        "message 查询结果缺关键列 msgId=$iMsgId type=$iType talker=$iTalker"
-                    }
-                    while (c.moveToNext()) {
-                        val values = ContentValues().apply {
-                            put("msgId", if (iMsgId >= 0) c.getLong(iMsgId) else 0L)
-                            put("msgSvrId", if (iSvrId >= 0) c.getLong(iSvrId) else 0L)
-                            put("type", if (iType >= 0) c.getInt(iType) else 0)
-                            put("isSend", if (iIsSend >= 0) c.getInt(iIsSend) else 0)
-                            put("createTime", if (iTime >= 0) c.getLong(iTime) else 0L)
-                            put("talker", c.str(iTalker))
-                            put("content", c.str(iContent))
-                            if (iImgPath >= 0) put("imgPath", c.str(iImgPath))
-                            if (iLv >= 0) {
-                                runCatching { c.getBlob(iLv) }.getOrNull()
-                                    ?.let { put("lvbuffer", it) }
-                            }
-                        }
-                        out.add(MsgInfoBean(MsgInfoModel.fromContentValues(values)))
-                    }
-                }
-                out
+                cursor.use { c -> readMsgBeans(c) }
             }
         } catch (e: Throwable) {
             Logger.w(
@@ -652,6 +620,243 @@ object WeChatContacts {
             )
             emptyList()
         }
+    }
+
+    /** message 表查询结果 → MsgInfoBean 列表(列口径同 [queryHistoryMsg])。 */
+    private fun readMsgBeans(c: Cursor): List<MsgInfoBean> {
+        val iMsgId = c.getColumnIndex("msgId")
+        val iSvrId = c.getColumnIndex("msgSvrId")
+        val iType = c.getColumnIndex("type")
+        val iIsSend = c.getColumnIndex("isSend")
+        val iTime = c.getColumnIndex("createTime")
+        val iTalker = c.getColumnIndex("talker")
+        val iContent = c.getColumnIndex("content")
+        val iImgPath = c.getColumnIndex("imgPath")
+        val iLv = c.getColumnIndex("lvbuffer")
+        check(iMsgId >= 0 && iType >= 0 && iTalker >= 0) {
+            "message 查询结果缺关键列 msgId=$iMsgId type=$iType talker=$iTalker"
+        }
+        val out = ArrayList<MsgInfoBean>()
+        while (c.moveToNext()) {
+            val values = ContentValues().apply {
+                put("msgId", if (iMsgId >= 0) c.getLong(iMsgId) else 0L)
+                put("msgSvrId", if (iSvrId >= 0) c.getLong(iSvrId) else 0L)
+                put("type", if (iType >= 0) c.getInt(iType) else 0)
+                put("isSend", if (iIsSend >= 0) c.getInt(iIsSend) else 0)
+                put("createTime", if (iTime >= 0) c.getLong(iTime) else 0L)
+                put("talker", c.str(iTalker))
+                put("content", c.str(iContent))
+                if (iImgPath >= 0) put("imgPath", c.str(iImgPath))
+                if (iLv >= 0) {
+                    runCatching { c.getBlob(iLv) }.getOrNull()
+                        ?.let { put("lvbuffer", it) }
+                }
+            }
+            out.add(MsgInfoBean(MsgInfoModel.fromContentValues(values)))
+        }
+        return out
+    }
+
+    private const val MSG_COLUMNS =
+        "msgId, msgSvrId, type, isSend, createTime, talker, content, imgPath, lvbuffer"
+
+    /** 按本地 msgId 查单条消息(扫尾差集;列与映射同 [queryHistoryMsg])。查不到返回 null。 */
+    fun getMessageById(msgId: Long): MsgInfoBean? {
+        if (msgId <= 0) return null
+        val sql = "SELECT $MSG_COLUMNS FROM message WHERE msgId = ? LIMIT 1"
+        return try {
+            timedQuery("getMessageById", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(msgId.toString()))
+                cursor.use { c -> readMsgBeans(c).firstOrNull() }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getMessageById 查询失败 msgId=$msgId: " +
+                    DbCapture.describe(e)
+            )
+            null
+        }
+    }
+
+    /** 按服务端 msgSvrId 查单条消息(扫尾差集)。查不到返回 null。 */
+    fun getMessageBySvrId(svrId: Long): MsgInfoBean? {
+        if (svrId <= 0) return null
+        val sql = "SELECT $MSG_COLUMNS FROM message WHERE msgSvrId = ? LIMIT 1"
+        return try {
+            timedQuery("getMessageBySvrId", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(svrId.toString()))
+                cursor.use { c -> readMsgBeans(c).firstOrNull() }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getMessageBySvrId 查询失败 svrId=$svrId: " +
+                    DbCapture.describe(e)
+            )
+            null
+        }
+    }
+
+    // ===== 第八批:联系人搜索 / 单个好友 / 计数 / 黑名单 / 新的朋友 =====
+
+    /**
+     * 按关键词模糊查好友(昵称 / 备注 / wxid / 微信号 任一包含即命中,
+     * 过滤条件同 [getFriendList])。空关键词返回空列表。
+     */
+    fun searchContacts(keyword: String): List<FriendInfo> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return emptyList()
+        return try {
+            queryFriendsFiltered(
+                extraWhere = "AND (r.nickname LIKE '%' || ? || '%' OR r.conRemark LIKE '%' || ? || '%' " +
+                    "OR r.username LIKE '%' || ? || '%' OR r.alias LIKE '%' || ? || '%')",
+                args = arrayOf(kw, kw, kw, kw),
+                withAvatar = true
+            )
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: searchContacts 带头像查询失败,退回无头像: ${DbCapture.describe(e)}")
+            try {
+                queryFriendsFiltered(
+                    extraWhere = "AND (r.nickname LIKE '%' || ? || '%' OR r.conRemark LIKE '%' || ? || '%' " +
+                        "OR r.username LIKE '%' || ? || '%' OR r.alias LIKE '%' || ? || '%')",
+                    args = arrayOf(kw, kw, kw, kw),
+                    withAvatar = false
+                )
+            } catch (e2: Throwable) {
+                Logger.w("WeChatContacts: searchContacts 查询失败: ${DbCapture.describe(e2)}")
+                emptyList()
+            }
+        }
+    }
+
+    /** 好友过滤基底 + 附加条件(queryFriends 的参数化版本,供搜索/黑名单复用)。 */
+    private fun queryFriendsFiltered(
+        extraWhere: String,
+        args: Array<String>,
+        withAvatar: Boolean
+    ): List<FriendInfo> {
+        val avatarSelect = if (withAvatar) ", i.reserved2 AS avatarUrl" else ", '' AS avatarUrl"
+        val join = if (withAvatar) "LEFT JOIN img_flag i ON r.username = i.username" else ""
+        val sql = """
+            SELECT $FRIEND_COLUMNS$avatarSelect
+            FROM rcontact r $join
+            WHERE (r.encryptUsername != '' OR r.username = (SELECT value FROM userinfo WHERE id = 2))
+              AND r.verifyFlag = 0
+              AND (r.type & 1) != 0 AND (r.type & 8) = 0 AND (r.type & 32) = 0
+              AND r.username NOT LIKE '%@chatroom' AND r.username NOT LIKE '%@im.chatroom'
+              $extraWhere
+        """.trimIndent()
+        return timedQuery("queryFriendsFiltered", sql) {
+            val cursor = DbCapture.rawQueryOrThrow(sql, args)
+            cursor.use { c -> readFriendInfos(c) }
+        }
+    }
+
+    /** 单个好友的完整 FriendInfo(不过滤黑名单等状态位,查到行即返回);查不到返回 null。 */
+    fun getFriendInfo(wxid: String): FriendInfo? {
+        if (wxid.isEmpty()) return null
+        val sql = """
+            SELECT $FRIEND_COLUMNS, i.reserved2 AS avatarUrl
+            FROM rcontact r
+            LEFT JOIN img_flag i ON r.username = i.username
+            WHERE r.username = ?
+        """.trimIndent()
+        return try {
+            timedQuery("getFriendInfo", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c -> readFriendInfos(c).firstOrNull() }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getFriendInfo 查询失败 wxid=$wxid: ${DbCapture.describe(e)}")
+            null
+        }
+    }
+
+    /** 好友总数(过滤条件同 [getFriendList],只计数不拉行)。 */
+    fun getContactCount(): Int {
+        val sql = """
+            SELECT COUNT(*) FROM rcontact r
+            WHERE (r.encryptUsername != '' OR r.username = (SELECT value FROM userinfo WHERE id = 2))
+              AND r.verifyFlag = 0
+              AND (r.type & 1) != 0 AND (r.type & 8) = 0 AND (r.type & 32) = 0
+              AND r.username NOT LIKE '%@chatroom' AND r.username NOT LIKE '%@im.chatroom'
+        """.trimIndent()
+        return try {
+            timedQuery("getContactCount", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getContactCount 查询失败: ${DbCapture.describe(e)}")
+            0
+        }
+    }
+
+    /**
+     * 黑名单列表:rcontact 中 type 含黑名单位(8)的行 —— 好友过滤条件
+     * 里 (type & 8) = 0 排除的正是这批(见类头注释的 WeKit FRIENDS
+     * 口径),反着查即黑名单。返回 FriendInfo 列表。
+     */
+    fun getBlackList(): List<FriendInfo> {
+        val sql = """
+            SELECT $FRIEND_COLUMNS, i.reserved2 AS avatarUrl
+            FROM rcontact r
+            LEFT JOIN img_flag i ON r.username = i.username
+            WHERE (r.type & 8) != 0
+              AND r.username NOT LIKE '%@chatroom' AND r.username NOT LIKE '%@im.chatroom'
+        """.trimIndent()
+        return try {
+            timedQuery("getBlackList", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c -> readFriendInfos(c) }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getBlackList 查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
+    /**
+     * 新的朋友申请列表(收到的):fmessage_msginfo 表 isSend=0 的行,
+     * 从 msgContent XML 里解出申请人 wxid / ticket / scene(解析口径
+     * 与 DbCapture 的好友申请监听一致:encryptusername 优先、
+     * fromusername 兜底)。该表在本工程只有 msgContent / isSend 两列
+     * 有监听实证,其余字段(时间/状态)无实证口径,故只返回这三项 +
+     * 原始 XML(content),按 rowid 倒序最多 200 条。置信度:中低。
+     */
+    fun getNewFriendList(): List<Map<String, Any?>> {
+        val sql = "SELECT msgContent FROM fmessage_msginfo WHERE isSend = 0 ORDER BY rowid DESC LIMIT 200"
+        return try {
+            timedQuery("getNewFriendList", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                val out = ArrayList<Map<String, Any?>>()
+                cursor.use { c ->
+                    while (c.moveToNext()) {
+                        val content = c.str(0)
+                        if (content.isEmpty()) continue
+                        val wxid = xmlAttrOrTag(content, "encryptusername")
+                            .ifEmpty { xmlAttrOrTag(content, "fromusername") }
+                        if (wxid.isEmpty()) continue
+                        val item = LinkedHashMap<String, Any?>()
+                        item["wxid"] = wxid
+                        item["ticket"] = xmlAttrOrTag(content, "ticket")
+                        item["scene"] = xmlAttrOrTag(content, "scene").toIntOrNull() ?: 0
+                        item["content"] = content
+                        out.add(item)
+                    }
+                }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: getNewFriendList 查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
+    /** 从 XML 里取属性或标签值(同 DbCapture 的好友申请解析口径)。 */
+    private fun xmlAttrOrTag(xml: String, name: String): String {
+        Regex("$name\\s*=\\s*\"([^\"]*)\"").find(xml)?.let { return it.groupValues[1] }
+        Regex("<$name>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</$name>").find(xml)?.let { return it.groupValues[1] }
+        return ""
     }
 
     private fun querySingleColumn(sql: String, arg: String): String? {
