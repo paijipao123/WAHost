@@ -168,12 +168,14 @@ object PluginScanner {
         }
     }
 
-    /** 整页界面方法定义(onCreatePage / buildPage,第九批 H 的插件约定)。 */
-    private val PAGE_METHOD_REGEX = Regex("""\b(onCreatePage|buildPage)\s*\("""")
-
-    /** 扫描期判定插件有没有整页界面:源码里有 onCreatePage/buildPage 定义即算。 */
+    /**
+     * 扫描期判定插件有没有整页界面:源码里有 onCreatePage/buildPage 定义即算。
+     * 用朴素 contains,不用正则:先前用 Regex("""...\("""") 写过一版,
+     * 原始字符串收尾多吞了一个引号,模式变成要求方法名后跟 `("`,
+     * 永远匹配不上(hasPage 恒 false,真机与本地复现均实证)。
+     */
     private fun detectPageMethod(mainText: String): Boolean =
-        PAGE_METHOD_REGEX.containsMatchIn(mainText)
+        mainText.contains("onCreatePage(") || mainText.contains("buildPage(")
 
     /**
      * 扫描期判定插件有没有设置面板(按他的设计:安装/扫描时解析源码,
