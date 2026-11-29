@@ -55,6 +55,123 @@ object WeChatSnsQuery {
         }
     }
 
+    // ===== 第十批:朋友圈只读扩展(作者筛选/计数/评论计数与列表) =====
+    /*
+     * SnsComment 列证据(WeKit AntiMomentCommentsDelete 的删除
+     * whereClause 实证):snsID / commentSvrID 两列确凿;其余列
+     * (userName/content 等)不在本层写死——getSnsComments 用
+     * SELECT * + DbCapture.cursorToMaps 按游标自带列名回传,
+     * 列在不在由真机数据说话。评论 content 同为 protobuf 字节,
+     * cursorToMaps 按 UTF-8 尽力解码,不硬解正文。
+     */
+
+    /** 某个作者的朋友圈列表(userName 精确匹配,倒序)。 */
+    fun getSnsListByUser(userName: String, limit: Int): List<Map<String, Any?>> {
+        if (userName.isEmpty()) return emptyList()
+        val n = limit.coerceIn(1, 200)
+        val sql = "SELECT $SNS_COLUMNS FROM SnsInfo WHERE userName = ? AND snsId != 0 " +
+            "ORDER BY createTime DESC LIMIT $n"
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(sql, arrayOf(userName))
+            cursor.use { c -> readSnsRows(c) }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatSnsQuery: getSnsListByUser 查询失败 user=$userName: " +
+                    DbCapture.describe(e)
+            )
+            emptyList()
+        }
+    }
+
+    /** 朋友圈总数(SnsInfo 计数;snsId=0 的占位行按既有口径排除)。 */
+    fun getSnsCount(): Int = snsCountWhere("snsId != 0", emptyArray(), "getSnsCount")
+
+    /** 某个作者的朋友圈数。 */
+    fun getSnsCountByUser(userName: String): Int {
+        if (userName.isEmpty()) return -1
+        return snsCountWhere(
+            "userName = ? AND snsId != 0", arrayOf(userName), "getSnsCountByUser"
+        )
+    }
+
+    private fun snsCountWhere(where: String, args: Array<String>, what: String): Int {
+        val sql = "SELECT COUNT(*) FROM SnsInfo WHERE $where"
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(sql, args)
+            cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        } catch (e: Throwable) {
+            Logger.w("WeChatSnsQuery: $what 查询失败: ${DbCapture.describe(e)}")
+            -1
+        }
+    }
+
+    /**
+     * 一条朋友圈的互动行数(SnsComment 里 snsID 命中的行数,点赞与
+     * 评论同表计总数;分开统计需解 type 列语义,本层不硬解)。
+     * 失败返回 -1 并打真实异常。
+     */
+    fun getSnsCommentCount(snsId: Long): Int {
+        if (snsId == 0L) return -1
+        val sql = "SELECT COUNT(*) FROM SnsComment WHERE snsID = ?"
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(sql, arrayOf(snsId.toString()))
+            cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatSnsQuery: getSnsCommentCount 查询失败 snsId=$snsId: " +
+                    DbCapture.describe(e)
+            )
+            -1
+        }
+    }
+
+    /** 一条朋友圈的互动行列表(SELECT *,按 rowid 倒序;列名以游标为准)。 */
+    fun getSnsComments(snsId: Long, limit: Int): List<Map<String, Any?>> {
+        if (snsId == 0L) return emptyList()
+        val n = limit.coerceIn(1, 200)
+        val sql = "SELECT * FROM SnsComment WHERE snsID = ? ORDER BY rowid DESC LIMIT $n"
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(sql, arrayOf(snsId.toString()))
+            cursor.use { c -> DbCapture.cursorToMaps(c) }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatSnsQuery: getSnsComments 查询失败 snsId=$snsId: " +
+                    DbCapture.describe(e)
+            )
+            emptyList()
+        }
+    }
+
+    /** 最近活跃的朋友圈作者列表(按各自最新一条的时间倒序)。 */
+    fun getSnsAuthorList(limit: Int): List<String> {
+        val n = limit.coerceIn(1, 200)
+        val sql = "SELECT userName FROM SnsInfo WHERE snsId != 0 AND userName != '' " +
+            "GROUP BY userName ORDER BY MAX(createTime) DESC LIMIT $n"
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(sql, emptyArray())
+            val out = ArrayList<String>()
+            cursor.use { c -> while (c.moveToNext()) out.add(str(c, 0)) }
+            out
+        } catch (e: Throwable) {
+            Logger.w("WeChatSnsQuery: getSnsAuthorList 查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
+    /** 某时间点(秒,SnsInfo.createTime 口径)之后的朋友圈列表。 */
+    fun getSnsSince(sinceSec: Long, limit: Int): List<Map<String, Any?>> {
+        val n = limit.coerceIn(1, 200)
+        val sql = "SELECT $SNS_COLUMNS FROM SnsInfo WHERE snsId != 0 AND createTime > ? " +
+            "ORDER BY createTime DESC LIMIT $n"
+        return try {
+            val cursor = DbCapture.snsRawQueryOrThrow(sql, arrayOf(sinceSec.toString()))
+            cursor.use { c -> readSnsRows(c) }
+        } catch (e: Throwable) {
+            Logger.w("WeChatSnsQuery: getSnsSince 查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
     private fun readSnsRows(c: Cursor): List<Map<String, Any?>> {
         val iId = c.getColumnIndex("snsId")
         val iUser = c.getColumnIndex("userName")

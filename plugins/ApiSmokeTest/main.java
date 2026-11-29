@@ -76,6 +76,50 @@
 //        主页滚动会话列表,日志里应有触发行
 //   onProfilePage(view) —— 同上,只计数;真机手测:切到「我」页,
 //        日志里应有触发行
+// 第十批(开放性批发:开放 SQL / 联系人&消息&SNS&会话只读扩展 /
+//   系统进程扩展 / Intent 逃生舱 / 工具箱 / 宿主协作):
+//   querySql —— 查 sqlite_master 计数(只读真调);DELETE 语句
+//        应被宿主只读校验拒绝返回空列表
+//   querySnsSql —— 同上查 SNS 库(SNS 连接未捕获时为空属正常)
+//   联系人扩展 —— contactExists / getContactType / isFriend /
+//        isBlacklisted / getGroupCount / getOfficialCount /
+//        getFriendRequestCount / getGroupsOfMember / getCommonGroups
+//        只读直调打值/数量
+//   消息查询 —— countMessages / countAllMessages /
+//        countMessagesByType / countMessagesToday / searchMessages /
+//        getLatestMessage / getImageMessages / getMsgImgPath(-1)
+//        只读直调
+//   朋友圈扩展 —— getSnsCount / getSnsCountByUser /
+//        getSnsAuthorList / getSnsSince 只读直调(SNS 未捕获时
+//        计数为 -1/0、列表为空属正常)
+//   会话状态 —— getMuteUnreadTotal / getUnreadConversationCount /
+//        getTotalConversationCount / getAtMeConversationList /
+//        getDndConversationList / getConversationLastTime 只读直调
+//   系统扩展 —— 屏幕四项 / getLocaleLanguage / getTimeZoneId /
+//        isPackageInstalled / getWeChatVersionCode / 内存两项 /
+//        存储两项 / getBatteryTemperature / getBatteryVoltage /
+//        getUptimeMillis / getProcessName / isMainProcess /
+//        getMyPid / getModuleVersion 只读直调
+//   Intent 逃生舱 —— startActivity / sendIntent / openScheme
+//        只测空参/非法参校验(→ false),绝不真开任何页面
+//   工具箱 —— textMd5 长度校验 / base64 与 url 往返一致性 /
+//        fileMd5 与 base64EncodeFile 对第九批写的 smoke_b9.txt
+//        只读校验 / parseJson+toJson 往返 / formatTime /
+//        randomUUID / getCurrentTimeMillis / readTextFile /
+//        listDir / fileExists 等只读项;zip / unzip /
+//        compressImage / writeTextFile 等真写文件的只列手测项,
+//        冒烟不调用
+//   宿主协作 —— setSharedValue/getSharedValue/removeSharedValue
+//        往返(测试键,验完即删,不留痕);broadcastToPlugins 发
+//        一条 smoke_ping(其他插件未定义该回调时无副作用);
+//        callPluginMethod 调自己的 smokeEcho 验返回值;
+//        isChatroom / isOfficialAccount / isSelfWxid 纯计算直调;
+//        unloadSelf / openPluginSettings 绝不调用(会真卸载自己 /
+//        真开设置面板)
+//   新回调 —— onPluginBroadcast / onClipboardChange /
+//        onScreenOn / onScreenOff / onNetworkChange /
+//        onBatteryChange:只计数打前 3 次日志;真机手测:复制一段
+//        文本 / 灭屏亮屏 / 开关飞行模式,日志里应有触发行
 // 第七批(聊天界面家族):
 //   onBindChatItem(view, msgInfoBean) —— 只统计触发次数并打前
 //        3 次日志,绝不修改 view(条目装饰效果由 ChatTimeTag
@@ -618,6 +662,111 @@ void runSmokeTests() {
         log("ApiSmokeTest: batch9 FAIL " + e);
     }
 
+    // ---- 第十批:开放 SQL + 只读扩展批发 + 系统/进程 + 工具箱 + 宿主协作 ----
+    // 全部只读/纯计算/校验:逃生舱只测空参(绝不真开页),工具箱的
+    // 真写文件项(zip/解压/压缩图/写文件)不调用;KV 往返用测试键
+    // 且验完即删;广播发一条无副作用的 smoke_ping。
+    try {
+        java.util.List sqlRows = querySql("SELECT count(*) AS c FROM sqlite_master");
+        log("ApiSmokeTest: querySql(sqlite_master) rows -> " + (sqlRows == null ? -1 : sqlRows.size())
+            + " first -> " + (sqlRows == null || sqlRows.size() == 0 ? "空" : sqlRows.get(0)));
+        log("ApiSmokeTest: querySql(DELETE) size -> " + querySql("DELETE FROM message").size() + " (期望 0:只读校验拒绝)");
+        log("ApiSmokeTest: querySnsSql(sqlite_master) size -> " + querySnsSql("SELECT count(*) AS c FROM sqlite_master").size() + " (SNS 连接未捕获时为 0 属正常)");
+
+        log("ApiSmokeTest: contactExists(filehelper) -> " + contactExists("filehelper"));
+        log("ApiSmokeTest: getContactType(filehelper) -> " + getContactType("filehelper"));
+        log("ApiSmokeTest: isFriend(filehelper) -> " + isFriend("filehelper"));
+        log("ApiSmokeTest: isBlacklisted(filehelper) -> " + isBlacklisted("filehelper"));
+        log("ApiSmokeTest: getGroupCount -> " + getGroupCount());
+        log("ApiSmokeTest: getOfficialCount -> " + getOfficialCount());
+        log("ApiSmokeTest: getFriendRequestCount -> " + getFriendRequestCount());
+        log("ApiSmokeTest: getGroupsOfMember(self) size -> " + getGroupsOfMember(getLoginWxid()).size());
+        log("ApiSmokeTest: getCommonGroups(self) size -> " + getCommonGroups(getLoginWxid()).size());
+        log("ApiSmokeTest: searchGroups(测试) size -> " + searchGroups("测试").size());
+
+        log("ApiSmokeTest: countMessages(filehelper) -> " + countMessages("filehelper"));
+        log("ApiSmokeTest: countAllMessages -> " + countAllMessages());
+        log("ApiSmokeTest: countMessagesByType(filehelper,1) -> " + countMessagesByType("filehelper", 1));
+        log("ApiSmokeTest: countMessagesToday -> " + countMessagesToday());
+        log("ApiSmokeTest: searchMessages(ApiSmokeTest,3) size -> " + searchMessages("ApiSmokeTest", 3).size());
+        log("ApiSmokeTest: getLatestMessage(filehelper) -> " + (getLatestMessage("filehelper") != null));
+        log("ApiSmokeTest: getImageMessages(filehelper,3) size -> " + getImageMessages("filehelper", 3).size());
+        log("ApiSmokeTest: getMsgImgPath(-1) -> '" + getMsgImgPath(-1L) + "' (期望空串)");
+
+        log("ApiSmokeTest: getSnsCount -> " + getSnsCount() + " (SNS 连接未捕获时异常值属正常)");
+        log("ApiSmokeTest: getSnsCountByUser(self) -> " + getSnsCountByUser(getLoginWxid()));
+        log("ApiSmokeTest: getSnsAuthorList(3) size -> " + getSnsAuthorList(3).size());
+        log("ApiSmokeTest: getSnsSince(0,3) size -> " + getSnsSince(0L, 3).size());
+
+        log("ApiSmokeTest: getMuteUnreadTotal -> " + getMuteUnreadTotal());
+        log("ApiSmokeTest: getUnreadConversationCount -> " + getUnreadConversationCount());
+        log("ApiSmokeTest: getTotalConversationCount -> " + getTotalConversationCount());
+        log("ApiSmokeTest: getAtMeConversationList size -> " + getAtMeConversationList().size());
+        log("ApiSmokeTest: getDndConversationList size -> " + getDndConversationList().size());
+        log("ApiSmokeTest: getConversationLastTime(filehelper) -> " + getConversationLastTime("filehelper"));
+
+        log("ApiSmokeTest: screen -> " + getScreenWidthPx() + "x" + getScreenHeightPx()
+            + " density=" + getScreenDensity() + " dpi=" + getScreenDpi());
+        log("ApiSmokeTest: getLocaleLanguage -> " + getLocaleLanguage());
+        log("ApiSmokeTest: getTimeZoneId -> " + getTimeZoneId());
+        log("ApiSmokeTest: isPackageInstalled(com.tencent.mm) -> " + isPackageInstalled("com.tencent.mm"));
+        log("ApiSmokeTest: getWeChatVersionCode -> " + getWeChatVersionCode());
+        log("ApiSmokeTest: memory total/avail -> " + getTotalMemoryBytes() + "/" + getAvailableMemoryBytes());
+        log("ApiSmokeTest: storage total/free -> " + getStorageTotalBytes() + "/" + getStorageFreeBytes());
+        log("ApiSmokeTest: getBatteryTemperature -> " + getBatteryTemperature());
+        log("ApiSmokeTest: getBatteryVoltage -> " + getBatteryVoltage());
+        log("ApiSmokeTest: getUptimeMillis -> " + getUptimeMillis());
+        log("ApiSmokeTest: getProcessName -> " + getProcessName());
+        log("ApiSmokeTest: isMainProcess -> " + isMainProcess());
+        log("ApiSmokeTest: getMyPid -> " + getMyPid());
+        log("ApiSmokeTest: getModuleVersion -> " + getModuleVersion());
+
+        log("ApiSmokeTest: startActivity(empty) -> " + startActivity("") + " (期望 false)");
+        log("ApiSmokeTest: sendIntent(empty) -> " + sendIntent("") + " (期望 false)");
+        log("ApiSmokeTest: openScheme(empty) -> " + openScheme("") + " (期望 false)");
+        log("ApiSmokeTest: openScheme(nocolon) -> " + openScheme("nocolon") + " (期望 false)");
+
+        log("ApiSmokeTest: textMd5(webox) len -> " + textMd5("webox").length() + " (期望 32)");
+        log("ApiSmokeTest: textSha256(webox) len -> " + textSha256("webox").length() + " (期望 64)");
+        String b64 = base64Encode("WeBox第十批");
+        log("ApiSmokeTest: base64 往返 -> " + "WeBox第十批".equals(base64Decode(b64)));
+        String ue = urlEncode("a b&c");
+        log("ApiSmokeTest: url 往返 -> " + "a b&c".equals(urlDecode(ue)));
+        String b9Path = getPluginDir() + "/smoke_b9.txt";
+        log("ApiSmokeTest: fileMd5(smoke_b9) len -> " + fileMd5(b9Path).length() + " (期望 32,文件为第九批所写)");
+        log("ApiSmokeTest: base64EncodeFile(smoke_b9) -> " + base64EncodeFile(b9Path));
+        log("ApiSmokeTest: readTextFile(smoke_b9) -> " + readTextFile(b9Path));
+        log("ApiSmokeTest: fileExists(smoke_b9) -> " + fileExists(b9Path)
+            + " size -> " + getFileSize(b9Path) + " mtime -> " + getFileLastModified(b9Path));
+        log("ApiSmokeTest: listDir(pluginDir) size -> " + listDir(getPluginDir()).size());
+        log("ApiSmokeTest: getImageSize(nonexistent) size -> " + getImageSize("/nonexistent/x.png").size() + " (期望 0)");
+        java.util.Map pj = parseJson("{\"a\":1,\"b\":\"x\"}");
+        log("ApiSmokeTest: parseJson -> " + pj + " toJson 往返 -> " + toJson(pj));
+        log("ApiSmokeTest: formatTime(0) -> " + formatTime(0L));
+        log("ApiSmokeTest: formatTime(now,yyyy) -> " + formatTime(getCurrentTimeMillis(), "yyyy"));
+        log("ApiSmokeTest: randomUUID len -> " + randomUUID().length() + " (期望 36)");
+        log("ApiSmokeTest: getCurrentTimeMillis -> " + getCurrentTimeMillis());
+        log("ApiSmokeTest: getFileName -> " + getFileName("/a/b/c.txt")
+            + " ext -> " + getFileExtension("/a/b/c.TXT"));
+
+        setSharedValue("smoke_kv", "v10");
+        Object kvBack = getSharedValue("smoke_kv");
+        Object kvRemoved = removeSharedValue("smoke_kv");
+        log("ApiSmokeTest: sharedKV 往返 -> " + kvBack + " / removed -> " + kvRemoved
+            + " / after -> " + getSharedValue("smoke_kv") + " (期望 v10 / v10 / null)");
+        broadcastToPlugins("smoke_ping", "hello");
+        log("ApiSmokeTest: broadcastToPlugins(smoke_ping) 已发出(其他插件无此回调时无副作用)");
+        log("ApiSmokeTest: callPluginMethod(self,smokeEcho) -> "
+            + callPluginMethod("ApiSmokeTest", "smokeEcho", "hi") + " (期望 echo:hi)");
+        log("ApiSmokeTest: callPluginMethod(missing) -> "
+            + callPluginMethod("NoSuchPlugin", "smokeEcho", "hi") + " (期望 null)");
+        log("ApiSmokeTest: isChatroom -> " + isChatroom("123@chatroom")
+            + " isOfficialAccount -> " + isOfficialAccount("gh_xxxx")
+            + " isSelfWxid(self) -> " + isSelfWxid(getLoginWxid()));
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch10 FAIL " + e);
+    }
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");
@@ -688,6 +837,72 @@ void onCreateConversationItemMenu(Object conversationBean) {
     addConversationItemMenuItem("冒烟测试项", conv -> {
         log("ApiSmokeTest: 会话菜单项被点击 username=" + conv.getUsername());
     });
+}
+
+// ---- 第十批:系统事件 + 插件间广播回调(宿主分发) ----
+// 与其他事件回调同契约:只统计触发次数、打前 3 次日志,不做业务。
+
+/** callPluginMethod 自调用样本:第十批小节里调自己验返回值。 */
+String smokeEcho(Object x) {
+    return "echo:" + x;
+}
+
+int pluginBroadcastCount = 0;
+
+void onPluginBroadcast(Object fromId, Object action, Object data) {
+    pluginBroadcastCount++;
+    if (pluginBroadcastCount <= 3) {
+        log("ApiSmokeTest: onPluginBroadcast 触发 #" + pluginBroadcastCount
+            + " from=" + fromId + " action=" + action + " data=" + data);
+    }
+}
+
+int clipboardChangeCount = 0;
+
+void onClipboardChange(Object text) {
+    clipboardChangeCount++;
+    if (clipboardChangeCount <= 3) {
+        log("ApiSmokeTest: onClipboardChange 触发 #" + clipboardChangeCount
+            + " text=" + text);
+    }
+}
+
+int screenOnCount = 0;
+
+void onScreenOn() {
+    screenOnCount++;
+    if (screenOnCount <= 3) {
+        log("ApiSmokeTest: onScreenOn 触发 #" + screenOnCount);
+    }
+}
+
+int screenOffCount = 0;
+
+void onScreenOff() {
+    screenOffCount++;
+    if (screenOffCount <= 3) {
+        log("ApiSmokeTest: onScreenOff 触发 #" + screenOffCount);
+    }
+}
+
+int networkChangeCount = 0;
+
+void onNetworkChange(Object type) {
+    networkChangeCount++;
+    if (networkChangeCount <= 3) {
+        log("ApiSmokeTest: onNetworkChange 触发 #" + networkChangeCount
+            + " type=" + type);
+    }
+}
+
+int batteryChangeCount = 0;
+
+void onBatteryChange(Object level, Object charging) {
+    batteryChangeCount++;
+    if (batteryChangeCount <= 3) {
+        log("ApiSmokeTest: onBatteryChange 触发 #" + batteryChangeCount
+            + " level=" + level + " charging=" + charging);
+    }
 }
 
 void onHandleMsg(Object msgInfoBean) {

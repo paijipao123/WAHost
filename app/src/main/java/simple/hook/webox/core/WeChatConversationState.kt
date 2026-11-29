@@ -284,6 +284,71 @@ object WeChatConversationState {
         }
     }
 
+    // ---- 第十批:会话只读统计扩展(rconversation 直查,口径同未读数) ----
+
+    /** 单列聚合查询共用:失败返回 -1(与查到 0 区分)。 */
+    private fun conversationAggregate(sql: String, args: Array<String>, what: String): Int {
+        return runCatching {
+            val cursor = DbCapture.rawQueryOrThrow(sql, args)
+            cursor.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getInt(0) else 0 }
+        }.getOrElse {
+            Logger.w("WeChatConversationState: $what 查询失败: ${DbCapture.describe(it)}")
+            -1
+        }
+    }
+
+    /** 免打扰会话的静音未读总数(SUM(unReadMuteCount))。 */
+    fun getMuteUnreadTotal(): Int =
+        conversationAggregate("SELECT SUM(unReadMuteCount) FROM rconversation", emptyArray(), "getMuteUnreadTotal")
+
+    /** 有未读的会话数(COUNT WHERE unReadCount > 0)。 */
+    fun getUnreadConversationCount(): Int =
+        conversationAggregate(
+            "SELECT COUNT(*) FROM rconversation WHERE unReadCount > 0",
+            emptyArray(), "getUnreadConversationCount"
+        )
+
+    /** 会话总数(rconversation 行数)。 */
+    fun getTotalConversationCount(): Int =
+        conversationAggregate("SELECT COUNT(*) FROM rconversation", emptyArray(), "getTotalConversationCount")
+
+    /** 有人 @ 我的会话 username 列表(atCount > 0,按会话时间倒序)。 */
+    fun getAtMeConversationList(): List<String> {
+        return runCatching {
+            val cursor = DbCapture.rawQueryOrThrow(
+                "SELECT username FROM rconversation WHERE atCount > 0 " +
+                    "ORDER BY conversationTime DESC",
+                emptyArray()
+            )
+            val out = ArrayList<String>()
+            cursor.use { c -> while (c.moveToNext()) out.add(c.strAt(0)) }
+            out
+        }.getOrElse {
+            Logger.w("WeChatConversationState: getAtMeConversationList 查询失败: ${DbCapture.describe(it)}")
+            emptyList()
+        }
+    }
+
+    /** 某会话的最后活动时间(rconversation.conversationTime,毫秒);无此会话返回 0。 */
+    fun getConversationLastTime(talker: String): Long {
+        if (talker.isEmpty()) return 0L
+        return runCatching {
+            val cursor = DbCapture.rawQueryOrThrow(
+                "SELECT conversationTime FROM rconversation WHERE username = ? LIMIT 1",
+                arrayOf(talker)
+            )
+            cursor.use { c -> if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L }
+        }.getOrElse {
+            Logger.w("WeChatConversationState: getConversationLastTime 查询失败: ${DbCapture.describe(it)}")
+            0L
+        }
+    }
+
+    /** 免打扰会话 username 列表:在 [getConversationList] 行的 isDnd 判定上过滤(判定口径见该处)。 */
+    fun getDndConversationList(): List<String> =
+        getConversationList().filter { it["isDnd"] == true }
+            .mapNotNull { it["username"] as? String }
+
     // ---- 第八批:会话列表 / 删除会话 ----
 
     /**

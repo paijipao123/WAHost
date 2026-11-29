@@ -365,6 +365,37 @@ object DbCapture {
     private fun sqlSummary(sql: String): String =
         sql.replace(Regex("\\s+"), " ").trim().take(160)
 
+    /**
+     * 游标 → 行 Map 列表(通用只读查询共用,第十批):列名取游标自带
+     * 列名,值按字段类型转——整数 Long、浮点 Double、文本 String、
+     * BLOB 按 UTF-8 解码成串(与 SnsInfo content 的口径一致,二进制
+     * 段为替换符)、NULL 保留 null。最多读 [maxRows] 行(防插件
+     * 一条无 LIMIT 的查询把整表拉进内存)。
+     */
+    fun cursorToMaps(c: Cursor, maxRows: Int = 1000): List<Map<String, Any?>> {
+        val out = ArrayList<Map<String, Any?>>()
+        val cols = c.columnCount
+        if (cols <= 0) return out
+        while (out.size < maxRows && c.moveToNext()) {
+            val row = LinkedHashMap<String, Any?>()
+            for (i in 0 until cols) {
+                val name = runCatching { c.getColumnName(i) }.getOrNull() ?: "col$i"
+                row[name] = runCatching {
+                    when (c.getType(i)) {
+                        Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                        Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+                        Cursor.FIELD_TYPE_BLOB ->
+                            c.getBlob(i)?.let { String(it, Charsets.UTF_8) }
+                        Cursor.FIELD_TYPE_NULL -> null
+                        else -> c.getString(i)
+                    }
+                }.getOrNull()
+            }
+            out.add(row)
+        }
+        return out
+    }
+
     /** 直接往 message 表插一行(插入系统提示用)。返回是否成功。 */
     fun insertMessageRow(values: ContentValues): Boolean {
         val d = queryDb() ?: return false

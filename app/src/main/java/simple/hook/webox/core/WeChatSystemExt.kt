@@ -308,6 +308,218 @@ object WeChatSystemExt {
         } ?: false
     }
 
+    // ===== 第十批:屏幕/内存/存储/进程/语言 + 任意 Intent 逃生舱 =====
+
+    /** 屏幕宽度(像素,当前窗口度量)。失败返回 0。 */
+    fun getScreenWidthPx(): Int = screenMetrics { it.widthPixels } ?: 0
+
+    /** 屏幕高度(像素,当前窗口度量)。失败返回 0。 */
+    fun getScreenHeightPx(): Int = screenMetrics { it.heightPixels } ?: 0
+
+    /** 屏幕密度(density,如 2.625)。失败返回 0f。 */
+    fun getScreenDensity(): Float = screenMetrics { it.density } ?: 0f
+
+    /** 屏幕 dpi(densityDpi,如 420)。失败返回 0。 */
+    fun getScreenDpi(): Int = screenMetrics { it.densityDpi } ?: 0
+
+    private fun <T> screenMetrics(pick: (android.util.DisplayMetrics) -> T): T? {
+        val ctx = app() ?: return null
+        return runCatching { pick(ctx.resources.displayMetrics) }.getOrElse {
+            Logger.w("WeChatSystemExt: 读屏幕度量失败: $it")
+            null
+        }
+    }
+
+    /** 系统语言标签(Locale.getDefault().toLanguageTag,如 zh-CN)。 */
+    fun getLocaleLanguage(): String =
+        runCatching { java.util.Locale.getDefault().toLanguageTag() }.getOrDefault("")
+
+    /** 系统时区 ID(如 Asia/Shanghai)。 */
+    fun getTimeZoneId(): String =
+        runCatching { java.util.TimeZone.getDefault().id }.getOrDefault("")
+
+    /** 某包名应用是否已安装(PackageManager 查包,免 QUERY_ALL_PACKAGES 的同进程直查)。 */
+    fun isPackageInstalled(pkg: String): Boolean {
+        if (pkg.isBlank()) return false
+        val ctx = app() ?: return false
+        return runCatching {
+            ctx.packageManager.getPackageInfo(pkg, 0)
+            true
+        }.getOrDefault(false)
+    }
+
+    /** 微信版本码(PackageInfo.versionCode,长整型转 Int);失败返回 -1。 */
+    fun getWeChatVersionCode(): Int {
+        val ctx = app() ?: return -1
+        return runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionCode.toInt()
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: getWeChatVersionCode 失败: $it")
+            -1
+        }
+    }
+
+    /** 设备总内存字节(ActivityManager.MemoryInfo.totalMem);失败返回 -1。 */
+    fun getTotalMemoryBytes(): Long = memoryInfo { it.totalMem }
+
+    /** 当前可用内存字节(MemoryInfo.availMem);失败返回 -1。 */
+    fun getAvailableMemoryBytes(): Long = memoryInfo { it.availMem }
+
+    private fun memoryInfo(pick: (android.app.ActivityManager.MemoryInfo) -> Long): Long {
+        val ctx = app() ?: return -1
+        return runCatching {
+            val am = ctx.getSystemService(Context.ACTIVITY_SERVICE)
+                as? android.app.ActivityManager ?: return -1
+            val info = android.app.ActivityManager.MemoryInfo()
+            am.getMemoryInfo(info)
+            pick(info)
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: 读内存信息失败: $it")
+            -1
+        }
+    }
+
+    /** 内部存储总字节(微信 data 分区 StatFs);失败返回 -1。 */
+    fun getStorageTotalBytes(): Long = storageStat { it.totalBytes }
+
+    /** 内部存储可用字节(StatFs.availableBytes);失败返回 -1。 */
+    fun getStorageFreeBytes(): Long = storageStat { it.availableBytes }
+
+    private fun storageStat(pick: (android.os.StatFs) -> Long): Long {
+        val ctx = app() ?: return -1
+        return runCatching {
+            pick(android.os.StatFs(ctx.filesDir.absolutePath))
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: 读存储信息失败: $it")
+            -1
+        }
+    }
+
+    /** 电池温度(℃,粘性广播 EXTRA_TEMPERATURE 是 0.1℃ 单位);失败返回 -1f。 */
+    fun getBatteryTemperature(): Float {
+        val ctx = app() ?: return -1f
+        return runCatching {
+            val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return -1f
+            val raw = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE)
+            if (raw == Int.MIN_VALUE) -1f else raw / 10f
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: getBatteryTemperature 失败: $it")
+            -1f
+        }
+    }
+
+    /** 电池电压(mV,粘性广播 EXTRA_VOLTAGE);失败返回 -1。 */
+    fun getBatteryVoltage(): Int {
+        val ctx = app() ?: return -1
+        return runCatching {
+            val intent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                ?: return -1
+            intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE, -1)
+        }.getOrElse {
+            Logger.w("WeChatSystemExt: getBatteryVoltage 失败: $it")
+            -1
+        }
+    }
+
+    /** 开机至今的毫秒数(SystemClock.elapsedRealtime,含深度睡眠)。 */
+    fun getUptimeMillis(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrDefault(0L)
+
+    /** 当前进程名(Application.getProcessName,API 28+;低版本退 /proc/self/cmdline)。 */
+    fun getProcessName(): String {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= 28) {
+                android.app.Application.getProcessName() ?: ""
+            } else {
+                java.io.File("/proc/self/cmdline").readBytes()
+                    .takeWhile { it != 0.toByte() }
+                    .toByteArray().toString(Charsets.UTF_8)
+            }
+        }.getOrDefault("")
+    }
+
+    /** 是否微信主进程(进程名恰为宿主包名,无 ":子进程" 后缀)。 */
+    fun isMainProcess(): Boolean {
+        val ctx = app() ?: return false
+        val name = getProcessName()
+        return name.isNotEmpty() && name == ctx.packageName
+    }
+
+    /** 当前进程 pid。 */
+    fun getMyPid(): Int = Process.myPid()
+
+    /** extras 统一灌入 Intent:String/Number/Boolean 三型,其余 toString。 */
+    private fun applyExtras(intent: Intent, extras: Map<*, *>?) {
+        extras?.forEach { (k, v) ->
+            if (k == null || v == null) return@forEach
+            val key = k.toString()
+            when (v) {
+                is String -> intent.putExtra(key, v)
+                is Boolean -> intent.putExtra(key, v)
+                is Int -> intent.putExtra(key, v)
+                is Long -> intent.putExtra(key, v)
+                is Double -> intent.putExtra(key, v)
+                is Float -> intent.putExtra(key, v.toDouble())
+                else -> intent.putExtra(key, v.toString())
+            }
+        }
+    }
+
+    /** 从当前 Activity 拉起 Intent(无 Activity 时用 Application + NEW_TASK);主线程执行。 */
+    private fun launchIntent(intent: Intent): Boolean {
+        return onMainSync {
+            runCatching {
+                val act = WeChatUiExt.currentActivity()
+                if (act != null) {
+                    act.startActivity(intent)
+                } else {
+                    val ctx = app() ?: return@onMainSync false
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    ctx.startActivity(intent)
+                }
+                true
+            }.getOrElse {
+                Logger.w("WeChatSystemExt: 拉起 Intent 失败: $it")
+                false
+            }
+        } ?: false
+    }
+
+    /**
+     * 在微信内启动任意 Activity(逃生舱):类名全名(同包内可只写
+     * 相对名由调用方自理,这里按全名 setClassName 到宿主包)。
+     * extras 可带 String/Number/Boolean。目标不存在/被拒返回 false。
+     */
+    fun startActivity(className: String, extras: Map<*, *>?): Boolean {
+        if (className.isBlank()) return false
+        val ctx = app() ?: return false
+        val intent = Intent().setClassName(ctx.packageName, className)
+        applyExtras(intent, extras)
+        return launchIntent(intent)
+    }
+
+    /** 发任意 Intent(逃生舱):action + 可选 data URI + extras,ACTION_VIEW 语义之外也放行。 */
+    fun sendIntent(action: String, data: String?, extras: Map<*, *>?): Boolean {
+        if (action.isBlank()) return false
+        val intent = Intent(action)
+        if (!data.isNullOrEmpty()) {
+            intent.setData(Uri.parse(data))
+        }
+        applyExtras(intent, extras)
+        return launchIntent(intent)
+    }
+
+    /** 打开任意 scheme 的链接(逃生舱版 openUrl:weixin://、tel:、geo: 等都放行)。 */
+    fun openScheme(uri: String): Boolean {
+        val u = uri.trim()
+        if (u.isEmpty() || !u.contains(":")) {
+            Logger.w("WeChatSystemExt: openScheme 不是合法 URI: $uri")
+            return false
+        }
+        return launchIntent(Intent(Intent.ACTION_VIEW, Uri.parse(u)))
+    }
+
     /** 切主线程同步执行并回传结果(已在主线程则直接跑;5 秒超时)。 */
     private fun <T> onMainSync(block: () -> T): T? {
         if (Looper.myLooper() == Looper.getMainLooper()) {

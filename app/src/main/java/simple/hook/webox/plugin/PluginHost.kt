@@ -15,6 +15,7 @@ import simple.hook.webox.core.MsgInfoModel
 import simple.hook.webox.core.Reflect
 import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.Targets
+import simple.hook.webox.core.WeChatEventExt
 import simple.hook.webox.core.WeChatRedPacket
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
@@ -170,6 +171,9 @@ object PluginHost {
         resolver = dexResolver
         // 注册 dex 桥:让补丁版 bsh 在 ART 上能定义脚本类(见 DexClassBridge)
         DexClassBridge.register()
+        // 系统事件监听(第十批:剪贴板/屏幕/网络/电量 → 插件回调);
+        // hostApp 未就绪时内部会延迟重试,不会硬崩
+        WeChatEventExt.install()
         // 收款消息分发(onRecvPayMsg):init 在 Targets 定位完成后才被
         // HookEntry 调用,此时 payMsgMethod 已就绪(挂载点同 WeKit
         // JavaScriptingHook:分发方法的 beforeHook)
@@ -468,6 +472,116 @@ object PluginHost {
                 )
             }
         }
+    }
+
+    // ---- 第十批:全局共享 KV / 插件间广播 / 系统事件分发 / 跨插件调用 ----
+
+    /**
+     * 全局共享 KV:所有插件共用一张表(进程内 ConcurrentHashMap),
+     * 给插件间传状态用;插件私有配置仍走各自的 PluginConfig。
+     * value 为 null 的 set 等价 remove(ConcurrentHashMap 不存 null)。
+     */
+    private val sharedKv = ConcurrentHashMap<String, Any>()
+
+    fun setSharedValue(key: String, value: Any?) {
+        if (value == null) sharedKv.remove(key) else sharedKv[key] = value
+    }
+
+    fun getSharedValue(key: String): Any? = sharedKv[key]
+
+    fun removeSharedValue(key: String): Any? = sharedKv.remove(key)
+
+    fun sharedKeys(): Set<String> = sharedKv.keys.toSet()
+
+    fun clearSharedValues() {
+        sharedKv.clear()
+    }
+
+    /** 插件间广播入口:除发送方外,所有已加载插件都会收到 onPluginBroadcast。 */
+    fun broadcastToPlugins(fromId: String, action: String, data: Any?) {
+        dispatchPluginBroadcast(fromId, action, data)
+    }
+
+    /** 分发 onPluginBroadcast(fromId, action, data);发送方不收自己的广播。 */
+    fun dispatchPluginBroadcast(fromId: String, action: String, data: Any?) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (loaded.entry.id == fromId) return@forEach
+            invokeCallback(
+                loaded, "onPluginBroadcast",
+                arrayOf(fromId, action, data),
+                arrayOf(String::class.java, String::class.java, Any::class.java)
+            )
+        }
+    }
+
+    /** 分发 onClipboardChange(text):剪贴板主剪辑变化(WeChatEventExt 触发)。 */
+    fun dispatchClipboardChange(text: String) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            invokeCallback(
+                loaded, "onClipboardChange",
+                arrayOf(text), arrayOf<Class<*>>(String::class.java)
+            )
+        }
+    }
+
+    /** 分发 onScreenOn():屏幕点亮。 */
+    fun dispatchScreenOn() {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            invokeCallback(loaded, "onScreenOn", emptyArray(), emptyArray())
+        }
+    }
+
+    /** 分发 onScreenOff():屏幕熄灭。 */
+    fun dispatchScreenOff() {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            invokeCallback(loaded, "onScreenOff", emptyArray(), emptyArray())
+        }
+    }
+
+    /** 分发 onNetworkChange(type):网络类型变化(wifi/mobile/none/other)。 */
+    fun dispatchNetworkChange(type: String) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            invokeCallback(
+                loaded, "onNetworkChange",
+                arrayOf(type), arrayOf<Class<*>>(String::class.java)
+            )
+        }
+    }
+
+    /** 分发 onBatteryChange(level, isCharging):电量百分比/充电态变化。 */
+    fun dispatchBatteryChange(level: Int, charging: Boolean) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            invokeCallback(
+                loaded, "onBatteryChange",
+                arrayOf(level, charging),
+                arrayOf(Integer.TYPE, java.lang.Boolean.TYPE)
+            )
+        }
+    }
+
+    /**
+     * 跨插件方法调用:在目标插件解释器里调用其全局方法并回传结果。
+     * 签名匹配先按全 Object 试(脚本无类型参数最常见),未命中再按
+     * 实参运行时类型试;目标未加载/方法不存在/执行失败返回 null
+     * (失败细节在 rawInvokeCallback 里已打日志)。走目标插件的
+     * dispatchLock,与它的事件分发串行。
+     */
+    fun callPluginMethod(pluginId: String, method: String, args: Array<Any?>): Any? {
+        val loaded = plugins[pluginId] ?: return null
+        val anyTypes: Array<Class<*>> = Array(args.size) { Any::class.java }
+        val first = invokeCallbackInternal(loaded, method, args, anyTypes)
+        if (first !== NOT_FOUND) return first
+        val realTypes: Array<Class<*>> =
+            args.map { it?.javaClass ?: Any::class.java }.toTypedArray()
+        if (realTypes.contentEquals(anyTypes)) return null
+        val second = invokeCallbackInternal(loaded, method, args, realTypes)
+        return if (second === NOT_FOUND) null else second
     }
 
     // ---- 聊天条目绑定回调分发(第七批聊天界面家族) ----
@@ -1201,6 +1315,136 @@ object PluginHost {
         readPluginFile(n) { return __webox.readPluginFile(n); }
         writePluginFile(n, t) { return __webox.writePluginFile(n, t); }
         isNightMode() { return __webox.isNightMode(); }
+        // 第十批:开放 SQL(只读逃生舱)/ 联系人扩展 / 消息只读查询 /
+        // 朋友圈扩展 / 会话状态 / 系统进程扩展 / Intent 逃生舱 /
+        // 纯工具箱 / 宿主协作(共享 KV、广播、跨插件调用)。
+        // 新回调(无转发,插件按需定义):onPluginBroadcast(fromId,
+        // action, data) / onClipboardChange(text) / onScreenOn() /
+        // onScreenOff() / onNetworkChange(type) /
+        // onBatteryChange(level, isCharging)。
+        querySql(s) { return __webox.querySql(s); }
+        querySql(s, a) { return __webox.querySql(s, a); }
+        querySnsSql(s) { return __webox.querySnsSql(s); }
+        querySnsSql(s, a) { return __webox.querySnsSql(s, a); }
+        contactExists(w) { return __webox.contactExists(w); }
+        getContactType(w) { return __webox.getContactType(w); }
+        isFriend(w) { return __webox.isFriend(w); }
+        isBlacklisted(w) { return __webox.isBlacklisted(w); }
+        getAlias(w) { return __webox.getAlias(w); }
+        getWxidByAlias(a) { return __webox.getWxidByAlias(a); }
+        getWxidByNickname(n) { return __webox.getWxidByNickname(n); }
+        getContactLabelNames(w) { return __webox.getContactLabelNames(w); }
+        getLabelMemberCount(i) { return __webox.getLabelMemberCount(i); }
+        getGroupCount() { return __webox.getGroupCount(); }
+        getOfficialCount() { return __webox.getOfficialCount(); }
+        getGroupOwner(r) { return __webox.getGroupOwner(r); }
+        isGroupOwner(r, w) { return __webox.isGroupOwner(r, w); }
+        getGroupsOfMember(w) { return __webox.getGroupsOfMember(w); }
+        getCommonGroups(w) { return __webox.getCommonGroups(w); }
+        getGroupMemberDisplayNames(r) { return __webox.getGroupMemberDisplayNames(r); }
+        searchGroups(k) { return __webox.searchGroups(k); }
+        getFriendRequestCount() { return __webox.getFriendRequestCount(); }
+        countMessages(t) { return __webox.countMessages(t); }
+        countAllMessages() { return __webox.countAllMessages(); }
+        countMessagesByType(t, ty) { return __webox.countMessagesByType(t, ty.intValue()); }
+        countMessagesToday() { return __webox.countMessagesToday(); }
+        searchMessages(k, n) { return __webox.searchMessages(k, n.intValue()); }
+        searchMessagesInTalker(t, k, n) { return __webox.searchMessagesInTalker(t, k, n.intValue()); }
+        getMessagesByType(t, ty, n) { return __webox.getMessagesByType(t, ty.intValue(), n.intValue()); }
+        getMessagesBetween(t, s, e, n) { return __webox.getMessagesBetween(t, s.longValue(), e.longValue(), n.intValue()); }
+        getLatestMessage(t) { return __webox.getLatestMessage(t); }
+        getMessagesAfter(t, m, n) { return __webox.getMessagesAfter(t, Long.parseLong(String.valueOf(m)), n.intValue()); }
+        getImageMessages(t, n) { return __webox.getImageMessages(t, n.intValue()); }
+        getVideoMessages(t, n) { return __webox.getVideoMessages(t, n.intValue()); }
+        getVoiceMessages(t, n) { return __webox.getVoiceMessages(t, n.intValue()); }
+        getSystemMessages(t, n) { return __webox.getSystemMessages(t, n.intValue()); }
+        getMsgImgPath(m) { return __webox.getMsgImgPath(Long.parseLong(String.valueOf(m))); }
+        getSnsListByUser(u, n) { return __webox.getSnsListByUser(u, n.intValue()); }
+        getSnsCount() { return __webox.getSnsCount(); }
+        getSnsCountByUser(u) { return __webox.getSnsCountByUser(u); }
+        getSnsCommentCount(m) { return __webox.getSnsCommentCount(Long.parseLong(String.valueOf(m))); }
+        getSnsComments(m, n) { return __webox.getSnsComments(Long.parseLong(String.valueOf(m)), n.intValue()); }
+        getSnsAuthorList(n) { return __webox.getSnsAuthorList(n.intValue()); }
+        getSnsSince(s, n) { return __webox.getSnsSince(s.longValue(), n.intValue()); }
+        getMuteUnreadTotal() { return __webox.getMuteUnreadTotal(); }
+        getUnreadConversationCount() { return __webox.getUnreadConversationCount(); }
+        getTotalConversationCount() { return __webox.getTotalConversationCount(); }
+        getAtMeConversationList() { return __webox.getAtMeConversationList(); }
+        getConversationLastTime(t) { return __webox.getConversationLastTime(t); }
+        getDndConversationList() { return __webox.getDndConversationList(); }
+        getScreenWidthPx() { return __webox.getScreenWidthPx(); }
+        getScreenHeightPx() { return __webox.getScreenHeightPx(); }
+        getScreenDensity() { return __webox.getScreenDensity(); }
+        getScreenDpi() { return __webox.getScreenDpi(); }
+        getLocaleLanguage() { return __webox.getLocaleLanguage(); }
+        getTimeZoneId() { return __webox.getTimeZoneId(); }
+        isPackageInstalled(p) { return __webox.isPackageInstalled(p); }
+        getWeChatVersionCode() { return __webox.getWeChatVersionCode(); }
+        getTotalMemoryBytes() { return __webox.getTotalMemoryBytes(); }
+        getAvailableMemoryBytes() { return __webox.getAvailableMemoryBytes(); }
+        getStorageTotalBytes() { return __webox.getStorageTotalBytes(); }
+        getStorageFreeBytes() { return __webox.getStorageFreeBytes(); }
+        getBatteryTemperature() { return __webox.getBatteryTemperature(); }
+        getBatteryVoltage() { return __webox.getBatteryVoltage(); }
+        getUptimeMillis() { return __webox.getUptimeMillis(); }
+        getProcessName() { return __webox.getProcessName(); }
+        isMainProcess() { return __webox.isMainProcess(); }
+        getMyPid() { return __webox.getMyPid(); }
+        startActivity(c) { return __webox.startActivity(c, null); }
+        startActivity(c, e) { return __webox.startActivity(c, e); }
+        sendIntent(a) { return __webox.sendIntent(a, null, null); }
+        sendIntent(a, d) { return __webox.sendIntent(a, d, null); }
+        sendIntent(a, d, e) { return __webox.sendIntent(a, d, e); }
+        openScheme(u) { return __webox.openScheme(u); }
+        fileMd5(p) { return __webox.fileMd5(p); }
+        fileSha1(p) { return __webox.fileSha1(p); }
+        fileSha256(p) { return __webox.fileSha256(p); }
+        textMd5(t) { return __webox.textMd5(t); }
+        textSha1(t) { return __webox.textSha1(t); }
+        textSha256(t) { return __webox.textSha256(t); }
+        base64Encode(t) { return __webox.base64Encode(t); }
+        base64Decode(t) { return __webox.base64Decode(t); }
+        base64EncodeFile(p) { return __webox.base64EncodeFile(p); }
+        urlEncode(t) { return __webox.urlEncode(t); }
+        urlDecode(t) { return __webox.urlDecode(t); }
+        zipFiles(l, p) { return __webox.zipFiles(l, p); }
+        unzipFile(z, d) { return __webox.unzipFile(z, d); }
+        getImageSize(p) { return __webox.getImageSize(p); }
+        compressImage(s, d, q) { return __webox.compressImage(s, d, q.intValue()); }
+        readTextFile(p) { return __webox.readTextFile(p); }
+        writeTextFile(p, t) { return __webox.writeTextFile(p, t); }
+        appendTextFile(p, t) { return __webox.appendTextFile(p, t); }
+        fileExists(p) { return __webox.fileExists(p); }
+        isFile(p) { return __webox.isFile(p); }
+        isDirectory(p) { return __webox.isDirectory(p); }
+        getFileSize(p) { return __webox.getFileSize(p); }
+        getFileLastModified(p) { return __webox.getFileLastModified(p); }
+        deleteFile(p) { return __webox.deleteFile(p); }
+        listDir(p) { return __webox.listDir(p); }
+        copyFile(s, d) { return __webox.copyFile(s, d); }
+        moveFile(s, d) { return __webox.moveFile(s, d); }
+        createDirs(p) { return __webox.createDirs(p); }
+        getFileName(p) { return __webox.getFileName(p); }
+        getFileExtension(p) { return __webox.getFileExtension(p); }
+        parseJson(t) { return __webox.parseJson(t); }
+        toJson(v) { return __webox.toJson(v); }
+        formatTime(ms) { return __webox.formatTime(Long.parseLong(String.valueOf(ms))); }
+        formatTime(ms, p) { return __webox.formatTime(Long.parseLong(String.valueOf(ms)), p); }
+        randomUUID() { return __webox.randomUUID(); }
+        getCurrentTimeMillis() { return __webox.getCurrentTimeMillis(); }
+        setSharedValue(k, v) { __webox.setSharedValue(k, v); }
+        getSharedValue(k) { return __webox.getSharedValue(k); }
+        removeSharedValue(k) { return __webox.removeSharedValue(k); }
+        getSharedKeys() { return __webox.getSharedKeys(); }
+        clearSharedValues() { __webox.clearSharedValues(); }
+        broadcastToPlugins(a, d) { __webox.broadcastToPlugins(a, d); }
+        callPluginMethod(i, m, a) { return __webox.callPluginMethod(i, m, a); }
+        unloadSelf() { return __webox.unloadSelf(); }
+        openPluginSettings() { return __webox.openPluginSettings(); }
+        getModuleVersion() { return __webox.getModuleVersion(); }
+        isChatroom(w) { return __webox.isChatroom(w); }
+        isOfficialAccount(w) { return __webox.isOfficialAccount(w); }
+        isSelfWxid(w) { return __webox.isSelfWxid(w); }
     """.trimIndent()
 }
 

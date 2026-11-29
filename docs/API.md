@@ -46,6 +46,11 @@ updateTime = 20261129
 | `onProfilePage(view)` | 「我」页根视图创建完成时(第九批 G) |
 | `onCreatePage()` / `buildPage(container)` | 插件整页界面(第九批 H):双模式分流见 §4 插件整页界面;面板里可调 `openMyPage()` 跳整页 |
 | `onCreateChatItemMenu(...)` / `onCreateConversationItemMenu(...)` / `onCreateHomePopMenu(...)` | 长按菜单注入,配合 `addChatItemMenuItem` 等 |
+| `onPluginBroadcast(fromId, action, data)` | 收到其他插件的广播(第十批,见 §4 宿主协作) |
+| `onClipboardChange(text)` | 剪贴板内容变化(第十批,系统事件) |
+| `onScreenOn()` / `onScreenOff()` | 屏幕点亮 / 熄灭(第十批) |
+| `onNetworkChange(type)` | 网络类型变化:"wifi"/"mobile"/"none"/"other"(第十批) |
+| `onBatteryChange(level, isCharging)` | 电量百分比或充电态变化(第十批) |
 
 ## 3. 配置存储
 
@@ -156,6 +161,115 @@ TimeLineObject 的 protobuf 字节,**不是 XML**,返回的是其 UTF-8
 `readPluginFile(name)` / `writePluginFile(name, text)`:读写插件
 **自己目录内**的文本文件(UTF-8);路径经宿主 canonical 越界校验,
 `../` 逃逸一律拒绝(读返回空串、写返回 false)。
+
+### 开放 SQL(第十批,只读逃生舱)
+
+`querySql(sql)` / `querySql(sql, argsList)`:在微信主库上直接跑
+只读查询,返回行列表(每行是列名→值的 Map,最多 1000 行)。
+`querySnsSql(...)`:同上,查朋友圈独立库(SNS 连接未捕获时返回
+空列表)。硬校验:只许 `SELECT`/`WITH` 开头、禁分号多语句、禁
+INSERT/UPDATE/DELETE/DROP/PRAGMA 等写与管理关键字;参数走
+`?` 占位符绑定(argsList 逐项 toString),别拼字符串。主打开放性:
+宿主没封装成 API 的表/列组合都能自己查。
+
+### 联系人扩展(第十批,只读)
+
+`contactExists(wxid)` `getContactType(wxid)`(rcontact.type 原值,
+查不到 -1) `isFriend(wxid)` `isBlacklisted(wxid)` `getAlias(wxid)`
+(对方微信号) `getWxidByAlias(alias)` `getWxidByNickname(nickname)`
+`getContactLabelNames(wxid)`(标签名列表) `getLabelMemberCount(labelId)`
+`getGroupCount()` `getOfficialCount()` `getGroupOwner(roomId)`
+`isGroupOwner(roomId, wxid)` `getGroupsOfMember(wxid)`(对方所在群 id 列表)
+`getCommonGroups(wxid)`(与对方的共同群) `getGroupMemberDisplayNames(roomId)`
+(wxid→群内显示名 Map) `searchGroups(keyword)`(GroupInfo 列表)
+`getFriendRequestCount()`(新朋友待处理数)
+
+### 消息只读查询(第十批)
+
+`countMessages(talker)` `countAllMessages()`(整表计数,大库慢)
+`countMessagesByType(talker, type)` `countMessagesToday()`
+`searchMessages(keyword, limit)`(全局) `searchMessagesInTalker(talker, keyword, limit)`
+`getMessagesByType(talker, type, limit)` `getMessagesBetween(talker, startMs, endMs, limit)`
+(毫秒时间段,端点 <=0 不限) `getLatestMessage(talker)`
+`getMessagesAfter(talker, msgId, limit)`(增量拉取,正序)
+`getImageMessages` / `getVideoMessages` / `getVoiceMessages` /
+`getSystemMessages(talker, limit)`(type 分别为 3/43/34/10000)
+`getMsgImgPath(msgId)`(图片/视频消息的本地文件相对路径)。
+返回值均为 MsgInfoBean(列表),口径同 `queryHistoryMsg`。
+
+### 朋友圈扩展(第十批,只读,SNS 独立库)
+
+`getSnsListByUser(userName, limit)` `getSnsCount()` `getSnsCountByUser(userName)`
+`getSnsCommentCount(snsId)` `getSnsComments(snsId, limit)`(Map 列表)
+`getSnsAuthorList(limit)`(发过朋友圈的作者 userName 列表)
+`getSnsSince(sinceSec, limit)`(某秒级时间戳之后的朋友圈)。
+SNS 库的前置条件同第九批:getSnsList 一节的说明。
+
+### 会话状态扩展(第十批,只读)
+
+`getMuteUnreadTotal()`(免打扰会话的未读总数) `getUnreadConversationCount()`
+(有未读的会话数) `getTotalConversationCount()` `getAtMeConversationList()`
+(有 @我 的会话 talker 列表) `getConversationLastTime(talker)`
+(最后消息时间,毫秒) `getDndConversationList()`(免打扰会话列表)
+
+### 系统 / 进程扩展 + Intent 逃生舱(第十批)
+
+`getScreenWidthPx()` `getScreenHeightPx()` `getScreenDensity()`
+`getScreenDpi()` `getLocaleLanguage()`(如 zh-CN) `getTimeZoneId()`
+`isPackageInstalled(pkg)` `getWeChatVersionCode()`
+`getTotalMemoryBytes()` `getAvailableMemoryBytes()`
+`getStorageTotalBytes()` `getStorageFreeBytes()`(微信 data 分区)
+`getBatteryTemperature()`(℃) `getBatteryVoltage()`(mV)
+`getUptimeMillis()`(开机至今毫秒) `getProcessName()` `isMainProcess()`
+`getMyPid()` `getModuleVersion()`(模块版本,当前 "1.0.0")
+逃生舱:`startActivity(className)` / `startActivity(className, extrasMap)`
+按全类名在微信内启动任意 Activity;`sendIntent(action)` /
+`sendIntent(action, dataUri)` / `sendIntent(action, dataUri, extrasMap)`
+发任意 Intent;`openScheme(uri)` 打开任意 scheme(weixin://、tel:、
+geo: 等,比 openUrl 放行范围更大)。目标不存在/被拒返回 false。
+
+### 工具箱(第十批,纯本地工具)
+
+哈希:`fileMd5` `fileSha1` `fileSha256` `textMd5` `textSha1` `textSha256`
+(小写 hex)。编解码:`base64Encode` `base64Decode` `base64EncodeFile`
+(>32MB 拒绝) `urlEncode` `urlDecode`。压缩包:`zipFiles(pathList, zipPath)`
+(条目名只取文件名) `unzipFile(zipPath, destDir)`(带 zip-slip 越界
+校验,越界条目整体拒绝)。图片:`getImageSize(path)` 返回
+{width, height} Map(只解码边界) `compressImage(src, dst, quality)`
+(转 JPEG)。文件 IO:`readTextFile` `writeTextFile` `appendTextFile`
+`fileExists` `isFile` `isDirectory` `getFileSize`(非文件 -1)
+`getFileLastModified` `deleteFile` `listDir`(条目名列表) `copyFile`
+`moveFile` `createDirs` `getFileName` `getFileExtension`——任意路径
+可用(不像 readPluginFile 限自己目录),自己把关别误删微信数据。
+JSON:`parseJson(text)`(对象→Map,嵌套递归,失败空 Map) `toJson(value)`
+(Map/List/标量→JSON 文本)。时间杂项:`formatTime(millis)` /
+`formatTime(millis, pattern)`(SimpleDateFormat) `randomUUID()`
+`getCurrentTimeMillis()`。
+
+### 宿主协作(第十批)
+
+共享 KV(全体插件共用一张进程内表,传状态用;私有配置仍走
+getString/putString):`setSharedValue(key, value)`(value 为 null
+即删除) `getSharedValue(key)` `removeSharedValue(key)`
+`getSharedKeys()` `clearSharedValues()`。
+插件间广播:`broadcastToPlugins(action, data)`——除自己外所有
+已加载插件收到 `onPluginBroadcast(fromId, action, data)` 回调。
+跨插件调用:`callPluginMethod(pluginId, "方法名", args)`,args 可传
+List/数组/单值/null,返回目标方法的返回值;目标未加载/方法不
+存在返回 null。注意它走目标插件的分发锁,别在自己的分发回调里
+绕圈互调(会串行阻塞)。
+自管理:`unloadSelf()` 卸载自己;`openPluginSettings()` 打开自己
+的设置(等价管理页点本插件「设置」,双模式分流同 §4 整页界面)。
+身份判断(纯计算):`isChatroom(wxid)` `isOfficialAccount(wxid)`
+`isSelfWxid(wxid)`。
+系统事件回调(宿主监听后分发,插件按需定义,见 §2 回调表):
+`onClipboardChange` / `onScreenOn` / `onScreenOff` /
+`onNetworkChange` / `onBatteryChange`——网络与电量做了去重,
+值不变不重复触发。
+
+> 第十批合计新增 **120** 个桥函数(ApiBridge public 函数口径,
+> 含 querySql/formatTime 等同名重载;PRELUDE 均有同名包装)。
+> 桥函数总数由 212 增至 332。
 
 ### 未落地(第九批评估后跳过,不硬凑)
 

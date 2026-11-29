@@ -950,6 +950,320 @@ object WeChatContacts {
         }
     }
 
+    // ===== 第十批:联系人/群只读扩展(判定/反查/计数/群成员全量) =====
+
+    /** 查联系人单列整数(type/verifyFlag 等状态列共用);查不到/失败返回 null。 */
+    private fun queryContactInt(wxid: String, column: String, what: String): Int? {
+        if (wxid.isEmpty()) return null
+        val sql = "SELECT $column FROM rcontact WHERE username = ?"
+        return try {
+            timedQuery(what, sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c -> if (!c.moveToFirst()) null else c.getInt(0) }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: $what 查询失败 wxid=$wxid: ${DbCapture.describe(e)}")
+            null
+        }
+    }
+
+    /** 联系人行是否存在(rcontact 有行即 true,含公众号/群/陌生人行)。 */
+    fun contactExists(wxid: String): Boolean {
+        if (wxid.isEmpty()) return false
+        val sql = "SELECT 1 FROM rcontact WHERE username = ? LIMIT 1"
+        return try {
+            timedQuery("contactExists", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c -> c.moveToFirst() }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: contactExists 查询失败 wxid=$wxid: ${DbCapture.describe(e)}")
+            false
+        }
+    }
+
+    /** 联系人原始 type 位掩码(判定好友/黑名单/免打扰删除等状态位的原始数据);查不到返回 -1。 */
+    fun getContactType(wxid: String): Int = queryContactInt(wxid, "type", "getContactType") ?: -1
+
+    /**
+     * 是否真好友:行存在且命中好友口径(verifyFlag=0、type 含好友位 1、
+     * 不含黑名单位 8 与删除位 32、有 encryptUsername 或本人)——与
+     * [getFriendList] 的过滤条件同源,只是落到单个 wxid 上。
+     */
+    fun isFriend(wxid: String): Boolean {
+        if (wxid.isEmpty()) return false
+        val sql = """
+            SELECT 1 FROM rcontact r
+            WHERE r.username = ?
+              AND (r.encryptUsername != '' OR r.username = (SELECT value FROM userinfo WHERE id = 2))
+              AND r.verifyFlag = 0
+              AND (r.type & 1) != 0 AND (r.type & 8) = 0 AND (r.type & 32) = 0
+              AND r.username NOT LIKE '%@chatroom' AND r.username NOT LIKE '%@im.chatroom'
+            LIMIT 1
+        """.trimIndent()
+        return try {
+            timedQuery("isFriend", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                cursor.use { c -> c.moveToFirst() }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: isFriend 查询失败 wxid=$wxid: ${DbCapture.describe(e)}")
+            false
+        }
+    }
+
+    /** 是否在黑名单:type 含黑名单位(8)即 true(口径同 [getBlackList])。 */
+    fun isBlacklisted(wxid: String): Boolean {
+        val type = getContactType(wxid)
+        return type >= 0 && (type and 8) != 0
+    }
+
+    /** 取微信号(rcontact.alias);没设微信号/查不到返回空串。 */
+    fun getAlias(wxid: String): String {
+        if (wxid.isEmpty()) return ""
+        return querySingleColumn("SELECT alias FROM rcontact WHERE username = ?", wxid) ?: ""
+    }
+
+    /** 按微信号反查 wxid(rcontact.alias 精确匹配);查不到返回空串。 */
+    fun getWxidByAlias(alias: String): String {
+        if (alias.isEmpty()) return ""
+        return querySingleColumn("SELECT username FROM rcontact WHERE alias = ?", alias) ?: ""
+    }
+
+    /** 按昵称反查 wxid(rcontact.nickname 精确匹配,多命中取首行);查不到返回空串。 */
+    fun getWxidByNickname(nickname: String): String {
+        if (nickname.isEmpty()) return ""
+        return querySingleColumn(
+            "SELECT username FROM rcontact WHERE nickname = ?", nickname
+        ) ?: ""
+    }
+
+    /** 某联系人的标签名列表:contactLabelIds(逗号分隔)→ ContactLabel 名映射,保序去空。 */
+    fun getContactLabelNames(wxid: String): List<String> {
+        if (wxid.isEmpty()) return emptyList()
+        val idsRaw = querySingleColumn(
+            "SELECT contactLabelIds FROM rcontact WHERE username = ?", wxid
+        ) ?: return emptyList()
+        val ids = idsRaw.split(",").mapNotNull { it.trim().toIntOrNull() }
+        if (ids.isEmpty()) return emptyList()
+        val nameById = getContactLabelList().associate { it.getLabelID() to it.getLabelName() }
+        return ids.mapNotNull { nameById[it] }
+    }
+
+    /** 某标签下的联系人数(计数版 [getContactByLabelId],不拉行)。 */
+    fun getLabelMemberCount(labelId: String): Int {
+        val id = labelId.trim().toIntOrNull() ?: run {
+            Logger.w("WeChatContacts: getLabelMemberCount 标签 ID 非数字: $labelId")
+            return 0
+        }
+        val sql = "SELECT COUNT(*) FROM rcontact WHERE ',' || contactLabelIds || ',' LIKE ?"
+        return try {
+            timedQuery("getLabelMemberCount", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf("%,$id,%"))
+                cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getLabelMemberCount 查询失败 labelId=$labelId: " +
+                    DbCapture.describe(e)
+            )
+            0
+        }
+    }
+
+    /** 群聊总数(rcontact 中 %@chatroom 行计数,口径同 [getGroupList])。 */
+    fun getGroupCount(): Int = countContactsWhere("r.username LIKE '%@chatroom'", "getGroupCount")
+
+    /** 公众号总数(rcontact 中 gh_% 行计数,口径同 [getOfficialList])。 */
+    fun getOfficialCount(): Int = countContactsWhere("r.username LIKE 'gh_%'", "getOfficialCount")
+
+    private fun countContactsWhere(where: String, what: String): Int {
+        val sql = "SELECT COUNT(*) FROM rcontact r WHERE $where"
+        return try {
+            timedQuery(what, sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: $what 查询失败: ${DbCapture.describe(e)}")
+            0
+        }
+    }
+
+    /** 群主 wxid(chatroom.roomowner 列,口径同 [getChatroomInfo]);查不到返回空串。 */
+    fun getGroupOwner(roomId: String): String {
+        if (roomId.isEmpty()) return ""
+        return querySingleColumn(
+            "SELECT roomowner FROM chatroom WHERE chatroomname = ?", roomId
+        ) ?: ""
+    }
+
+    /** 是否群主(wxid == chatroom.roomowner)。 */
+    fun isGroupOwner(roomId: String, wxid: String): Boolean =
+        wxid.isNotEmpty() && getGroupOwner(roomId) == wxid
+
+    /**
+     * 某成员所在全部群的 roomId 列表:chatroom.memberlist 是 ';' 分隔
+     * 的 wxid 串,用 instr 在补齐分隔符的串里找 ';wxid;',避开 LIKE
+     * 的下划线通配误伤(wxid 里带下划线)。
+     */
+    fun getGroupsOfMember(wxid: String): List<String> {
+        if (wxid.isEmpty()) return emptyList()
+        val sql = "SELECT chatroomname FROM chatroom " +
+            "WHERE instr(';' || memberlist || ';', ';' || ? || ';') > 0"
+        return try {
+            timedQuery("getGroupsOfMember", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid))
+                val out = ArrayList<String>()
+                cursor.use { c -> while (c.moveToNext()) out.add(c.str(0)) }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getGroupsOfMember 查询失败 wxid=$wxid: ${DbCapture.describe(e)}"
+            )
+            emptyList()
+        }
+    }
+
+    /** 与我共同的群:成员列表同时含对方 wxid 与本人 wxid 的群([getGroupsOfMember] 的交集版)。 */
+    fun getCommonGroups(wxid: String): List<String> {
+        val self = SelfInfo.wxId
+        if (wxid.isEmpty() || self.isEmpty()) return emptyList()
+        val sql = "SELECT chatroomname FROM chatroom " +
+            "WHERE instr(';' || memberlist || ';', ';' || ? || ';') > 0 " +
+            "AND instr(';' || memberlist || ';', ';' || ? || ';') > 0"
+        return try {
+            timedQuery("getCommonGroups", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(wxid, self))
+                val out = ArrayList<String>()
+                cursor.use { c -> while (c.moveToNext()) out.add(c.str(0)) }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getCommonGroups 查询失败 wxid=$wxid: ${DbCapture.describe(e)}"
+            )
+            emptyList()
+        }
+    }
+
+    /**
+     * 群成员群昵称全量表:解析 chatroom.roomdata protobuf(字段口径同
+     * [getDisplayName] 双参版的单成员解析:成员 field1=wxid /
+     * field2=群内显示名),返回 wxid → 群昵称(只含设了群昵称的成员)。
+     */
+    fun getGroupMemberDisplayNames(roomId: String): Map<String, String> {
+        if (roomId.isEmpty()) return emptyMap()
+        val sql = "SELECT roomdata FROM chatroom WHERE chatroomname = ?"
+        return try {
+            timedQuery("getGroupMemberDisplayNames", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(roomId))
+                cursor.use { c ->
+                    if (!c.moveToFirst()) {
+                        emptyMap()
+                    } else {
+                        val blob = runCatching { c.getBlob(0) }.getOrNull()
+                        if (blob == null) emptyMap() else parseRoomDataAllDisplayNames(blob)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getGroupMemberDisplayNames 查询失败 roomId=$roomId: " +
+                    DbCapture.describe(e)
+            )
+            emptyMap()
+        }
+    }
+
+    /** roomdata protobuf 全量遍历:收集每个成员的 (wxid, 群昵称)。 */
+    private fun parseRoomDataAllDisplayNames(data: ByteArray): Map<String, String> {
+        return runCatching {
+            val out = LinkedHashMap<String, String>()
+            val top = ProtoReader(data)
+            while (top.hasNext()) {
+                val (field, wire, len) = top.nextTag() ?: break
+                if (field == 1 && wire == 2) {
+                    val member = ProtoReader(top.readBytes(len))
+                    var wxid = ""
+                    var display = ""
+                    while (member.hasNext()) {
+                        val (mf, mw, ml) = member.nextTag() ?: break
+                        when {
+                            mf == 1 && mw == 2 -> wxid = member.readString(ml)
+                            mf == 2 && mw == 2 -> display = member.readString(ml)
+                            else -> member.skip(mw, ml)
+                        }
+                    }
+                    if (wxid.isNotEmpty() && display.isNotEmpty()) out[wxid] = display
+                } else {
+                    top.skip(wire, len)
+                }
+            }
+            out
+        }.getOrElse {
+            Logger.w("WeChatContacts: roomdata 全量解析失败: $it")
+            emptyMap()
+        }
+    }
+
+    /** 按关键词模糊查群(群名 / roomId 任一包含即命中),返回形状同 [getGroupList]。 */
+    fun searchGroups(keyword: String): List<GroupInfo> {
+        val kw = keyword.trim()
+        if (kw.isEmpty()) return emptyList()
+        val sql = """
+            SELECT r.username AS username, r.nickname AS nickname,
+                   IFNULL(cr.memberCount, 0) AS memberCount
+            FROM rcontact r
+            LEFT JOIN chatroom cr ON r.username = cr.chatroomname
+            WHERE r.username LIKE '%@chatroom'
+              AND (r.nickname LIKE '%' || ? || '%' OR r.username LIKE '%' || ? || '%')
+        """.trimIndent()
+        return try {
+            timedQuery("searchGroups", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(kw, kw))
+                val out = ArrayList<GroupInfo>()
+                cursor.use { c ->
+                    val iUser = c.getColumnIndex("username")
+                    val iNick = c.getColumnIndex("nickname")
+                    val iCount = c.getColumnIndex("memberCount")
+                    check(iUser >= 0) { "群搜索查询结果缺 username 列" }
+                    while (c.moveToNext()) {
+                        out.add(
+                            GroupInfo(
+                                roomId = c.str(iUser),
+                                name = c.str(iNick),
+                                avatarUrl = "",
+                                memberCount = if (iCount >= 0) c.getInt(iCount) else 0
+                            )
+                        )
+                    }
+                }
+                out
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContacts: searchGroups 查询失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }
+    }
+
+    /** 收到的好友申请总数(fmessage_msginfo isSend=0 计数,口径同 [getNewFriendList])。 */
+    fun getFriendRequestCount(): Int {
+        val sql = "SELECT COUNT(*) FROM fmessage_msginfo WHERE isSend = 0"
+        return try {
+            timedQuery("getFriendRequestCount", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContacts: getFriendRequestCount 查询失败: ${DbCapture.describe(e)}"
+            )
+            0
+        }
+    }
+
     /** 从 XML 里取属性或标签值(同 DbCapture 的好友申请解析口径)。 */
     private fun xmlAttrOrTag(xml: String, name: String): String {
         Regex("$name\\s*=\\s*\"([^\"]*)\"").find(xml)?.let { return it.groupValues[1] }

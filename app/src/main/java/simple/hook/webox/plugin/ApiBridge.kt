@@ -23,7 +23,10 @@ import simple.hook.webox.core.Reflect
 import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.WeChatContacts
 import simple.hook.webox.core.WeChatConversationState
+import simple.hook.webox.core.WeChatMsgQuery
+import simple.hook.webox.core.WeChatOpenDb
 import simple.hook.webox.core.WeChatRedPacket
+import simple.hook.webox.core.WeChatToolExt
 import simple.hook.webox.core.WeChatSnsQuery
 import simple.hook.webox.core.WeChatSystemExt
 import simple.hook.webox.core.WeChatExtraSender
@@ -1758,4 +1761,359 @@ class ApiBridge(
         if (target == null) return
         Reflect.setField(target, name, value)
     }
+
+    // ===== 第十批:开放 SQL(只读逃生舱,校验在 WeChatOpenDb) =====
+
+    /** 脚本传来的参数(List/数组/单值)→ 字符串数组,给 SQL 占位符绑定用。 */
+    private fun toStringArray(args: Any?): Array<String> = when (args) {
+        null -> emptyArray()
+        is Array<*> -> Array(args.size) { args[it]?.toString() ?: "" }
+        is List<*> -> Array(args.size) { args[it]?.toString() ?: "" }
+        else -> arrayOf(args.toString())
+    }
+
+    /** 脚本传来的集合(List/数组/单值)→ 字符串列表。 */
+    private fun toStringList(v: Any?): List<String> = when (v) {
+        null -> emptyList()
+        is Array<*> -> v.map { it?.toString() ?: "" }
+        is List<*> -> v.map { it?.toString() ?: "" }
+        else -> listOf(v.toString())
+    }
+
+    fun querySql(sql: String): List<Map<String, Any?>> =
+        WeChatOpenDb.queryMain(sql, emptyArray())
+
+    fun querySql(sql: String, args: Any?): List<Map<String, Any?>> =
+        WeChatOpenDb.queryMain(sql, toStringArray(args))
+
+    fun querySnsSql(sql: String): List<Map<String, Any?>> =
+        WeChatOpenDb.querySns(sql, emptyArray())
+
+    fun querySnsSql(sql: String, args: Any?): List<Map<String, Any?>> =
+        WeChatOpenDb.querySns(sql, toStringArray(args))
+
+    // ===== 第十批:联系人扩展(只读查询,走 DbCapture) =====
+
+    fun contactExists(wxid: String): Boolean = WeChatContacts.contactExists(wxid)
+
+    fun getContactType(wxid: String): Int = WeChatContacts.getContactType(wxid)
+
+    fun isFriend(wxid: String): Boolean = WeChatContacts.isFriend(wxid)
+
+    fun isBlacklisted(wxid: String): Boolean = WeChatContacts.isBlacklisted(wxid)
+
+    fun getAlias(wxid: String): String = WeChatContacts.getAlias(wxid)
+
+    fun getWxidByAlias(alias: String): String = WeChatContacts.getWxidByAlias(alias)
+
+    fun getWxidByNickname(nickname: String): String =
+        WeChatContacts.getWxidByNickname(nickname)
+
+    fun getContactLabelNames(wxid: String): List<String> =
+        WeChatContacts.getContactLabelNames(wxid)
+
+    fun getLabelMemberCount(labelId: String): Int =
+        WeChatContacts.getLabelMemberCount(labelId)
+
+    fun getGroupCount(): Int = WeChatContacts.getGroupCount()
+
+    fun getOfficialCount(): Int = WeChatContacts.getOfficialCount()
+
+    fun getGroupOwner(roomId: String): String = WeChatContacts.getGroupOwner(roomId)
+
+    fun isGroupOwner(roomId: String, wxid: String): Boolean =
+        WeChatContacts.isGroupOwner(roomId, wxid)
+
+    fun getGroupsOfMember(wxid: String): List<String> =
+        WeChatContacts.getGroupsOfMember(wxid)
+
+    fun getCommonGroups(wxid: String): List<String> =
+        WeChatContacts.getCommonGroups(wxid)
+
+    fun getGroupMemberDisplayNames(roomId: String): Map<String, String> =
+        WeChatContacts.getGroupMemberDisplayNames(roomId)
+
+    fun searchGroups(keyword: String): List<GroupInfo> =
+        WeChatContacts.searchGroups(keyword)
+
+    fun getFriendRequestCount(): Int = WeChatContacts.getFriendRequestCount()
+
+    // ===== 第十批:消息只读查询(message 表,走 DbCapture) =====
+
+    fun countMessages(talker: String): Int = WeChatMsgQuery.countMessages(talker)
+
+    fun countAllMessages(): Int = WeChatMsgQuery.countAllMessages()
+
+    fun countMessagesByType(talker: String, type: Int): Int =
+        WeChatMsgQuery.countMessagesByType(talker, type)
+
+    fun countMessagesToday(): Int = WeChatMsgQuery.countMessagesToday()
+
+    fun searchMessages(keyword: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.searchMessages(keyword, limit)
+
+    fun searchMessagesInTalker(
+        talker: String,
+        keyword: String,
+        limit: Int
+    ): List<MsgInfoBean> = WeChatMsgQuery.searchMessagesInTalker(talker, keyword, limit)
+
+    fun getMessagesByType(talker: String, type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.getMessagesByType(talker, type, limit)
+
+    fun getMessagesBetween(
+        talker: String,
+        startMs: Long,
+        endMs: Long,
+        limit: Int
+    ): List<MsgInfoBean> = WeChatMsgQuery.getMessagesBetween(talker, startMs, endMs, limit)
+
+    fun getLatestMessage(talker: String): MsgInfoBean? =
+        WeChatMsgQuery.getLatestMessage(talker)
+
+    fun getMessagesAfter(talker: String, msgId: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.getMessagesAfter(talker, msgId, limit)
+
+    fun getImageMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.getImageMessages(talker, limit)
+
+    fun getVideoMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.getVideoMessages(talker, limit)
+
+    fun getVoiceMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.getVoiceMessages(talker, limit)
+
+    fun getSystemMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgQuery.getSystemMessages(talker, limit)
+
+    fun getMsgImgPath(msgId: Long): String = WeChatMsgQuery.getMsgImgPath(msgId)
+
+    // ===== 第十批:朋友圈扩展(SNS 独立库只读查询) =====
+
+    fun getSnsListByUser(userName: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsQuery.getSnsListByUser(userName, limit)
+
+    fun getSnsCount(): Int = WeChatSnsQuery.getSnsCount()
+
+    fun getSnsCountByUser(userName: String): Int =
+        WeChatSnsQuery.getSnsCountByUser(userName)
+
+    fun getSnsCommentCount(snsId: Long): Int = WeChatSnsQuery.getSnsCommentCount(snsId)
+
+    fun getSnsComments(snsId: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsQuery.getSnsComments(snsId, limit)
+
+    fun getSnsAuthorList(limit: Int): List<String> =
+        WeChatSnsQuery.getSnsAuthorList(limit)
+
+    fun getSnsSince(sinceSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsQuery.getSnsSince(sinceSec, limit)
+
+    // ===== 第十批:会话状态扩展(只读) =====
+
+    fun getMuteUnreadTotal(): Int = WeChatConversationState.getMuteUnreadTotal()
+
+    fun getUnreadConversationCount(): Int =
+        WeChatConversationState.getUnreadConversationCount()
+
+    fun getTotalConversationCount(): Int =
+        WeChatConversationState.getTotalConversationCount()
+
+    fun getAtMeConversationList(): List<String> =
+        WeChatConversationState.getAtMeConversationList()
+
+    fun getConversationLastTime(talker: String): Long =
+        WeChatConversationState.getConversationLastTime(talker)
+
+    fun getDndConversationList(): List<String> =
+        WeChatConversationState.getDndConversationList()
+
+    // ===== 第十批:系统/进程扩展 + Intent 逃生舱 =====
+
+    fun getScreenWidthPx(): Int = WeChatSystemExt.getScreenWidthPx()
+
+    fun getScreenHeightPx(): Int = WeChatSystemExt.getScreenHeightPx()
+
+    fun getScreenDensity(): Float = WeChatSystemExt.getScreenDensity()
+
+    fun getScreenDpi(): Int = WeChatSystemExt.getScreenDpi()
+
+    fun getLocaleLanguage(): String = WeChatSystemExt.getLocaleLanguage()
+
+    fun getTimeZoneId(): String = WeChatSystemExt.getTimeZoneId()
+
+    fun isPackageInstalled(pkg: String): Boolean =
+        WeChatSystemExt.isPackageInstalled(pkg)
+
+    fun getWeChatVersionCode(): Int = WeChatSystemExt.getWeChatVersionCode()
+
+    fun getTotalMemoryBytes(): Long = WeChatSystemExt.getTotalMemoryBytes()
+
+    fun getAvailableMemoryBytes(): Long = WeChatSystemExt.getAvailableMemoryBytes()
+
+    fun getStorageTotalBytes(): Long = WeChatSystemExt.getStorageTotalBytes()
+
+    fun getStorageFreeBytes(): Long = WeChatSystemExt.getStorageFreeBytes()
+
+    fun getBatteryTemperature(): Float = WeChatSystemExt.getBatteryTemperature()
+
+    fun getBatteryVoltage(): Int = WeChatSystemExt.getBatteryVoltage()
+
+    fun getUptimeMillis(): Long = WeChatSystemExt.getUptimeMillis()
+
+    fun getProcessName(): String = WeChatSystemExt.getProcessName()
+
+    fun isMainProcess(): Boolean = WeChatSystemExt.isMainProcess()
+
+    fun getMyPid(): Int = WeChatSystemExt.getMyPid()
+
+    /** 逃生舱:按类名在微信内启动任意 Activity(extras 走 Map 归一灌入)。 */
+    fun startActivity(className: String, extras: Map<*, *>?): Boolean =
+        WeChatSystemExt.startActivity(className, extras)
+
+    /** 逃生舱:发任意 action 的 Intent(data 为 URI 字符串,可空)。 */
+    fun sendIntent(action: String, data: String?, extras: Map<*, *>?): Boolean =
+        WeChatSystemExt.sendIntent(action, data, extras)
+
+    /** 逃生舱:打开任意 scheme(weixin:// / tel: / geo: 等)。 */
+    fun openScheme(uri: String): Boolean = WeChatSystemExt.openScheme(uri)
+
+    // ===== 第十批:纯工具箱(哈希/编解码/zip/图片/文件/JSON/时间) =====
+
+    fun fileMd5(path: String): String = WeChatToolExt.fileMd5(path)
+
+    fun fileSha1(path: String): String = WeChatToolExt.fileSha1(path)
+
+    fun fileSha256(path: String): String = WeChatToolExt.fileSha256(path)
+
+    fun textMd5(text: String): String = WeChatToolExt.textMd5(text)
+
+    fun textSha1(text: String): String = WeChatToolExt.textSha1(text)
+
+    fun textSha256(text: String): String = WeChatToolExt.textSha256(text)
+
+    fun base64Encode(text: String): String = WeChatToolExt.base64Encode(text)
+
+    fun base64Decode(text: String): String = WeChatToolExt.base64Decode(text)
+
+    fun base64EncodeFile(path: String): String = WeChatToolExt.base64EncodeFile(path)
+
+    fun urlEncode(text: String): String = WeChatToolExt.urlEncode(text)
+
+    fun urlDecode(text: String): String = WeChatToolExt.urlDecode(text)
+
+    fun zipFiles(paths: Any?, zipPath: String): Boolean =
+        WeChatToolExt.zipFiles(toStringList(paths), zipPath)
+
+    fun unzipFile(zipPath: String, destDir: String): Boolean =
+        WeChatToolExt.unzipFile(zipPath, destDir)
+
+    fun getImageSize(path: String): Map<String, Any?> =
+        WeChatToolExt.getImageSize(path)
+
+    fun compressImage(srcPath: String, dstPath: String, quality: Int): Boolean =
+        WeChatToolExt.compressImage(srcPath, dstPath, quality)
+
+    fun readTextFile(path: String): String = WeChatToolExt.readTextFile(path)
+
+    fun writeTextFile(path: String, text: String): Boolean =
+        WeChatToolExt.writeTextFile(path, text)
+
+    fun appendTextFile(path: String, text: String): Boolean =
+        WeChatToolExt.appendTextFile(path, text)
+
+    fun fileExists(path: String): Boolean = WeChatToolExt.fileExists(path)
+
+    fun isFile(path: String): Boolean = WeChatToolExt.isFile(path)
+
+    fun isDirectory(path: String): Boolean = WeChatToolExt.isDirectory(path)
+
+    fun getFileSize(path: String): Long = WeChatToolExt.getFileSize(path)
+
+    fun getFileLastModified(path: String): Long =
+        WeChatToolExt.getFileLastModified(path)
+
+    fun deleteFile(path: String): Boolean = WeChatToolExt.deleteFile(path)
+
+    fun listDir(path: String): List<String> = WeChatToolExt.listDir(path)
+
+    fun copyFile(srcPath: String, dstPath: String): Boolean =
+        WeChatToolExt.copyFile(srcPath, dstPath)
+
+    fun moveFile(srcPath: String, dstPath: String): Boolean =
+        WeChatToolExt.moveFile(srcPath, dstPath)
+
+    fun createDirs(path: String): Boolean = WeChatToolExt.createDirs(path)
+
+    fun getFileName(path: String): String = WeChatToolExt.getFileName(path)
+
+    fun getFileExtension(path: String): String = WeChatToolExt.getFileExtension(path)
+
+    fun parseJson(text: String): Map<String, Any?> = WeChatToolExt.parseJson(text)
+
+    fun toJson(value: Any?): String = WeChatToolExt.toJsonText(value)
+
+    fun formatTime(millis: Long): String =
+        WeChatToolExt.formatTime(millis, "yyyy-MM-dd HH:mm:ss")
+
+    fun formatTime(millis: Long, pattern: String): String =
+        WeChatToolExt.formatTime(millis, pattern)
+
+    fun randomUUID(): String = WeChatToolExt.randomUUID()
+
+    fun getCurrentTimeMillis(): Long = WeChatToolExt.currentTimeMillis()
+
+    // ===== 第十批:宿主协作(共享 KV / 广播 / 跨插件调用 / 自管理) =====
+
+    /** 全局共享 KV 写入(所有插件可见;value 为 null 等价删除)。 */
+    fun setSharedValue(key: String, value: Any?) =
+        PluginHost.setSharedValue(key, value)
+
+    fun getSharedValue(key: String): Any? = PluginHost.getSharedValue(key)
+
+    fun removeSharedValue(key: String): Any? = PluginHost.removeSharedValue(key)
+
+    fun getSharedKeys(): Set<String> = PluginHost.sharedKeys()
+
+    fun clearSharedValues() = PluginHost.clearSharedValues()
+
+    /** 向其他全部插件广播(onPluginBroadcast 回调接收)。 */
+    fun broadcastToPlugins(action: String, data: Any?) =
+        PluginHost.broadcastToPlugins(pluginId, action, data)
+
+    /**
+     * 调用另一个插件的全局方法并拿返回值。args 可传 List/数组/
+     * 单值/null,桥内归一成实参数组;目标未加载或方法不存在返回 null。
+     */
+    fun callPluginMethod(targetId: String, method: String, args: Any?): Any? {
+        val arr: Array<Any?> = when (args) {
+            null -> emptyArray()
+            is Array<*> -> Array(args.size) { args[it] }
+            is List<*> -> Array(args.size) { args[it] }
+            else -> arrayOf(args)
+        }
+        return PluginHost.callPluginMethod(targetId, method, arr)
+    }
+
+    /** 卸载本插件自己(脚本后续代码仍会跑完本次调用)。 */
+    fun unloadSelf(): Boolean = runCatching {
+        PluginHost.unloadPlugin(pluginId)
+        true
+    }.getOrDefault(false)
+
+    /** 打开本插件自己的设置(等价于管理页点本插件的「设置」)。 */
+    fun openPluginSettings(): Boolean = PluginHost.openSettings(pluginId)
+
+    /** 模块版本(宿主写死,与发布版本对齐时改这里)。 */
+    fun getModuleVersion(): String = "1.0.0"
+
+    /** 是否群聊会话(@chatroom 后缀)。 */
+    fun isChatroom(wxid: String): Boolean = wxid.endsWith("@chatroom")
+
+    /** 是否公众号(gh_ 前缀)。 */
+    fun isOfficialAccount(wxid: String): Boolean = wxid.startsWith("gh_")
+
+    /** 是否登录账号自己。 */
+    fun isSelfWxid(wxid: String): Boolean =
+        wxid.isNotEmpty() && wxid == SelfInfo.wxId
 }
