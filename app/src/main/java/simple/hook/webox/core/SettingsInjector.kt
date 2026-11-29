@@ -119,6 +119,10 @@ object SettingsInjector {
      * 插件设置、导入插件。宿主不设总开关:模块加载即开启,不想用在
      * LSPosed 里关模块;脚本方言兼容常开,不在 UI 露出(用户拍板)。
      */
+    /** 当前的管理弹窗(打开插件整页时要先收起它,见 showPluginPage)。 */
+    @Volatile
+    private var managerDialog: Dialog? = null
+
     private fun showPluginManager(activity: Activity) {
         val ctx = activity
         // 把管理弹窗所在的 Activity 记为插件 UI 锚点:插件的设置
@@ -394,31 +398,67 @@ object SettingsInjector {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         dialog = dlg
-        dlg.setOnDismissListener { PluginHost.setUiHostActivity(null) }
+        managerDialog = dlg
+        dlg.setOnDismissListener {
+            if (managerDialog === dlg) managerDialog = null
+            PluginHost.setUiHostActivity(null)
+        }
     }
 
+    /** 当前打开的插件整页(同一时刻至多一个)。 */
+    @Volatile
+    private var pluginPageRoot: View? = null
+
     /**
-     * 插件整页界面(第九批 H):宿主提供的大号液态玻璃页面容器——
-     * 标题栏(插件名 + 关闭按钮) + 内容区,内容由插件的
-     * onCreatePage/buildPage 构建(见 PluginHost.createPluginPage)。
-     * 先请插件构建、成功才显示;失败/返回空返回 false,调用方回退
-     * openSettings。与管理弹窗同规矩:不开 blur-behind,玻璃面 + 压暗。
+     * 插件整页界面(第九批 H,v14 改真页面):不再是 Dialog——
+     * 整页根视图直接挂到当前 Activity 的内容根上,全屏覆盖,
+     * 带标题栏(返回箭头 + 插件名)、右侧滑入动画与返回键拦截,
+     * 观感与行为都是一个新页面("框架里装软件"该有的样子)。
+     * 内容由插件 onCreatePage/buildPage 构建(见
+     * PluginHost.createPluginPage),包一层 ScrollView 防溢出。
+     * 先请插件构建、成功才挂载;失败/返回空返回 false,调用方
+     * 回退 openSettings 小面板。
      */
     private fun showPluginPage(activity: Activity, entry: PluginEntry): Boolean {
+        if (pluginPageRoot != null) return true // 已有整页开着,不叠开
         val ctx = activity
         fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
         val pal = UiPalette(isNightMode(ctx))
 
+        val container = FrameLayout(ctx)
+        val page = PluginHost.createPluginPage(entry.id, container) ?: return false
+        (page.parent as? ViewGroup)?.removeView(page)
+
+        // 管理弹窗是独立 Window,层级在 Activity 内容之上:整页挂
+        // Activity 内容根会被它盖住。先收起管理弹窗(页面关闭时再
+        // 重开),锚点被它的 dismiss 清掉后立刻补回,页面期间插件
+        // getTopActivity() 仍指向本 Activity。
+        managerDialog?.dismiss()
+        PluginHost.setUiHostActivity(activity)
+
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = glassDrawable(ctx, pal.dialogBg, 28, pal.glassStroke)
-            elevation = dp(8).toFloat()
+            // 近不透明的深色玻璃面:整页要"实",不能透出底下页面
+            background = ColorDrawable(Color.argb(246, 26, 26, 31))
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
         val titleBar = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(20), dp(14), dp(12), dp(8))
+            setPadding(dp(8), dp(10), dp(18), dp(10))
         }
+        val backBtn = TextView(ctx).apply {
+            text = "←"
+            setTextColor(pal.textPrimary)
+            textSize = 20f
+            gravity = Gravity.CENTER
+            isClickable = true
+            isFocusable = true
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
+        }
+        titleBar.addView(backBtn)
         titleBar.addView(TextView(ctx).apply {
             text = entry.info.name
             textSize = 18f
@@ -430,18 +470,6 @@ object SettingsInjector {
                 0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
             )
         })
-        var pageDialog: Dialog? = null
-        titleBar.addView(TextView(ctx).apply {
-            text = "✕"
-            textSize = 16f
-            setTextColor(pal.textSecondary)
-            gravity = Gravity.CENTER
-            isClickable = true
-            isFocusable = true
-            applyRippleBackground(ctx)
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-            setOnClickListener { pageDialog?.dismiss() }
-        })
         root.addView(titleBar)
         root.addView(View(ctx).apply {
             setBackgroundColor(pal.divider)
@@ -449,35 +477,65 @@ object SettingsInjector {
                 ViewGroup.LayoutParams.MATCH_PARENT, 1
             )
         })
-        val container = FrameLayout(ctx).apply {
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
-            )
-        }
-        val page = PluginHost.createPluginPage(entry.id, container) ?: return false
-        if (page !== container) {
-            (page.parent as? ViewGroup)?.removeView(page)
-            container.addView(
+        val scroll = ScrollView(ctx).apply {
+            isFillViewport = true
+            addView(
                 page,
-                FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.MATCH_PARENT
+                    ViewGroup.LayoutParams.WRAP_CONTENT
                 )
             )
         }
-        root.addView(container)
-
-        val dlg = Dialog(ctx)
-        dlg.setContentView(root)
-        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dlg.show()
-        dlg.window?.setDimAmount(0.3f)
-        val dm = ctx.resources.displayMetrics
-        dlg.window?.setLayout(
-            (dm.widthPixels * 0.92f).toInt(),
-            (dm.heightPixels * 0.85f).toInt()
+        root.addView(
+            scroll,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
         )
-        pageDialog = dlg
+
+        val contentRoot = activity.findViewById<ViewGroup>(android.R.id.content)
+            ?: return false
+        contentRoot.addView(
+            root,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        pluginPageRoot = root
+
+        fun closePage() {
+            if (pluginPageRoot !== root) return
+            pluginPageRoot = null
+            root.animate()
+                .translationX(root.width.toFloat())
+                .setDuration(180)
+                .withEndAction {
+                    (root.parent as? ViewGroup)?.removeView(root)
+                    // 回到插件管理(打开整页时收起的那个弹窗)
+                    if (!activity.isFinishing && !activity.isDestroyed) {
+                        runCatching { showPluginManager(activity) }
+                    }
+                }
+                .start()
+        }
+        backBtn.setOnClickListener { closePage() }
+        root.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+                event.action == android.view.KeyEvent.ACTION_UP
+            ) {
+                closePage()
+                true
+            } else {
+                false
+            }
+        }
+        // 滑入动画:从右侧推入,像打开一个新页面
+        root.translationX = ctx.resources.displayMetrics.widthPixels.toFloat()
+        root.animate().translationX(0f).setDuration(200).start()
+        root.requestFocus()
+        Logger.i("SettingsInjector: 插件整页已打开 ${entry.id}")
         return true
     }
 
