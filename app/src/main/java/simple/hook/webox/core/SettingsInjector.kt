@@ -283,6 +283,10 @@ object SettingsInjector {
                         // 整页界面优先(第九批 H):插件声明了 onCreatePage/
                         // buildPage 时打开宿主托管的整页界面,构建失败/
                         // 返回空再回退插件自己的 openSettings 面板。
+                        Logger.i(
+                            "SettingsInjector: 设置点击 ${entry.id} " +
+                                "hasPage=${entry.hasPageMethod} hasPanel=${entry.hasSettingsPanel}"
+                        )
                         if (entry.hasPageMethod && showPluginPage(ctx, entry)) {
                             // 整页界面已打开
                         } else if (!PluginHost.openSettings(entry.id)) {

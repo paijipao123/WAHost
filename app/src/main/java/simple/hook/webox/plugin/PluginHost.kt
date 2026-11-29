@@ -637,9 +637,16 @@ object PluginHost {
      * openSettings 路径。
      */
     fun createPluginPage(id: String, container: android.view.ViewGroup): android.view.View? {
-        val loaded = plugins[id] ?: return null
+        val loaded = plugins[id] ?: run {
+            Logger.i("PluginHost: createPluginPage $id 插件未加载")
+            return null
+        }
         val created = invokeCallbackWithResult(
             loaded, "onCreatePage", emptyArray(), emptyArray()
+        )
+        Logger.i(
+            "PluginHost: createPluginPage $id onCreatePage 返回 " +
+                (created?.javaClass?.name ?: "null")
         )
         if (created is android.view.View) return created
         // buildPage 只许调一次:先探测它声明的是哪种签名再 invoke,

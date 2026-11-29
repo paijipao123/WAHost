@@ -399,6 +399,7 @@ void openSettings() {
 android.view.View onCreatePage() {
     try {
         android.app.Activity ctx = getTopActivity();
+        log("ChatTimeTag: onCreatePage 被调用 ctx=" + ctx);
         if (ctx == null) return null;
         return buildSettingsView(ctx);
     } catch (Throwable t) {
