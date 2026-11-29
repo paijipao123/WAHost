@@ -105,6 +105,11 @@ class ApiBridge(
     }
 
     fun getTopActivity(): Activity? {
+        // 宿主 UI 锚点优先:平板双栏下 ActivityThread 扫到的"顶层"
+        // 可能是左栏的 Activity,插件面板会开错栏(2026-11-29 真机
+        // 实证)。插件管理弹窗打开期间,宿主把自己的 Activity 记
+        // 在 PluginHost 上,面板就开在管理弹窗所在的窗口里。
+        PluginHost.uiHostActivity()?.let { return it }
         return runCatching {
             val at = Class.forName("android.app.ActivityThread")
                 .getMethod("currentActivityThread").invoke(null) ?: return null

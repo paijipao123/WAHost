@@ -242,10 +242,35 @@ void onClick(View v) {
     }
 }
 
+// 圆角矩形背景(面板与按钮的"液态玻璃"底:半透明深色 + 大圆角)
+android.graphics.drawable.Drawable roundRect(int color, float radius) {
+    android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
+    d.setColor(color);
+    d.setCornerRadius(radius);
+    return d;
+}
+
+android.widget.Button stylePanelButton(android.app.Activity ctx, String text) {
+    android.widget.Button b = new android.widget.Button(ctx);
+    b.setText(text);
+    b.setAllCaps(false);
+    b.setTextSize(14);
+    b.setTextColor(Color.argb(255, 236, 236, 236));
+    b.setBackground(roundRect(Color.argb(102, 58, 58, 60), 40f));
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+    lp.setMargins(0, 10, 0, 10);
+    b.setLayoutParams(lp);
+    b.setOnClickListener((android.view.View.OnClickListener) this);
+    return b;
+}
+
 // 插件自己的设置面板:宿主只负责在点「设置」时调用本方法,
 // 面板样式与内容全由插件决定(WA 同名约定 openSettings)。
-// 点击监听用 BeanShell 脚本对象转接口的经典写法:
-// 脚本定义 onClick(View) 后,(View.OnClickListener) this 即实现。
+// v10 换皮:深色半透明圆角面板 + 窗后高斯模糊(API 31+),
+// 按钮自绘圆角,不再用原生灰按钮。点击监听用 BeanShell
+// 脚本对象转接口的经典写法:脚本定义 onClick(View) 后,
+// (View.OnClickListener) this 即实现。
 void openSettings() {
     try {
         android.app.Activity ctx = getTopActivity();
@@ -255,23 +280,54 @@ void openSettings() {
         }
         LinearLayout layout = new LinearLayout(ctx);
         layout.setOrientation(LinearLayout.VERTICAL);
-        layout.setPadding(56, 40, 56, 8);
+        layout.setPadding(52, 44, 52, 30);
+        layout.setBackground(roundRect(Color.argb(230, 43, 43, 46), 56f));
 
-        fmtBtnField = new android.widget.Button(ctx);
-        fmtBtnField.setText(fmtBtnText());
-        fmtBtnField.setOnClickListener((android.view.View.OnClickListener) this);
+        TextView title = new TextView(ctx);
+        title.setText("头像时间 · 设置");
+        title.setTextSize(17);
+        title.setTextColor(Color.argb(255, 255, 255, 255));
+        title.setPadding(4, 0, 0, 18);
+        layout.addView(title);
+
+        fmtBtnField = stylePanelButton(ctx, fmtBtnText());
         layout.addView(fmtBtnField);
 
-        sizeBtnField = new android.widget.Button(ctx);
-        sizeBtnField.setText(sizeBtnText());
-        sizeBtnField.setOnClickListener((android.view.View.OnClickListener) this);
+        sizeBtnField = stylePanelButton(ctx, sizeBtnText());
         layout.addView(sizeBtnField);
 
-        new android.app.AlertDialog.Builder(ctx)
-            .setTitle("头像时间 · 设置")
+        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(ctx)
             .setView(layout)
-            .setNegativeButton("关闭", null)
-            .show();
+            .create();
+        dlg.show();
+        // 窗口透明底 + 背后模糊(液态玻璃感),低版本自动跳过;
+        // 宽度必须显式给:平板双栏下窗口按内容测宽会把面板挤到边缘裁切
+        try {
+            android.view.Window w = dlg.getWindow();
+            if (w != null) {
+                w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+                // 自适应:按当前窗口(分栏时是本栏)的实际宽度算,
+                // 不拿整块屏幕的宽度拍脑袋
+                android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
+                int winWidth = 0;
+                try {
+                    if (android.os.Build.VERSION.SDK_INT >= 30) {
+                        android.view.WindowManager wm = (android.view.WindowManager)
+                            ctx.getSystemService(android.content.Context.WINDOW_SERVICE);
+                        winWidth = wm.getCurrentWindowMetrics().getBounds().width();
+                    }
+                } catch (Throwable e) {}
+                if (winWidth <= 0) winWidth = dm.widthPixels;
+                int width = (int) (winWidth * 0.86f);
+                int maxWidth = (int) (460 * dm.density);
+                if (width > maxWidth) width = maxWidth;
+                w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (android.os.Build.VERSION.SDK_INT >= 31) {
+                    w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
+                    w.setBlurBehindRadius(60);
+                }
+            }
+        } catch (Throwable e) {}
     } catch (Throwable t) {
         log("ChatTimeTag: 设置面板异常: " + t);
     }

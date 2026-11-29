@@ -70,6 +70,23 @@ object PluginHost {
 
     private val plugins = ConcurrentHashMap<String, LoadedPlugin>()
 
+    // ---- 宿主 UI 锚点(插件面板该开在哪个窗口) ----
+    // 平板微信是双栏布局,插件用 getTopActivity() 自己找顶层
+    // Activity 会找错栏(面板开到左栏去)。插件管理弹窗显示时
+    // 由 SettingsInjector 把宿主 Activity 记进来,ApiBridge
+    // .getTopActivity() 优先返回它;Activity 已销毁自动失效。
+    @Volatile
+    private var uiHostActivityRef: java.lang.ref.WeakReference<android.app.Activity>? = null
+
+    fun setUiHostActivity(activity: android.app.Activity?) {
+        uiHostActivityRef = activity?.let { java.lang.ref.WeakReference(it) }
+    }
+
+    fun uiHostActivity(): android.app.Activity? {
+        val activity = uiHostActivityRef?.get() ?: return null
+        return if (activity.isFinishing || activity.isDestroyed) null else activity
+    }
+
     // ---- 插件加载线程 ----
     /**
      * 插件加载/卸载专用单线程:eval + onLoad/onUnload 全部在这里串行执行。

@@ -119,6 +119,9 @@ object SettingsInjector {
      */
     private fun showPluginManager(activity: Activity) {
         val ctx = activity
+        // 把管理弹窗所在的 Activity 记为插件 UI 锚点:插件的设置
+        // 面板经 getTopActivity() 取到的就是它,不会开错栏(平板双栏)。
+        PluginHost.setUiHostActivity(activity)
         fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
         val pal = UiPalette(isNightMode(ctx))
         var dialog: Dialog? = null
@@ -368,6 +371,7 @@ object SettingsInjector {
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         dialog = dlg
+        dlg.setOnDismissListener { PluginHost.setUiHostActivity(null) }
     }
 
     // ---- 管理弹窗视觉辅助(对标微信设置页:浅灰底 + 圆角卡片,跟随夜间模式) ----
