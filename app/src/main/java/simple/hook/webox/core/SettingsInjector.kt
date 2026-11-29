@@ -261,25 +261,30 @@ object SettingsInjector {
             })
             row.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-            val settingsBtn = TextView(ctx).apply {
-                text = "设置"
-                textSize = 13f
-                setTextColor(pal.chipText)
-                gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                background = chipDrawable(ctx, pal)
-                setPadding(dp(16), dp(8), dp(16), dp(8))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { marginEnd = dp(10) }
-                setOnClickListener {
-                    if (!PluginHost.openSettings(entry.id)) {
-                        Toast.makeText(ctx, "插件未加载或未定义 openSettings()", Toast.LENGTH_SHORT).show()
+            // 「设置」只给真有设置面板的插件显示:没 openSettings 的插件
+            // 点了只会弹一句废话提示,不如直接不给按钮(他的反馈)。
+            // 未加载的插件(导入重载瞬间)也先不显示,加载完重开弹窗即出现。
+            if (PluginHost.hasOpenSettings(entry.id)) {
+                val settingsBtn = TextView(ctx).apply {
+                    text = "设置"
+                    textSize = 13f
+                    setTextColor(pal.chipText)
+                    gravity = Gravity.CENTER
+                    isClickable = true
+                    isFocusable = true
+                    background = chipDrawable(ctx, pal)
+                    setPadding(dp(16), dp(8), dp(16), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginEnd = dp(10) }
+                    setOnClickListener {
+                        if (!PluginHost.openSettings(entry.id)) {
+                            Toast.makeText(ctx, "插件还没加载好,稍后再点一次", Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
+                row.addView(settingsBtn)
             }
-            row.addView(settingsBtn)
 
             // 「卸载」:确认后先让宿主卸载(加载线程跑完 onUnload),
             // 再删插件目录并刷新列表。内置插件同样可卸(可重新导入)。
