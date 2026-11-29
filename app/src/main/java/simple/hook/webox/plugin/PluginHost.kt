@@ -8,6 +8,7 @@ import me.hd.wauxv.data.bean.MsgInfoBean
 import me.hd.wauxv.data.bean.PayMsgBean
 import me.hd.wauxv.data.bean.RedPacketBean
 import org.json.JSONObject
+import simple.hook.webox.core.CurrentConversation
 import simple.hook.webox.core.DbCapture
 import simple.hook.webox.core.DexResolver
 import simple.hook.webox.core.Logger
@@ -181,6 +182,10 @@ object PluginHost {
         WeChatSnsGuard.snsCommentDeleteListener = { id, snap ->
             dispatchSnsCommentDelete(id, snap)
         }
+        // 第十四批回调面:新帖入缓存 / 会话切换 / 输入文本变化
+        WeChatSnsGuard.snsInsertListener = { id, snap -> dispatchSnsNewPost(id, snap) }
+        CurrentConversation.talkerListener = { talker -> dispatchChatSwitch(talker) }
+        CurrentConversation.inputTextListener = { text -> dispatchInputTextChange(text) }
         // 收款消息分发(onRecvPayMsg):init 在 Targets 定位完成后才被
         // HookEntry 调用,此时 payMsgMethod 已就绪(挂载点同 WeKit
         // JavaScriptingHook:分发方法的 beforeHook)
@@ -597,6 +602,111 @@ object PluginHost {
             }
         }
     }
+
+    // ===== 第十四批:新回调分发 =====
+
+    /** 分发 onSnsNewPost(snsId, snapshot):一条新朋友圈首次入缓存。 */
+    fun dispatchSnsNewPost(snsId: Long, snapshot: Map<String, Any?>) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            if (!invokeCallback(
+                    loaded, "onSnsNewPost",
+                    arrayOf(snsId, snapshot),
+                    arrayOf<Class<*>>(java.lang.Long.TYPE, Any::class.java)
+                )
+            ) {
+                invokeCallback(
+                    loaded, "onSnsNewPost",
+                    arrayOf(snsId, snapshot),
+                    arrayOf<Class<*>>(Any::class.java, Any::class.java)
+                )
+            }
+        }
+    }
+
+    @Volatile
+    private var lastChatTalker: String = ""
+
+    /** 会话切换:先给旧会话发 onChatExit,再给新会话发 onChatEnter。 */
+    fun dispatchChatSwitch(talker: String) {
+        if (plugins.isEmpty()) return
+        val old = lastChatTalker
+        lastChatTalker = talker
+        if (old.isNotEmpty() && old != talker) {
+            plugins.values.forEach { loaded ->
+                invokeCallback(
+                    loaded, "onChatExit",
+                    arrayOf(old), arrayOf<Class<*>>(String::class.java)
+                )
+            }
+        }
+        if (talker.isNotEmpty()) {
+            plugins.values.forEach { loaded ->
+                invokeCallback(
+                    loaded, "onChatEnter",
+                    arrayOf(talker), arrayOf<Class<*>>(String::class.java)
+                )
+            }
+        }
+    }
+
+    /** 分发 onInputTextChange(text):聊天输入框文本变化(300ms 去抖后)。 */
+    fun dispatchInputTextChange(text: String) {
+        if (plugins.isEmpty()) return
+        plugins.values.forEach { loaded ->
+            invokeCallback(
+                loaded, "onInputTextChange",
+                arrayOf(text), arrayOf<Class<*>>(String::class.java)
+            )
+        }
+    }
+
+    /** 分发 onConfigChange(key):仅目标插件自己的配置被 put 时触发。 */
+    fun dispatchConfigChange(pluginId: String, key: String) {
+        val loaded = plugins[pluginId] ?: return
+        invokeCallback(
+            loaded, "onConfigChange",
+            arrayOf(key), arrayOf<Class<*>>(String::class.java)
+        )
+    }
+
+    /** 分发 onPageShow():仅该插件自己的整页被打开时触发。 */
+    fun dispatchPluginPageShow(pluginId: String) {
+        val loaded = plugins[pluginId] ?: return
+        invokeCallback(loaded, "onPageShow", emptyArray(), emptyArray())
+    }
+
+    /** 分发 onPageHide():仅该插件自己的整页被关闭时触发。 */
+    fun dispatchPluginPageHide(pluginId: String) {
+        val loaded = plugins[pluginId] ?: return
+        invokeCallback(loaded, "onPageHide", emptyArray(), emptyArray())
+    }
+
+    // ===== 第十四批:插件间服务注册表 =====
+    // 插件用 registerService(name, methodName) 把自己的一个脚本方法
+    // 登记为可被其它插件 callService 调用的服务;宿主只存方法名,
+    // 调用走 invokePluginMethod 的健康路径。
+
+    private val serviceRegistry =
+        java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.ConcurrentHashMap<String, String>>()
+
+    fun registerService(pluginId: String, name: String, method: String): Boolean {
+        if (name.isEmpty() || method.isEmpty()) return false
+        val per = serviceRegistry.getOrPut(pluginId) {
+            java.util.concurrent.ConcurrentHashMap()
+        }
+        per[name] = method
+        return true
+    }
+
+    fun unregisterService(pluginId: String, name: String): Boolean =
+        serviceRegistry[pluginId]?.remove(name) != null
+
+    fun serviceMethod(pluginId: String, name: String): String? =
+        serviceRegistry[pluginId]?.get(name)
+
+    fun serviceNames(pluginId: String): List<String> =
+        serviceRegistry[pluginId]?.keys?.toList() ?: emptyList()
 
     /** 分发 onBatteryChange(level, isCharging):电量百分比/充电态变化。 */
     fun dispatchBatteryChange(level: Int, charging: Boolean) {
@@ -2350,7 +2460,380 @@ querySnsSqlColumn(sql) { return __webox.querySnsSqlColumn(sql); }
 isMainThread() { return __webox.isMainThread(); }
 getCurrentThreadName() { return __webox.getCurrentThreadName(); }
 getActiveThreadCount() { return __webox.getActiveThreadCount(); }
-    """.trimIndent()
+    
+// ===== 第十四批 =====
+getMsgQuoteSvrId(msgId) { return __webox.getMsgQuoteSvrId(Long.parseLong(String.valueOf(msgId))); }
+getMsgQuoteSource(msgId) { return __webox.getMsgQuoteSource(Long.parseLong(String.valueOf(msgId))); }
+getMsgQuoteTalker(msgId) { return __webox.getMsgQuoteTalker(Long.parseLong(String.valueOf(msgId))); }
+getMsgQuoteSvrIdBySvrId(svrId) { return __webox.getMsgQuoteSvrIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgQuoteSourceBySvrId(svrId) { return __webox.getMsgQuoteSourceBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgQuoteTalkerBySvrId(svrId) { return __webox.getMsgQuoteTalkerBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgPatChatUser(msgId) { return __webox.getMsgPatChatUser(Long.parseLong(String.valueOf(msgId))); }
+getMsgPatReadStatus(msgId) { return __webox.getMsgPatReadStatus(Long.parseLong(String.valueOf(msgId))); }
+getMsgPatRecordNum(msgId) { return __webox.getMsgPatRecordNum(Long.parseLong(String.valueOf(msgId))); }
+getMsgPatSvrId(msgId) { return __webox.getMsgPatSvrId(Long.parseLong(String.valueOf(msgId))); }
+getMsgPatChatUserBySvrId(svrId) { return __webox.getMsgPatChatUserBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgPatReadStatusBySvrId(svrId) { return __webox.getMsgPatReadStatusBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgPatRecordNumBySvrId(svrId) { return __webox.getMsgPatRecordNumBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgPatSvrIdBySvrId(svrId) { return __webox.getMsgPatSvrIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgXmlTag(msgId, tag) { return __webox.getMsgXmlTag(Long.parseLong(String.valueOf(msgId)), tag); }
+getMsgXmlSection(msgId, tag) { return __webox.getMsgXmlSection(Long.parseLong(String.valueOf(msgId)), tag); }
+getMsgXmlAttr(msgId, tag, attr) { return __webox.getMsgXmlAttr(Long.parseLong(String.valueOf(msgId)), tag, attr); }
+getMsgAppTag(msgId, tag) { return __webox.getMsgAppTag(Long.parseLong(String.valueOf(msgId)), tag); }
+getMsgXmlTagBySvrId(svrId, tag) { return __webox.getMsgXmlTagBySvrId(Long.parseLong(String.valueOf(svrId)), tag); }
+getMsgXmlSectionBySvrId(svrId, tag) { return __webox.getMsgXmlSectionBySvrId(Long.parseLong(String.valueOf(svrId)), tag); }
+getMsgXmlAttrBySvrId(svrId, tag, attr) { return __webox.getMsgXmlAttrBySvrId(Long.parseLong(String.valueOf(svrId)), tag, attr); }
+getMsgAppTagBySvrId(svrId, tag) { return __webox.getMsgAppTagBySvrId(Long.parseLong(String.valueOf(svrId)), tag); }
+getMsgImageLength(msgId) { return __webox.getMsgImageLength(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageThumbLength(msgId) { return __webox.getMsgImageThumbLength(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageThumbWidth(msgId) { return __webox.getMsgImageThumbWidth(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageThumbHeight(msgId) { return __webox.getMsgImageThumbHeight(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageEncryVer(msgId) { return __webox.getMsgImageEncryVer(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageOriginMd5(msgId) { return __webox.getMsgImageOriginMd5(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageHevcMidSize(msgId) { return __webox.getMsgImageHevcMidSize(Long.parseLong(String.valueOf(msgId))); }
+getMsgImageThumbKey(msgId) { return __webox.getMsgImageThumbKey(Long.parseLong(String.valueOf(msgId))); }
+getMsgSysType(msgId) { return __webox.getMsgSysType(Long.parseLong(String.valueOf(msgId))); }
+getMsgSysTemplate(msgId) { return __webox.getMsgSysTemplate(Long.parseLong(String.valueOf(msgId))); }
+getMsgSysTypeBySvrId(svrId) { return __webox.getMsgSysTypeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgSysTemplateBySvrId(svrId) { return __webox.getMsgSysTemplateBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgEmojiMd5(msgId) { return __webox.getMsgEmojiMd5(Long.parseLong(String.valueOf(msgId))); }
+getMsgEmojiMd5BySvrId(svrId) { return __webox.getMsgEmojiMd5BySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTalkerId(msgId) { return __webox.getMsgTalkerId(Long.parseLong(String.valueOf(msgId))); }
+getMsgSeq(msgId) { return __webox.getMsgSeq(Long.parseLong(String.valueOf(msgId))); }
+getMsgTalkerIdBySvrId(svrId) { return __webox.getMsgTalkerIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgSeqBySvrId(svrId) { return __webox.getMsgSeqBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferTransactionId(msgId) { return __webox.getMsgTransferTransactionId(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferId(msgId) { return __webox.getMsgTransferId(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferBeginTime(msgId) { return __webox.getMsgTransferBeginTime(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferPayer(msgId) { return __webox.getMsgTransferPayer(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferReceiver(msgId) { return __webox.getMsgTransferReceiver(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferInvalidTime(msgId) { return __webox.getMsgTransferInvalidTime(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferFeeDesc(msgId) { return __webox.getMsgTransferFeeDesc(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferTotalFee(msgId) { return __webox.getMsgTransferTotalFee(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferFeeType(msgId) { return __webox.getMsgTransferFeeType(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferMemo(msgId) { return __webox.getMsgTransferMemo(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferPaySubtype(msgId) { return __webox.getMsgTransferPaySubtype(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferTransactionIdBySvrId(svrId) { return __webox.getMsgTransferTransactionIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferIdBySvrId(svrId) { return __webox.getMsgTransferIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferBeginTimeBySvrId(svrId) { return __webox.getMsgTransferBeginTimeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferPayerBySvrId(svrId) { return __webox.getMsgTransferPayerBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferReceiverBySvrId(svrId) { return __webox.getMsgTransferReceiverBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferInvalidTimeBySvrId(svrId) { return __webox.getMsgTransferInvalidTimeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferFeeDescBySvrId(svrId) { return __webox.getMsgTransferFeeDescBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferTotalFeeBySvrId(svrId) { return __webox.getMsgTransferTotalFeeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferFeeTypeBySvrId(svrId) { return __webox.getMsgTransferFeeTypeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferMemoBySvrId(svrId) { return __webox.getMsgTransferMemoBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferPaySubtypeBySvrId(svrId) { return __webox.getMsgTransferPaySubtypeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgTransferMap(msgId) { return __webox.getMsgTransferMap(Long.parseLong(String.valueOf(msgId))); }
+getMsgTransferMapBySvrId(svrId) { return __webox.getMsgTransferMapBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketSendId(msgId) { return __webox.getMsgRedPacketSendId(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketNativeUrl(msgId) { return __webox.getMsgRedPacketNativeUrl(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketType(msgId) { return __webox.getMsgRedPacketType(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketChannelId(msgId) { return __webox.getMsgRedPacketChannelId(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketSceneId(msgId) { return __webox.getMsgRedPacketSceneId(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketWish(msgId) { return __webox.getMsgRedPacketWish(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketSenderTitle(msgId) { return __webox.getMsgRedPacketSenderTitle(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketHeadImgUrl(msgId) { return __webox.getMsgRedPacketHeadImgUrl(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketSendIdBySvrId(svrId) { return __webox.getMsgRedPacketSendIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketNativeUrlBySvrId(svrId) { return __webox.getMsgRedPacketNativeUrlBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketTypeBySvrId(svrId) { return __webox.getMsgRedPacketTypeBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketChannelIdBySvrId(svrId) { return __webox.getMsgRedPacketChannelIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketSceneIdBySvrId(svrId) { return __webox.getMsgRedPacketSceneIdBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketWishBySvrId(svrId) { return __webox.getMsgRedPacketWishBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketSenderTitleBySvrId(svrId) { return __webox.getMsgRedPacketSenderTitleBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketHeadImgUrlBySvrId(svrId) { return __webox.getMsgRedPacketHeadImgUrlBySvrId(Long.parseLong(String.valueOf(svrId))); }
+getMsgRedPacketMap(msgId) { return __webox.getMsgRedPacketMap(Long.parseLong(String.valueOf(msgId))); }
+getMsgRedPacketMapBySvrId(svrId) { return __webox.getMsgRedPacketMapBySvrId(Long.parseLong(String.valueOf(svrId))); }
+countMessagesByTypeSince(talker, type, sinceMs) { return __webox.countMessagesByTypeSince(talker, type.intValue(), Long.parseLong(String.valueOf(sinceMs))); }
+getMessagesByTypeSince(talker, type, sinceMs, limit) { return __webox.getMessagesByTypeSince(talker, type.intValue(), Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+countMessagesByTypeBetween(talker, type, startMs, endMs) { return __webox.countMessagesByTypeBetween(talker, type.intValue(), Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs))); }
+getMessagesByTypeBetween(talker, type, startMs, endMs, limit) { return __webox.getMessagesByTypeBetween(talker, type.intValue(), Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs)), limit.intValue()); }
+countAllMessagesByTypeSince(type, sinceMs) { return __webox.countAllMessagesByTypeSince(type.intValue(), Long.parseLong(String.valueOf(sinceMs))); }
+getAllMessagesByTypeSince(type, sinceMs, limit) { return __webox.getAllMessagesByTypeSince(type.intValue(), Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+countMessagesFromSenderByType(talker, wxid, type) { return __webox.countMessagesFromSenderByType(talker, wxid, type.intValue()); }
+getMessagesFromSenderByType(talker, wxid, type, limit) { return __webox.getMessagesFromSenderByType(talker, wxid, type.intValue(), limit.intValue()); }
+countSentMessagesByType(type) { return __webox.countSentMessagesByType(type.intValue()); }
+getSentMessagesByType(type, limit) { return __webox.getSentMessagesByType(type.intValue(), limit.intValue()); }
+countReceivedMessagesByType(type) { return __webox.countReceivedMessagesByType(type.intValue()); }
+getReceivedMessagesByType(type, limit) { return __webox.getReceivedMessagesByType(type.intValue(), limit.intValue()); }
+countMyMessagesByType(talker, type) { return __webox.countMyMessagesByType(talker, type.intValue()); }
+countTheirMessagesByType(talker, type) { return __webox.countTheirMessagesByType(talker, type.intValue()); }
+searchMessagesByType(keyword, type, limit) { return __webox.searchMessagesByType(keyword, type.intValue(), limit.intValue()); }
+searchMessagesInTalkerByType(talker, keyword, type, limit) { return __webox.searchMessagesInTalkerByType(talker, keyword, type.intValue(), limit.intValue()); }
+countKeywordMessagesByType(talker, keyword, type) { return __webox.countKeywordMessagesByType(talker, keyword, type.intValue()); }
+getImageMessagesBetween(talker, startMs, endMs, limit) { return __webox.getImageMessagesBetween(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs)), limit.intValue()); }
+countImageMessagesBetween(talker, startMs, endMs) { return __webox.countImageMessagesBetween(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs))); }
+getVideoMessagesBetween(talker, startMs, endMs, limit) { return __webox.getVideoMessagesBetween(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs)), limit.intValue()); }
+countVideoMessagesBetween(talker, startMs, endMs) { return __webox.countVideoMessagesBetween(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs))); }
+getVoiceMessagesBetween(talker, startMs, endMs, limit) { return __webox.getVoiceMessagesBetween(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs)), limit.intValue()); }
+countVoiceMessagesBetween(talker, startMs, endMs) { return __webox.countVoiceMessagesBetween(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs))); }
+countSentMessagesSince(sinceMs) { return __webox.countSentMessagesSince(Long.parseLong(String.valueOf(sinceMs))); }
+getSentMessagesSince(sinceMs, limit) { return __webox.getSentMessagesSince(Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+countReceivedMessagesSince(sinceMs) { return __webox.countReceivedMessagesSince(Long.parseLong(String.valueOf(sinceMs))); }
+getReceivedMessagesSince(sinceMs, limit) { return __webox.getReceivedMessagesSince(Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+getMyMessagesSince(talker, sinceMs, limit) { return __webox.getMyMessagesSince(talker, Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+countMyMessagesSince(talker, sinceMs) { return __webox.countMyMessagesSince(talker, Long.parseLong(String.valueOf(sinceMs))); }
+getTheirMessagesSince(talker, sinceMs, limit) { return __webox.getTheirMessagesSince(talker, Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+countTheirMessagesSince(talker, sinceMs) { return __webox.countTheirMessagesSince(talker, Long.parseLong(String.valueOf(sinceMs))); }
+getAtMeMessages(talker, limit) { return __webox.getAtMeMessages(talker, limit.intValue()); }
+countAtMeMessages(talker) { return __webox.countAtMeMessages(talker); }
+getAllAtMeMessages(limit) { return __webox.getAllAtMeMessages(limit.intValue()); }
+getMessagesBeforeId(talker, msgId, limit) { return __webox.getMessagesBeforeId(talker, Long.parseLong(String.valueOf(msgId)), limit.intValue()); }
+getKeywordNthMessage(talker, keyword, n) { return __webox.getKeywordNthMessage(talker, keyword, n.intValue()); }
+getKeywordMessageIds(talker, keyword, limit) { return __webox.getKeywordMessageIds(talker, keyword, limit.intValue()); }
+searchSentMessages(keyword, limit) { return __webox.searchSentMessages(keyword, limit.intValue()); }
+exportMessagesTextRange(talker, startMs, endMs, limit) { return __webox.exportMessagesTextRange(talker, Long.parseLong(String.valueOf(startMs)), Long.parseLong(String.valueOf(endMs)), limit.intValue()); }
+exportMessagesTextByType(talker, type, limit) { return __webox.exportMessagesTextByType(talker, type.intValue(), limit.intValue()); }
+exportMessagesTextSince(talker, sinceMs, limit) { return __webox.exportMessagesTextSince(talker, Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+getGroupTopSpeakersSince(roomId, sinceMs, limit) { return __webox.getGroupTopSpeakersSince(roomId, Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+getGroupMemberMessageCountSince(roomId, wxid, sinceMs) { return __webox.getGroupMemberMessageCountSince(roomId, wxid, Long.parseLong(String.valueOf(sinceMs))); }
+getAllMessageCountByDay(days) { return __webox.getAllMessageCountByDay(days.intValue()); }
+getAllMessageCountByMonth() { return __webox.getAllMessageCountByMonth(); }
+countMessagesThisYear() { return __webox.countMessagesThisYear(); }
+countMessagesThisYearIn(talker) { return __webox.countMessagesThisYearIn(talker); }
+getMessagesThisYear(talker, limit) { return __webox.getMessagesThisYear(talker, limit.intValue()); }
+getAllMessagesThisWeek(limit) { return __webox.getAllMessagesThisWeek(limit.intValue()); }
+getAllMessagesThisMonth(limit) { return __webox.getAllMessagesThisMonth(limit.intValue()); }
+getMessageCountByWeekday(talker) { return __webox.getMessageCountByWeekday(talker); }
+getBusiestWeekday(talker) { return __webox.getBusiestWeekday(talker); }
+getDistinctMsgTypes(talker) { return __webox.getDistinctMsgTypes(talker); }
+countDistinctMsgTypes(talker) { return __webox.countDistinctMsgTypes(talker); }
+getDistinctSenders(roomId) { return __webox.getDistinctSenders(roomId); }
+countDistinctSenders(roomId) { return __webox.countDistinctSenders(roomId); }
+getShortestMessage(talker) { return __webox.getShortestMessage(talker); }
+getTopTalkersSince(sinceMs, limit) { return __webox.getTopTalkersSince(Long.parseLong(String.valueOf(sinceMs)), limit.intValue()); }
+getSnsByUserAndType(userName, contentType, limit) { return __webox.getSnsByUserAndType(userName, contentType.intValue(), limit.intValue()); }
+countSnsByUserAndType(userName, contentType) { return __webox.countSnsByUserAndType(userName, contentType.intValue()); }
+getSnsByUserSince(userName, sinceSec, limit) { return __webox.getSnsByUserSince(userName, Long.parseLong(String.valueOf(sinceSec)), limit.intValue()); }
+getSnsByUserBetween(userName, startSec, endSec, limit) { return __webox.getSnsByUserBetween(userName, Long.parseLong(String.valueOf(startSec)), Long.parseLong(String.valueOf(endSec)), limit.intValue()); }
+countSnsByUserBetween(userName, startSec, endSec) { return __webox.countSnsByUserBetween(userName, Long.parseLong(String.valueOf(startSec)), Long.parseLong(String.valueOf(endSec))); }
+searchSnsByUserAndKeyword(userName, keyword, limit) { return __webox.searchSnsByUserAndKeyword(userName, keyword, limit.intValue()); }
+searchSnsByKeywordAndType(keyword, contentType, limit) { return __webox.searchSnsByKeywordAndType(keyword, contentType.intValue(), limit.intValue()); }
+countSnsByContentType(contentType) { return __webox.countSnsByContentType(contentType.intValue()); }
+getSnsByTypeBetween(contentType, startSec, endSec, limit) { return __webox.getSnsByTypeBetween(contentType.intValue(), Long.parseLong(String.valueOf(startSec)), Long.parseLong(String.valueOf(endSec)), limit.intValue()); }
+getSnsListBefore(beforeSec, limit) { return __webox.getSnsListBefore(Long.parseLong(String.valueOf(beforeSec)), limit.intValue()); }
+getSnsByUserBefore(userName, beforeSec, limit) { return __webox.getSnsByUserBefore(userName, Long.parseLong(String.valueOf(beforeSec)), limit.intValue()); }
+getCachedSnsBefore(beforeSec, limit) { return __webox.getCachedSnsBefore(Long.parseLong(String.valueOf(beforeSec)), limit.intValue()); }
+getMySnsComments(limit) { return __webox.getMySnsComments(limit.intValue()); }
+countMySnsComments() { return __webox.countMySnsComments(); }
+getMySnsLikesGiven(limit) { return __webox.getMySnsLikesGiven(limit.intValue()); }
+getMyLikedSnsList(limit) { return __webox.getMyLikedSnsList(limit.intValue()); }
+getTopLikersOfMe(limit) { return __webox.getTopLikersOfMe(limit.intValue()); }
+getTopCommentersOfMe(limit) { return __webox.getTopCommentersOfMe(limit.intValue()); }
+getLikesReceivedFrom(userName) { return __webox.getLikesReceivedFrom(userName); }
+getCommentCountWith(userName) { return __webox.getCommentCountWith(userName); }
+getSnsCommentsReceivedList(limit) { return __webox.getSnsCommentsReceivedList(limit.intValue()); }
+getSnsLikesReceivedList(limit) { return __webox.getSnsLikesReceivedList(limit.intValue()); }
+getSnsCommentMapById(commentSvrId) { return __webox.getSnsCommentMapById(Long.parseLong(String.valueOf(commentSvrId))); }
+getSnsCommentFieldById(commentSvrId, field) { return __webox.getSnsCommentFieldById(Long.parseLong(String.valueOf(commentSvrId)), field); }
+getSnsCommentTextById(commentSvrId) { return __webox.getSnsCommentTextById(Long.parseLong(String.valueOf(commentSvrId))); }
+getSnsCommentAuthorById(commentSvrId) { return __webox.getSnsCommentAuthorById(Long.parseLong(String.valueOf(commentSvrId))); }
+getSnsCommentTimeById(commentSvrId) { return __webox.getSnsCommentTimeById(Long.parseLong(String.valueOf(commentSvrId))); }
+getSnsCommentTypeById(commentSvrId) { return __webox.getSnsCommentTypeById(Long.parseLong(String.valueOf(commentSvrId))); }
+getSnsIdByCommentId(commentSvrId) { return __webox.getSnsIdByCommentId(Long.parseLong(String.valueOf(commentSvrId))); }
+isSnsCommentLikeById(commentSvrId) { return __webox.isSnsCommentLikeById(Long.parseLong(String.valueOf(commentSvrId))); }
+getSnsCommentTextList(snsId, limit) { return __webox.getSnsCommentTextList(Long.parseLong(String.valueOf(snsId)), limit.intValue()); }
+getCommentsByUserGlobal(userName, limit) { return __webox.getCommentsByUserGlobal(userName, limit.intValue()); }
+countCommentsByUserGlobal(userName) { return __webox.countCommentsByUserGlobal(userName); }
+getSnsAuthorRanking(limit) { return __webox.getSnsAuthorRanking(limit.intValue()); }
+getSnsMediaUrlsByUser(userName, limit) { return __webox.getSnsMediaUrlsByUser(userName, limit.intValue()); }
+getSnsMediaByType(snsId, mediaType) { return __webox.getSnsMediaByType(Long.parseLong(String.valueOf(snsId)), mediaType.intValue()); }
+exportSnsTextByUser(userName, limit) { return __webox.exportSnsTextByUser(userName, limit.intValue()); }
+getCachedSnsBetween(startSec, endSec, limit) { return __webox.getCachedSnsBetween(Long.parseLong(String.valueOf(startSec)), Long.parseLong(String.valueOf(endSec)), limit.intValue()); }
+searchCachedSnsByUser(userName, keyword, limit) { return __webox.searchCachedSnsByUser(userName, keyword, limit.intValue()); }
+getDeletedSnsCountByUser(userName) { return __webox.getDeletedSnsCountByUser(userName); }
+getCachedSnsByUserAndType(userName, contentType, limit) { return __webox.getCachedSnsByUserAndType(userName, contentType.intValue(), limit.intValue()); }
+exportCachedSnsText(limit) { return __webox.exportCachedSnsText(limit.intValue()); }
+getGroupField(roomId, field) { return __webox.getGroupField(roomId, field); }
+getGroupsOfMemberInfos(wxid, limit) { return __webox.getGroupsOfMemberInfos(wxid, limit.intValue()); }
+getChatroomsSortedByMemberCount(limit) { return __webox.getChatroomsSortedByMemberCount(limit.intValue()); }
+getGroupsByMemberCountRange(minCount, maxCount, limit) { return __webox.getGroupsByMemberCountRange(minCount.intValue(), maxCount.intValue(), limit.intValue()); }
+getContactsByType(type, limit) { return __webox.getContactsByType(type.intValue(), limit.intValue()); }
+countContactsByType(type) { return __webox.countContactsByType(type.intValue()); }
+getLabelMembersInfo(labelId, limit) { return __webox.getLabelMembersInfo(labelId.intValue(), limit.intValue()); }
+getFriendsByCommonGroupCount(limit) { return __webox.getFriendsByCommonGroupCount(limit.intValue()); }
+getGroupMembersRankedByMsgCount(roomId, limit) { return __webox.getGroupMembersRankedByMsgCount(roomId, limit.intValue()); }
+getConversationUnreadCount(talker) { return __webox.getConversationUnreadCount(talker); }
+getConversationTime(talker) { return __webox.getConversationTime(talker); }
+getConversationAttrFlag(talker) { return __webox.getConversationAttrFlag(talker); }
+getConversationMap(talker) { return __webox.getConversationMap(talker); }
+countUnreadGroupConversations() { return __webox.countUnreadGroupConversations(); }
+countUnreadPrivateConversations() { return __webox.countUnreadPrivateConversations(); }
+countUnreadOfficialConversations() { return __webox.countUnreadOfficialConversations(); }
+getTotalGroupUnread() { return __webox.getTotalGroupUnread(); }
+getTotalPrivateUnread() { return __webox.getTotalPrivateUnread(); }
+getUnreadTalkers(limit) { return __webox.getUnreadTalkers(limit.intValue()); }
+getConversationListByKind(kind, limit) { return __webox.getConversationListByKind(kind, limit.intValue()); }
+getUnreadConversationMaps(limit) { return __webox.getUnreadConversationMaps(limit.intValue()); }
+getViewRight(view) { return __webox.getViewRight(view); }
+getViewBottom(view) { return __webox.getViewBottom(view); }
+getViewPivotX(view) { return __webox.getViewPivotX(view); }
+getViewPivotY(view) { return __webox.getViewPivotY(view); }
+setViewPivot(view, x, y) { return __webox.setViewPivot(view, x.floatValue(), y.floatValue()); }
+getViewTranslationX(view) { return __webox.getViewTranslationX(view); }
+getViewTranslationY(view) { return __webox.getViewTranslationY(view); }
+getViewScaleX(view) { return __webox.getViewScaleX(view); }
+getViewScaleY(view) { return __webox.getViewScaleY(view); }
+getViewRotationXValue(view) { return __webox.getViewRotationXValue(view); }
+setViewRotationXValue(view, deg) { return __webox.setViewRotationXValue(view, deg.floatValue()); }
+getViewRotationYValue(view) { return __webox.getViewRotationYValue(view); }
+setViewRotationYValue(view, deg) { return __webox.setViewRotationYValue(view, deg.floatValue()); }
+getViewElevationPx(view) { return __webox.getViewElevationPx(view); }
+isViewClickable(view) { return __webox.isViewClickable(view); }
+isViewLongClickable(view) { return __webox.isViewLongClickable(view); }
+setViewLongClickable(view, value) { return __webox.setViewLongClickable(view, value); }
+getHintTextColor(view) { return __webox.getHintTextColor(view); }
+setHintTextColor(view, color) { return __webox.setHintTextColor(view, color.intValue()); }
+setProgressIndeterminate(view, value) { return __webox.setProgressIndeterminate(view, value); }
+isProgressIndeterminate(view) { return __webox.isProgressIndeterminate(view); }
+setProgressMaxValue(view, max) { return __webox.setProgressMaxValue(view, max.intValue()); }
+getSecondaryProgress(view) { return __webox.getSecondaryProgress(view); }
+setSecondaryProgress(view, value) { return __webox.setSecondaryProgress(view, value.intValue()); }
+getImageAlphaValue(view) { return __webox.getImageAlphaValue(view); }
+setImageAlphaValue(view, alpha) { return __webox.setImageAlphaValue(view, alpha.intValue()); }
+getChildViews(view) { return __webox.getChildViews(view); }
+findViewsByText(view, text) { return __webox.findViewsByText(view, text); }
+getActivityTitleText(activity) { return __webox.getActivityTitleText(activity); }
+isActivityFinishingState(activity) { return __webox.isActivityFinishingState(activity); }
+isActivityDestroyedState(activity) { return __webox.isActivityDestroyedState(activity); }
+getTextScaleXValue(view) { return __webox.getTextScaleXValue(view); }
+setTextScaleXValue(view, scale) { return __webox.setTextScaleXValue(view, scale.floatValue()); }
+getTextLineSpacingMult(view) { return __webox.getTextLineSpacingMult(view); }
+getEditImeOptions(view) { return __webox.getEditImeOptions(view); }
+setEditImeOptions(view, options) { return __webox.setEditImeOptions(view, options.intValue()); }
+createTextView(text) { return __webox.createTextView(text); }
+createButton(text) { return __webox.createButton(text); }
+createEditText(hint) { return __webox.createEditText(hint); }
+createImageView() { return __webox.createImageView(); }
+createCheckBox(text) { return __webox.createCheckBox(text); }
+createSwitchView(text) { return __webox.createSwitchView(text); }
+createRadioButton(text) { return __webox.createRadioButton(text); }
+createToggleButton(text) { return __webox.createToggleButton(text); }
+createSeekBar() { return __webox.createSeekBar(); }
+createProgressBar() { return __webox.createProgressBar(); }
+createRatingBar() { return __webox.createRatingBar(); }
+createSpinner() { return __webox.createSpinner(); }
+createListView() { return __webox.createListView(); }
+createGridView() { return __webox.createGridView(); }
+createScrollView() { return __webox.createScrollView(); }
+createHorizontalScrollView() { return __webox.createHorizontalScrollView(); }
+createLinearLayout(vertical) { return __webox.createLinearLayout(vertical); }
+createFrameLayout() { return __webox.createFrameLayout(); }
+createRelativeLayout() { return __webox.createRelativeLayout(); }
+createRadioGroup() { return __webox.createRadioGroup(); }
+createSpaceView(widthDp, heightDp) { return __webox.createSpaceView(widthDp.intValue(), heightDp.intValue()); }
+createDividerView(color, heightDp) { return __webox.createDividerView(color.intValue(), heightDp.intValue()); }
+createBadgeView(text) { return __webox.createBadgeView(text); }
+createRedDotView() { return __webox.createRedDotView(); }
+createWebView() { return __webox.createWebView(); }
+setSpinnerItems(view, items) { return __webox.setSpinnerItems(view, items); }
+getSpinnerSelectedIndex(view) { return __webox.getSpinnerSelectedIndex(view); }
+setSpinnerSelection(view, index) { return __webox.setSpinnerSelection(view, index.intValue()); }
+setListViewItems(view, items) { return __webox.setListViewItems(view, items); }
+setGridViewItems(view, items) { return __webox.setGridViewItems(view, items); }
+loadWebViewUrl(view, url) { return __webox.loadWebViewUrl(view, url); }
+loadWebViewHtml(view, html) { return __webox.loadWebViewHtml(view, html); }
+webViewGoBack(view) { return __webox.webViewGoBack(view); }
+webViewCanGoBack(view) { return __webox.webViewCanGoBack(view); }
+webViewReload(view) { return __webox.webViewReload(view); }
+setWebViewJsEnabled(view, enabled) { return __webox.setWebViewJsEnabled(view, enabled); }
+getWebViewCurrentUrl(view) { return __webox.getWebViewCurrentUrl(view); }
+getWebViewPageTitle(view) { return __webox.getWebViewPageTitle(view); }
+setViewLayoutGravity(view, gravity) { return __webox.setViewLayoutGravity(view, gravity.intValue()); }
+setViewLayoutGravityName(view, name) { return __webox.setViewLayoutGravityName(view, name); }
+addRelativeLayoutRule(view, verb, subjectId) { return __webox.addRelativeLayoutRule(view, verb, subjectId.intValue()); }
+getGravityValue(name) { return __webox.getGravityValue(name); }
+getRelativeRuleValue(name) { return __webox.getRelativeRuleValue(name); }
+setTextCompoundDrawableFile(view, side, path) { return __webox.setTextCompoundDrawableFile(view, side, path); }
+setTextShadow(view, radiusDp, dxDp, dyDp, color) { return __webox.setTextShadow(view, radiusDp.floatValue(), dxDp.floatValue(), dyDp.floatValue(), color.intValue()); }
+setViewTextColorRange(view, start, end, color) { return __webox.setViewTextColorRange(view, start.intValue(), end.intValue(), color.intValue()); }
+appendStyledText(view, text, color, bold) { return __webox.appendStyledText(view, text, color.intValue(), bold); }
+createTitleBarView(title) { return __webox.createTitleBarView(title); }
+createSettingRowView(title, subtitle) { return __webox.createSettingRowView(title, subtitle); }
+createSwitchRowView(title, checked) { return __webox.createSwitchRowView(title, checked); }
+createSectionHeaderView(text) { return __webox.createSectionHeaderView(text); }
+getRowSwitchView(row) { return __webox.getRowSwitchView(row); }
+setImageFromUrl(view, url) { return __webox.setImageFromUrl(view, url); }
+setImageFromBase64(view, base64) { return __webox.setImageFromBase64(view, base64); }
+setImagePlaceholderColor(view, color) { return __webox.setImagePlaceholderColor(view, color.intValue()); }
+getFriendSummary(wxid) { return __webox.getFriendSummary(wxid); }
+getGroupSummary(roomId) { return __webox.getGroupSummary(roomId); }
+getSnsSummary(snsId) { return __webox.getSnsSummary(Long.parseLong(String.valueOf(snsId))); }
+getTalkerSummary(talker) { return __webox.getTalkerSummary(talker); }
+getSelfSummary() { return __webox.getSelfSummary(); }
+longClickListener(method) { return __webox.longClickListener(method); }
+touchListener(method) { return __webox.touchListener(method); }
+keyListener(method) { return __webox.keyListener(method); }
+focusChangeListener(method) { return __webox.focusChangeListener(method); }
+textChangeListener(method) { return __webox.textChangeListener(method); }
+textChangeListenerFor(view, method) { return __webox.textChangeListenerFor(view, method); }
+checkedChangeListener(method) { return __webox.checkedChangeListener(method); }
+seekBarChangeListener(method) { return __webox.seekBarChangeListener(method); }
+itemClickListener(method) { return __webox.itemClickListener(method); }
+itemLongClickListener(method) { return __webox.itemLongClickListener(method); }
+scrollChangeListener(method) { return __webox.scrollChangeListener(method); }
+showListDialog(title, items, method) { return __webox.showListDialog(title, items, method); }
+showSingleChoiceDialog(title, items, checkedIndex, method) { return __webox.showSingleChoiceDialog(title, items, checkedIndex.intValue(), method); }
+showMultiChoiceDialog(title, items, method) { return __webox.showMultiChoiceDialog(title, items, method); }
+showSeekBarDialog(title, max, initial, method) { return __webox.showSeekBarDialog(title, max.intValue(), initial.intValue(), method); }
+showProgressDialog(title, message) { return __webox.showProgressDialog(title, message); }
+updateProgressDialog(id, progress, message) { return __webox.updateProgressDialog(id.intValue(), progress.intValue(), message); }
+dismissProgressDialog(id) { return __webox.dismissProgressDialog(id.intValue()); }
+showDatePickerDialog(year, month, day, method) { return __webox.showDatePickerDialog(year.intValue(), month.intValue(), day.intValue(), method); }
+showTimePickerDialog(hour, minute, method) { return __webox.showTimePickerDialog(hour.intValue(), minute.intValue(), method); }
+showCustomViewDialog(title, view, okMethod, cancelMethod) { return __webox.showCustomViewDialog(title, view, okMethod, cancelMethod); }
+showBottomListDialog(title, items, method) { return __webox.showBottomListDialog(title, items, method); }
+showPopupMenu(anchor, items, method) { return __webox.showPopupMenu(anchor, items, method); }
+showListPopup(anchor, items, method) { return __webox.showListPopup(anchor, items, method); }
+postDelayedTask(delayMs, method) { return __webox.postDelayedTask(Long.parseLong(String.valueOf(delayMs)), method); }
+postIntervalTask(periodMs, method) { return __webox.postIntervalTask(Long.parseLong(String.valueOf(periodMs)), method); }
+cancelTask(id) { return __webox.cancelTask(id.intValue()); }
+cancelAllTasks() { return __webox.cancelAllTasks(); }
+getActiveTaskCount() { return __webox.getActiveTaskCount(); }
+runOnUiThreadMethod(method) { return __webox.runOnUiThreadMethod(method); }
+registerService(name, method) { return __webox.registerService(name, method); }
+unregisterService(name) { return __webox.unregisterService(name); }
+hasService(targetPluginId, name) { return __webox.hasService(targetPluginId, name); }
+getServiceNames(targetPluginId) { return __webox.getServiceNames(targetPluginId); }
+callService(targetPluginId, name, argText) { return __webox.callService(targetPluginId, name, argText); }
+listPluginFiles() { return __webox.listPluginFiles(); }
+pluginFileExists(name) { return __webox.pluginFileExists(name); }
+getPluginFileSize(name) { return __webox.getPluginFileSize(name); }
+getPluginFileModified(name) { return __webox.getPluginFileModified(name); }
+deletePluginFile(name) { return __webox.deletePluginFile(name); }
+getPluginDirSizeBytes() { return __webox.getPluginDirSizeBytes(); }
+getConfigKeys() { return __webox.getConfigKeys(); }
+getConfigMap() { return __webox.getConfigMap(); }
+hasConfigKey(key) { return __webox.hasConfigKey(key); }
+removeConfigKey(key) { return __webox.removeConfigKey(key); }
+clearConfig() { return __webox.clearConfig(); }
+getRecentHostLogs(count) { return __webox.getRecentHostLogs(count.intValue()); }
+getHostLogCount() { return __webox.getHostLogCount(); }
+getClipboardHistory(count) { return __webox.getClipboardHistory(count.intValue()); }
+clearClipboardHistory() { return __webox.clearClipboardHistory(); }
+watchPluginDir(method) { return __webox.watchPluginDir(method); }
+unwatchPluginDir(id) { return __webox.unwatchPluginDir(id.intValue()); }
+getObjectFieldNames(obj) { return __webox.getObjectFieldNames(obj); }
+getClassMethodNames(className) { return __webox.getClassMethodNames(className); }
+getStaticFieldValue(className, field) { return __webox.getStaticFieldValue(className, field); }
+setStaticFieldValue(className, field, value) { return __webox.setStaticFieldValue(className, field, value); }
+invokeStaticMethodByName(className, method, argText) { return __webox.invokeStaticMethodByName(className, method, argText); }
+getObjectClassName(obj) { return __webox.getObjectClassName(obj); }
+isObjectInstanceOf(obj, className) { return __webox.isObjectInstanceOf(obj, className); }
+getSuperclassName(className) { return __webox.getSuperclassName(className); }
+httpPostJson(url, jsonText, method) { return __webox.httpPostJson(url, jsonText, method); }
+httpGetBlocking(url, timeoutMs) { return __webox.httpGetBlocking(url, Long.parseLong(String.valueOf(timeoutMs))); }
+httpPostJsonBlocking(url, jsonText, timeoutMs) { return __webox.httpPostJsonBlocking(url, jsonText, Long.parseLong(String.valueOf(timeoutMs))); }
+setLongClick(view, method) { view.setOnLongClickListener(__webox.longClickListener(method)); }
+setTouch(view, method) { view.setOnTouchListener(__webox.touchListener(method)); }
+setKey(view, method) { view.setOnKeyListener(__webox.keyListener(method)); }
+setFocusChange(view, method) { view.setOnFocusChangeListener(__webox.focusChangeListener(method)); }
+setTextChange(view, method) { view.addTextChangedListener(__webox.textChangeListenerFor(view, method)); }
+setCheckedChange(view, method) { view.setOnCheckedChangeListener(__webox.checkedChangeListener(method)); }
+setItemClick(view, method) { view.setOnItemClickListener(__webox.itemClickListener(method)); }
+setItemLongClick(view, method) { view.setOnItemLongClickListener(__webox.itemLongClickListener(method)); }
+setScrollChange(view, method) { view.setOnScrollListener(__webox.scrollChangeListener(method)); }
+""".trimIndent()
 }
 
 /** 菜单种类标识(菜单收集会话与 add* 登记的对应关系)。 */

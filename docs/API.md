@@ -413,6 +413,225 @@ Bean/存储层路线,统计走只读 SQL,UI 走真实 View 操作),
 > 由 322 增至 1165(`grep -c ' fun ' ApiBridge.kt` = 1206,
 > 含 private 内部函数与重载;`getApiCount()` 反射实测
 > declaredMethods = 1213)。PRELUDE 包装与桥函数名差集为 0。
+
+### 深度开放(第十四批,纯新增)
+
+用户口径:不要设备读数、不要实用工具库(第十三批的
+`WeChatDeviceInfo`/`WeChatToolExt2` 本批冻结),只挖其余各域,
+且**不动任何现有 API**——本批 362 个全是新增,现有 1165 个的
+签名/语义/实现零改动。挖法:字段矩阵补缺(Bean/表行每个可读
+字段 × 按 id / 按 svrId 两路)、查询维度两两组合(作者/类型/
+时间/关键词/会话/方向 × get/count/search 三态)、UI 控件
+getter/setter 成对 + 从零构建控件、监听器与对话框全家桶、
+插件生态基建(定时器/服务注册表/文件监听/配置监听)。
+
+**命名规范(全批统一,别猜)**:单字段读 `get<对象><字段>(id)`;
+布尔判定 `is<对象><条件>(id)`;列表 `get<...>(..., limit)`,
+**limit 永远是最后一个参数**;计数 `count<...>(...)` 不带
+limit;搜索 `search<...>(keyword…, limit)`。id 参数名统一:
+`msgId`/`svrId`(消息,Long)、`snsId`(朋友圈,Long)、
+`commentSvrId`(评论,Long)、`wxid`(联系人)、`roomId`(群)、
+`talker`(会话)、`userName`(朋友圈作者)。时间参数:消息域
+毫秒 `sinceMs`/`startMs`/`endMs`,朋友圈域秒 `sinceSec`/
+`startSec`/`endSec`(与各域既有口径一致)。失败口径同第十三批:
+计数失败返 -1,列表失败返空,单值失败返空串/0/null。
+
+**消息字段补缺(40 个,`WeChatMsgFields` 追加)**:引用消息的
+被引用 svrId/来源/会话、拍一拍的会话/已读状态/记录数/记录
+svrId、系统消息 type 与模板、图片 `<img>` 的 length/缩略图
+尺寸/encryver/原始 md5/hevc 中图大小/缩略图 key、表情 md5
+兜底链(imgPath → XML md5)、talkerId/msgSeq 直查,外加任意
+XML 字段逃生口 `getMsgXmlTag/Section/Attr`、`getMsgAppTag`
+(appmsg 内任意标签)——字段没开专用接口时用逃生口自己挖:
+
+`getMsgQuoteSvrId` `getMsgQuoteSource` `getMsgQuoteTalker` `getMsgQuoteSvrIdBySvrId` `getMsgQuoteSourceBySvrId` `getMsgQuoteTalkerBySvrId` `getMsgPatChatUser` `getMsgPatReadStatus` `getMsgPatRecordNum` `getMsgPatSvrId` `getMsgPatChatUserBySvrId` `getMsgPatReadStatusBySvrId` `getMsgPatRecordNumBySvrId` `getMsgPatSvrIdBySvrId` `getMsgXmlTag` `getMsgXmlSection` `getMsgXmlAttr` `getMsgAppTag` `getMsgXmlTagBySvrId` `getMsgXmlSectionBySvrId` `getMsgXmlAttrBySvrId` `getMsgAppTagBySvrId` `getMsgImageLength` `getMsgImageThumbLength` `getMsgImageThumbWidth` `getMsgImageThumbHeight` `getMsgImageEncryVer` `getMsgImageOriginMd5` `getMsgImageHevcMidSize` `getMsgImageThumbKey` `getMsgSysType` `getMsgSysTemplate` `getMsgSysTypeBySvrId` `getMsgSysTemplateBySvrId` `getMsgEmojiMd5` `getMsgEmojiMd5BySvrId` `getMsgTalkerId` `getMsgSeq` `getMsgTalkerIdBySvrId` `getMsgSeqBySvrId`
+
+```java
+// 引用消息溯源:这条引用回复引的是哪条消息、原话是什么
+long qsvr = getMsgQuoteSvrId(msg.getMsgId());
+if (qsvr > 0) {
+    log("被引用 svrId=" + qsvr + " 内容=" + getMsgContentBySvrId(qsvr));
+}
+// 任意 appmsg 字段自己挖(没专用接口时)
+String t = getMsgAppTag(msg.getMsgId(), "title");
+```
+
+**转账 / 红包只读解析(42 个,`WeChatMsgParse`)**:转账的
+transactionid/transferid/付款方/收款方/金额(分)/备注/
+paysubtype 等 `wcpayinfo` 全字段 + 整表 Map;红包的 sendId/
+nativeUrl/祝福语/发送者标题等宿主已解析字段 + 整表 Map。
+**只读解析,不碰领取**(红线不变):
+
+`getMsgTransferTransactionId` `getMsgTransferId` `getMsgTransferBeginTime` `getMsgTransferPayer` `getMsgTransferReceiver` `getMsgTransferInvalidTime` `getMsgTransferFeeDesc` `getMsgTransferTotalFee` `getMsgTransferFeeType` `getMsgTransferMemo` `getMsgTransferPaySubtype` `getMsgTransferTransactionIdBySvrId` `getMsgTransferIdBySvrId` `getMsgTransferBeginTimeBySvrId` `getMsgTransferPayerBySvrId` `getMsgTransferReceiverBySvrId` `getMsgTransferInvalidTimeBySvrId` `getMsgTransferFeeDescBySvrId` `getMsgTransferTotalFeeBySvrId` `getMsgTransferFeeTypeBySvrId` `getMsgTransferMemoBySvrId` `getMsgTransferPaySubtypeBySvrId` `getMsgTransferMap` `getMsgTransferMapBySvrId` `getMsgRedPacketSendId` `getMsgRedPacketNativeUrl` `getMsgRedPacketType` `getMsgRedPacketChannelId` `getMsgRedPacketSceneId` `getMsgRedPacketWish` `getMsgRedPacketSenderTitle` `getMsgRedPacketHeadImgUrl` `getMsgRedPacketSendIdBySvrId` `getMsgRedPacketNativeUrlBySvrId` `getMsgRedPacketTypeBySvrId` `getMsgRedPacketChannelIdBySvrId` `getMsgRedPacketSceneIdBySvrId` `getMsgRedPacketWishBySvrId` `getMsgRedPacketSenderTitleBySvrId` `getMsgRedPacketHeadImgUrlBySvrId` `getMsgRedPacketMap` `getMsgRedPacketMapBySvrId`
+
+```java
+// 转账消息记账:谁转给谁、多少钱(分)、备注是什么
+void onHandleMsg(Object msg) {
+    if (msg.isTransfer()) {
+        log(getMsgTransferPayer(msg.getMsgId()) + " -> "
+            + getMsgTransferReceiver(msg.getMsgId()) + " : "
+            + getMsgTransferTotalFee(msg.getMsgId()) + "分 "
+            + getMsgTransferMemo(msg.getMsgId()));
+    }
+}
+```
+
+**消息查询组合(58 个,`WeChatMsgCombo`)**:已有维度两两组合:
+类型×时间(会话内/全局)、发送者×类型、方向×类型、关键词×
+类型、媒体×时间段、方向×时间、@我消息(按 msgSource 判定)、
+关键词定位(第 N 条/msgId 列表)、按类型/时段导出文本、群
+发言×时间、本年/本周/本月快捷口径、星期分布、去重维度、
+会话活跃排行:
+
+`countMessagesByTypeSince` `getMessagesByTypeSince` `countMessagesByTypeBetween` `getMessagesByTypeBetween` `countAllMessagesByTypeSince` `getAllMessagesByTypeSince` `countMessagesFromSenderByType` `getMessagesFromSenderByType` `countSentMessagesByType` `getSentMessagesByType` `countReceivedMessagesByType` `getReceivedMessagesByType` `countMyMessagesByType` `countTheirMessagesByType` `searchMessagesByType` `searchMessagesInTalkerByType` `countKeywordMessagesByType` `getImageMessagesBetween` `countImageMessagesBetween` `getVideoMessagesBetween` `countVideoMessagesBetween` `getVoiceMessagesBetween` `countVoiceMessagesBetween` `countSentMessagesSince` `getSentMessagesSince` `countReceivedMessagesSince` `getReceivedMessagesSince` `getMyMessagesSince` `countMyMessagesSince` `getTheirMessagesSince` `countTheirMessagesSince` `getAtMeMessages` `countAtMeMessages` `getAllAtMeMessages` `getMessagesBeforeId` `getKeywordNthMessage` `getKeywordMessageIds` `searchSentMessages` `exportMessagesTextRange` `exportMessagesTextByType` `exportMessagesTextSince` `getGroupTopSpeakersSince` `getGroupMemberMessageCountSince` `getAllMessageCountByDay` `getAllMessageCountByMonth` `countMessagesThisYear` `countMessagesThisYearIn` `getMessagesThisYear` `getAllMessagesThisWeek` `getAllMessagesThisMonth` `getMessageCountByWeekday` `getBusiestWeekday` `getDistinctMsgTypes` `countDistinctMsgTypes` `getDistinctSenders` `countDistinctSenders` `getShortestMessage` `getTopTalkersSince`
+
+```java
+// 群周报:本周发言榜 + @我的消息数,一屏看完
+long weekAgo = System.currentTimeMillis() - 7L * 24 * 3600 * 1000;
+java.util.List top = getGroupTopSpeakersSince(roomId, weekAgo, 5);
+for (Object row : top) {
+    log(row.get("wxid") + " 本周发言 " + row.get("count"));
+}
+log("本周 @我 " + countAtMeMessages(roomId) + " 条");
+```
+
+**朋友圈组合与互动关系(42 个,`WeChatSnsCombo`)**:作者×
+类型/时间/关键词组合、createTime 游标翻页、我发出的互动、
+我收到的互动排行(点赞榜/评论榜)、评论按 commentSvrId 的
+字段矩阵、跨帖评论、作者排行、按作者导出、缓存侧组合
+(Between/作者+关键词/已删计数/作者+类型/全缓存导出):
+
+`getSnsByUserAndType` `countSnsByUserAndType` `getSnsByUserSince` `getSnsByUserBetween` `countSnsByUserBetween` `searchSnsByUserAndKeyword` `searchSnsByKeywordAndType` `countSnsByContentType` `getSnsByTypeBetween` `getSnsListBefore` `getSnsByUserBefore` `getCachedSnsBefore` `getMySnsComments` `countMySnsComments` `getMySnsLikesGiven` `getMyLikedSnsList` `getTopLikersOfMe` `getTopCommentersOfMe` `getLikesReceivedFrom` `getCommentCountWith` `getSnsCommentsReceivedList` `getSnsLikesReceivedList` `getSnsCommentMapById` `getSnsCommentFieldById` `getSnsCommentTextById` `getSnsCommentAuthorById` `getSnsCommentTimeById` `getSnsCommentTypeById` `getSnsIdByCommentId` `isSnsCommentLikeById` `getSnsCommentTextList` `getCommentsByUserGlobal` `countCommentsByUserGlobal` `getSnsAuthorRanking` `getSnsMediaUrlsByUser` `getSnsMediaByType` `exportSnsTextByUser` `getCachedSnsBetween` `searchCachedSnsByUser` `getDeletedSnsCountByUser` `getCachedSnsByUserAndType` `exportCachedSnsText`
+
+```java
+// 导出某个好友的全部缓存朋友圈(含已删除标记)存进插件文件
+String text = exportCachedSnsText(500);
+writePluginFile("sns_export.txt", text);
+log("已导出 " + text.length() + " 字,点赞我最多的人:");
+for (Object row : getTopLikersOfMe(3)) {
+    log(row.get("userName") + " x" + row.get("count"));
+}
+```
+
+**联系人 / 会话补缺(21 个,`WeChatContactExt`/`WeChatConversationExt` 追加)**:
+
+`getGroupField` `getGroupsOfMemberInfos` `getChatroomsSortedByMemberCount` `getGroupsByMemberCountRange` `getContactsByType` `countContactsByType` `getLabelMembersInfo` `getFriendsByCommonGroupCount` `getGroupMembersRankedByMsgCount` `getConversationUnreadCount` `getConversationTime` `getConversationAttrFlag` `getConversationMap` `countUnreadGroupConversations` `countUnreadPrivateConversations` `countUnreadOfficialConversations` `getTotalGroupUnread` `getTotalPrivateUnread` `getUnreadTalkers` `getConversationListByKind` `getUnreadConversationMaps`
+
+```java
+// 未读速览:哪类会话在堆未读
+log("群未读 " + getTotalGroupUnread() + " 条 / 私聊未读 "
+    + getTotalPrivateUnread() + " 条");
+for (Object t : getUnreadTalkers(5)) { log("未读会话: " + t); }
+```
+
+**UI 属性补缺(36 个,`WeChatUiTools` 追加)**:第十三批没铺到的
+getter/setter 对(pivot/translation/scale/rotationX/Y/
+elevation/可点性/hint 颜色/进度条 indeterminate 与第二进度/
+图片 alpha/子 View 列表/按文本批量查找/Activity 标题与
+存活态/字距缩放/输入法选项):
+
+`getViewRight` `getViewBottom` `getViewPivotX` `getViewPivotY` `setViewPivot` `getViewTranslationX` `getViewTranslationY` `getViewScaleX` `getViewScaleY` `getViewRotationXValue` `setViewRotationXValue` `getViewRotationYValue` `setViewRotationYValue` `getViewElevationPx` `isViewClickable` `isViewLongClickable` `setViewLongClickable` `getHintTextColor` `setHintTextColor` `setProgressIndeterminate` `isProgressIndeterminate` `setProgressMaxValue` `getSecondaryProgress` `setSecondaryProgress` `getImageAlphaValue` `setImageAlphaValue` `getChildViews` `findViewsByText` `getActivityTitleText` `isActivityFinishingState` `isActivityDestroyedState` `getTextScaleXValue` `setTextScaleXValue` `getTextLineSpacingMult` `getEditImeOptions` `setEditImeOptions`
+
+**UI 构建件(55 个,`WeChatUiBuild`)**:从零造控件——常用控件
+构造(以宿主 Application 为 Context)、数据装配(Spinner/
+ListView/GridView)、WebView 助手、布局参数(gravity 名查表/
+RelativeLayout 规则)、文本装饰(局部染色/追加富文本/阴影/
+一侧配图)、整页标准件(标题栏:返回键 tag=`webox_title_back`、
+右按钮 tag=`webox_title_right`;设置行;开关行:Switch 的
+tag=`webox_row_switch`,用 `getRowSwitchView` 取;分组头)、
+图片加载(URL 异步/文件/Base64/占位色):
+
+`createTextView` `createButton` `createEditText` `createImageView` `createCheckBox` `createSwitchView` `createRadioButton` `createToggleButton` `createSeekBar` `createProgressBar` `createRatingBar` `createSpinner` `createListView` `createGridView` `createScrollView` `createHorizontalScrollView` `createLinearLayout` `createFrameLayout` `createRelativeLayout` `createRadioGroup` `createSpaceView` `createDividerView` `createBadgeView` `createRedDotView` `createWebView` `setSpinnerItems` `getSpinnerSelectedIndex` `setSpinnerSelection` `setListViewItems` `setGridViewItems` `loadWebViewUrl` `loadWebViewHtml` `webViewGoBack` `webViewCanGoBack` `webViewReload` `setWebViewJsEnabled` `getWebViewCurrentUrl` `getWebViewPageTitle` `setViewLayoutGravity` `setViewLayoutGravityName` `addRelativeLayoutRule` `getGravityValue` `getRelativeRuleValue` `setTextCompoundDrawableFile` `setTextShadow` `setViewTextColorRange` `appendStyledText` `createTitleBarView` `createSettingRowView` `createSwitchRowView` `createSectionHeaderView` `getRowSwitchView` `setImageFromUrl` `setImageFromBase64` `setImagePlaceholderColor`
+
+```java
+// 整页骨架:标题栏 + 开关行 + 列表,五分钟搭一个设置页
+Object page() {
+    root = createLinearLayout(true);
+    bar = createTitleBarView("我的插件");
+    setClick(findViewByTagIn(bar, "webox_title_back"), "onBackClick");
+    root.addView(bar);
+    row = createSwitchRowView("启用功能", getBoolean("enabled", true));
+    setCheckedChange(getRowSwitchView(row), "onEnabledChange");
+    root.addView(row);
+    list = createListView();
+    setListViewItems(list, getConfigKeys());
+    setItemClick(list, "onItemClick");
+    root.addView(list);
+    return root;
+}
+void onEnabledChange(Object view, boolean checked) {
+    putBoolean("enabled", checked);
+}
+```
+
+**监听器 / 对话框 / 弹窗(24 个,桥内手写)**:与 `clickListener`
+对偶的监听器全家桶(回调签名约定同 clickListener:优先带参、
+逐级回退无参;PRELUDE 另给 `setLongClick`/`setTouch`/`setKey`/
+`setFocusChange`/`setTextChange`/`setCheckedChange`/
+`setItemClick`/`setItemLongClick`/`setScrollChange` 九个便利
+setter)+ 系统对话框与浮层(方法名回调,不用脚本对象转接口):
+
+`longClickListener` `touchListener` `keyListener` `focusChangeListener` `textChangeListener` `textChangeListenerFor` `checkedChangeListener` `seekBarChangeListener` `itemClickListener` `itemLongClickListener` `scrollChangeListener` `showListDialog` `showSingleChoiceDialog` `showMultiChoiceDialog` `showSeekBarDialog` `showProgressDialog` `updateProgressDialog` `dismissProgressDialog` `showDatePickerDialog` `showTimePickerDialog` `showCustomViewDialog` `showBottomListDialog` `showPopupMenu` `showListPopup`
+
+```java
+// 列表对话框选完直接发消息;进度框句柄式更新
+void onPickFriend(int index, String name) {
+    sendText(pickedWxid(index), "你好");
+}
+showListDialog("选择好友", friendNames(), "onPickFriend");
+int dlg = showProgressDialog("处理中", "开始");
+updateProgressDialog(dlg, 50, "一半了");
+dismissProgressDialog(dlg);
+```
+
+**插件生态基建(39 个,桥内手写)**:定时器(主线程、句柄取消)、
+主线程投递、插件间服务注册表(登记自己的脚本方法给别人调)、
+插件文件补缺、配置键管理、宿主日志直读(最近 300 条滚动
+缓冲)、剪贴板历史(宿主监听留存 50 条)、目录文件监听、
+反射补缺、HTTP 补缺(JSON 直发/同步版——同步版阻塞调用
+线程,别在主线程与回调里用):
+
+`postDelayedTask` `postIntervalTask` `cancelTask` `cancelAllTasks` `getActiveTaskCount` `runOnUiThreadMethod` `registerService` `unregisterService` `hasService` `getServiceNames` `callService` `listPluginFiles` `pluginFileExists` `getPluginFileSize` `getPluginFileModified` `deletePluginFile` `getPluginDirSizeBytes` `getConfigKeys` `getConfigMap` `hasConfigKey` `removeConfigKey` `clearConfig` `getRecentHostLogs` `getHostLogCount` `getClipboardHistory` `clearClipboardHistory` `watchPluginDir` `unwatchPluginDir` `getObjectFieldNames` `getClassMethodNames` `getStaticFieldValue` `setStaticFieldValue` `invokeStaticMethodByName` `getObjectClassName` `isObjectInstanceOf` `getSuperclassName` `httpPostJson` `httpGetBlocking` `httpPostJsonBlocking`
+
+```java
+// 服务注册表:A 插件登记服务,B 插件一行调用
+// 插件 A:
+void onLoad() { registerService("echo", "doEcho"); }
+void doEcho(String text) { log("echo: " + text); }
+// 插件 B:
+callService("插件A的id", "echo", "hello");
+// 定时器:每 60 秒报一次未读总数,卸载时记得 cancelTask
+int tid = postIntervalTask(60000, "onTick");
+void onTick() { toast("未读 " + getTotalUnreadCount()); }
+```
+
+**一步到位的组合摘要(5 个,`WeChatHostExt` 追加)**:高频三五步
+合成一次调用——名片摘要(显示名/标签/共同群/消息量)、群摘要
+(群信息 + 我的发言数 + 头号发言者)、朋友圈摘要(详情 + 赞评
+数 + 我是否赞过 + 作者显示名)、会话摘要、自己账号摘要:
+
+`getFriendSummary` `getGroupSummary` `getSnsSummary` `getTalkerSummary` `getSelfSummary`
+
+```java
+// 好友名片一键拿全,不再查名→查标签→查共同群来回四五次
+Object s = getFriendSummary(wxid);
+log(s.get("displayName") + " 标签=" + s.get("labelNames")
+    + " 共同群=" + s.get("commonGroupCount")
+    + " 历史消息=" + s.get("messageCount"));
+```
+
+**新回调(6 个,不计入桥函数数)**:`onSnsNewPost(snsId, snapshot)`
+(新帖首次入缓存,SnsGuard insert 钩子)、`onChatEnter(talker)` /
+`onChatExit(talker)`(聊天窗口切换,ChatFooter.setUserName 钩子)、
+`onInputTextChange(text)`(输入框文本变化,同钩子点挂 TextWatcher
+300ms 去抖)、`onConfigChange(key)`(本插件配置被 put/remove 时,
+仅自己)、`onPageShow()` / `onPageHide()`(本插件整页打开/关闭时,
+仅自己)。
+
+> 第十四批新增 **362** 个桥函数(生成委托 299 + 桥内手写 63)。
+> 桥函数公开名总数由 1165 增至 **1527**;`getApiCount()` 反射
+> 实测 declaredMethods = 1608。PRELUDE 包装与桥函数名差集为 0。
+> 未达 2000 的差额原因见本节末尾「未落地(第十四批)」。
 ### 未落地(第九批评估后跳过,不硬凑)
 
 - `setFriendRemark(wxid, remark)`:备注必须走微信存储层(联系人
@@ -426,6 +645,34 @@ Bean/存储层路线,统计走只读 SQL,UI 走真实 View 操作),
   的条目绑定方法在 WeKit/WeChatKit 里均无定位证据(WeKit 的朋友圈
   条目处理都从其他 hook 拿到的 View 里反解 SnsInfo,从不挂适配器
   绑定点),不硬凑,故跳过。
+
+### 未落地(第十四批,评估后跳过,不注水)
+
+- **总量差额说明**:本批 +362 → 总数 1527,未达 2000。差额来自
+  三处硬约束:(1) 用户点名排除的设备读数/实用工具库两域在
+  第十三批值 314 个,本批冻结不许动;(2) Bean 的 getter 透传
+  包装被拒——插件在 BeanShell 里可以直接调 `msg.isText()`、
+  `msg.getContent()` 等 Bean 方法(见第 7 节示例),再包一层
+  同义桥函数就是注水;(3) 无证据的字段/表一律跳过(见下)。
+- `getVoiceTransText(msgId)`(语音转文字结果直读):WeKit/
+  WeChatKit/本仓三处代码均无语音转写结果表/字段证据,跳过。
+- 会话草稿直读:草稿的表/字段无实证(不在 rconversation 已知
+  列内),跳过。
+- 群二维码信息直读:无证据,跳过。
+- rcontact 的 sex/province/city/signature 字段:WeKit 的
+  CONTACT_FIELDS 与本仓联系人查询均无此四列实证,跳过。
+- 群内自设显示名(chatroom selfDisplayName):无字段证据,跳过。
+- appmsg 文件/链接子类型的专项计数:只能靠 content LIKE 匹配
+  `<type>` 标签,会把引用消息的 refermsg 内容误算,口径不可靠,
+  跳过(按 type 顶层计数已有 `countMessagesByType` 系列)。
+- `onConversationListChange` 回调:会话列表的增删改没有已定位
+  的干净 hook 点(列表由 WCDB 查询驱动渲染),不硬挂,跳过。
+- `onMessageSendResult` 回调:发送结果回执没有已定位的统一
+  分发点,跳过。
+- 简单 HTTP 服务端:插件内嵌 HTTP server 涉及端口占用与宿主
+  进程生命周期管理,本批没把握做稳,跳过。
+- 共享 KV 的过期时间版:现有共享 KV 是宿主持久化存储,加 TTL
+  需要后台清理语义,本批只做了键管理补缺,TTL 版跳过。
 
 ### Hook / 反射 / 类加载(高级)
 

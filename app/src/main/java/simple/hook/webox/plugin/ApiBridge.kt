@@ -43,6 +43,11 @@ import simple.hook.webox.core.WeChatMsgFields
 import simple.hook.webox.core.WeChatMsgStats
 import simple.hook.webox.core.WeChatSnsExt
 import simple.hook.webox.core.WeChatToolExt2
+import simple.hook.webox.core.WeChatEventExt
+import simple.hook.webox.core.WeChatMsgCombo
+import simple.hook.webox.core.WeChatMsgParse
+import simple.hook.webox.core.WeChatSnsCombo
+import simple.hook.webox.core.WeChatUiBuild
 import simple.hook.webox.core.WeChatUiTools
 import simple.hook.webox.core.WeChatUiExt
 import simple.hook.webox.core.WeChatUiHooks
@@ -214,17 +219,41 @@ class ApiBridge(
     // ===== 配置(PluginConfigMethod) =====
 
     fun getString(key: String, def: String): String = config.getString(key, def)
-    fun putString(key: String, value: String) = config.putString(key, value)
+
+    // 第十四批:put 成功后给本插件分发 onConfigChange(key)(纯追加通知,
+    // 不改变既有读写语义;分发失败绝不影响写入结果)
+    private fun notifyConfigChanged(key: String) {
+        runCatching { PluginHost.dispatchConfigChange(pluginId, key) }
+    }
+
+    fun putString(key: String, value: String) {
+        config.putString(key, value); notifyConfigChanged(key)
+    }
+
     fun getStringSet(key: String, def: Set<String>): Set<String> = config.getStringSet(key, def)
-    fun putStringSet(key: String, value: Set<String>) = config.putStringSet(key, value)
+    fun putStringSet(key: String, value: Set<String>) {
+        config.putStringSet(key, value); notifyConfigChanged(key)
+    }
+
     fun getBoolean(key: String, def: Boolean): Boolean = config.getBoolean(key, def)
-    fun putBoolean(key: String, value: Boolean) = config.putBoolean(key, value)
+    fun putBoolean(key: String, value: Boolean) {
+        config.putBoolean(key, value); notifyConfigChanged(key)
+    }
+
     fun getInt(key: String, def: Int): Int = config.getInt(key, def)
-    fun putInt(key: String, value: Int) = config.putInt(key, value)
+    fun putInt(key: String, value: Int) {
+        config.putInt(key, value); notifyConfigChanged(key)
+    }
+
     fun getFloat(key: String, def: Float): Float = config.getFloat(key, def)
-    fun putFloat(key: String, value: Float) = config.putFloat(key, value)
+    fun putFloat(key: String, value: Float) {
+        config.putFloat(key, value); notifyConfigChanged(key)
+    }
+
     fun getLong(key: String, def: Long): Long = config.getLong(key, def)
-    fun putLong(key: String, value: Long) = config.putLong(key, value)
+    fun putLong(key: String, value: Long) {
+        config.putLong(key, value); notifyConfigChanged(key)
+    }
 
     // ===== 插件目录文件(第九批:只许插件读写自己目录内) =====
 
@@ -4825,4 +4854,1818 @@ class ApiBridge(
 
     fun getActiveThreadCount(): Int =
         WeChatHostExt.activeThreadCount()
+
+    // ===== 第十四批:core 委托(生成,按域分节见 docs/API.md) =====
+
+    fun getMsgQuoteSvrId(msgId: Long): Long =
+        WeChatMsgFields.msgQuoteSvrId(msgId)
+
+    fun getMsgQuoteSource(msgId: Long): String =
+        WeChatMsgFields.msgQuoteSource(msgId)
+
+    fun getMsgQuoteTalker(msgId: Long): String =
+        WeChatMsgFields.msgQuoteTalker(msgId)
+
+    fun getMsgQuoteSvrIdBySvrId(svrId: Long): Long =
+        WeChatMsgFields.msgQuoteSvrIdBySvr(svrId)
+
+    fun getMsgQuoteSourceBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgQuoteSourceBySvr(svrId)
+
+    fun getMsgQuoteTalkerBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgQuoteTalkerBySvr(svrId)
+
+    fun getMsgPatChatUser(msgId: Long): String =
+        WeChatMsgFields.msgPatChatUser(msgId)
+
+    fun getMsgPatReadStatus(msgId: Long): Int =
+        WeChatMsgFields.msgPatReadStatus(msgId)
+
+    fun getMsgPatRecordNum(msgId: Long): Int =
+        WeChatMsgFields.msgPatRecordNum(msgId)
+
+    fun getMsgPatSvrId(msgId: Long): Long =
+        WeChatMsgFields.msgPatSvrId(msgId)
+
+    fun getMsgPatChatUserBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgPatChatUserBySvr(svrId)
+
+    fun getMsgPatReadStatusBySvrId(svrId: Long): Int =
+        WeChatMsgFields.msgPatReadStatusBySvr(svrId)
+
+    fun getMsgPatRecordNumBySvrId(svrId: Long): Int =
+        WeChatMsgFields.msgPatRecordNumBySvr(svrId)
+
+    fun getMsgPatSvrIdBySvrId(svrId: Long): Long =
+        WeChatMsgFields.msgPatSvrIdBySvr(svrId)
+
+    fun getMsgXmlTag(msgId: Long, tag: String): String =
+        WeChatMsgFields.msgXmlTag(msgId, tag)
+
+    fun getMsgXmlSection(msgId: Long, tag: String): String =
+        WeChatMsgFields.msgXmlSection(msgId, tag)
+
+    fun getMsgXmlAttr(msgId: Long, tag: String, attr: String): String =
+        WeChatMsgFields.msgXmlAttr(msgId, tag, attr)
+
+    fun getMsgAppTag(msgId: Long, tag: String): String =
+        WeChatMsgFields.msgAppTag(msgId, tag)
+
+    fun getMsgXmlTagBySvrId(svrId: Long, tag: String): String =
+        WeChatMsgFields.msgXmlTagBySvr(svrId, tag)
+
+    fun getMsgXmlSectionBySvrId(svrId: Long, tag: String): String =
+        WeChatMsgFields.msgXmlSectionBySvr(svrId, tag)
+
+    fun getMsgXmlAttrBySvrId(svrId: Long, tag: String, attr: String): String =
+        WeChatMsgFields.msgXmlAttrBySvr(svrId, tag, attr)
+
+    fun getMsgAppTagBySvrId(svrId: Long, tag: String): String =
+        WeChatMsgFields.msgAppTagBySvr(svrId, tag)
+
+    fun getMsgImageLength(msgId: Long): Long =
+        WeChatMsgFields.msgImageLength(msgId)
+
+    fun getMsgImageThumbLength(msgId: Long): Long =
+        WeChatMsgFields.msgImageThumbLength(msgId)
+
+    fun getMsgImageThumbWidth(msgId: Long): Int =
+        WeChatMsgFields.msgImageThumbWidth(msgId)
+
+    fun getMsgImageThumbHeight(msgId: Long): Int =
+        WeChatMsgFields.msgImageThumbHeight(msgId)
+
+    fun getMsgImageEncryVer(msgId: Long): Int =
+        WeChatMsgFields.msgImageEncryVer(msgId)
+
+    fun getMsgImageOriginMd5(msgId: Long): String =
+        WeChatMsgFields.msgImageOriginMd5(msgId)
+
+    fun getMsgImageHevcMidSize(msgId: Long): Long =
+        WeChatMsgFields.msgImageHevcMidSize(msgId)
+
+    fun getMsgImageThumbKey(msgId: Long): String =
+        WeChatMsgFields.msgImageThumbKey(msgId)
+
+    fun getMsgSysType(msgId: Long): String =
+        WeChatMsgFields.msgSysType(msgId)
+
+    fun getMsgSysTemplate(msgId: Long): String =
+        WeChatMsgFields.msgSysTemplate(msgId)
+
+    fun getMsgSysTypeBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgSysTypeBySvr(svrId)
+
+    fun getMsgSysTemplateBySvrId(svrId: Long): String =
+        WeChatMsgFields.msgSysTemplateBySvr(svrId)
+
+    fun getMsgEmojiMd5(msgId: Long): String =
+        WeChatMsgFields.msgEmojiMd5(msgId)
+
+    fun getMsgEmojiMd5BySvrId(svrId: Long): String =
+        WeChatMsgFields.msgEmojiMd5BySvr(svrId)
+
+    fun getMsgTalkerId(msgId: Long): Int =
+        WeChatMsgFields.msgTalkerId(msgId)
+
+    fun getMsgSeq(msgId: Long): Long =
+        WeChatMsgFields.msgSeq(msgId)
+
+    fun getMsgTalkerIdBySvrId(svrId: Long): Int =
+        WeChatMsgFields.msgTalkerIdBySvr(svrId)
+
+    fun getMsgSeqBySvrId(svrId: Long): Long =
+        WeChatMsgFields.msgSeqBySvr(svrId)
+
+    fun getMsgTransferTransactionId(msgId: Long): String =
+        WeChatMsgParse.msgTransferTransactionId(msgId)
+
+    fun getMsgTransferId(msgId: Long): String =
+        WeChatMsgParse.msgTransferId(msgId)
+
+    fun getMsgTransferBeginTime(msgId: Long): Long =
+        WeChatMsgParse.msgTransferBeginTime(msgId)
+
+    fun getMsgTransferPayer(msgId: Long): String =
+        WeChatMsgParse.msgTransferPayer(msgId)
+
+    fun getMsgTransferReceiver(msgId: Long): String =
+        WeChatMsgParse.msgTransferReceiver(msgId)
+
+    fun getMsgTransferInvalidTime(msgId: Long): Int =
+        WeChatMsgParse.msgTransferInvalidTime(msgId)
+
+    fun getMsgTransferFeeDesc(msgId: Long): String =
+        WeChatMsgParse.msgTransferFeeDesc(msgId)
+
+    fun getMsgTransferTotalFee(msgId: Long): Long =
+        WeChatMsgParse.msgTransferTotalFee(msgId)
+
+    fun getMsgTransferFeeType(msgId: Long): String =
+        WeChatMsgParse.msgTransferFeeType(msgId)
+
+    fun getMsgTransferMemo(msgId: Long): String =
+        WeChatMsgParse.msgTransferMemo(msgId)
+
+    fun getMsgTransferPaySubtype(msgId: Long): Int =
+        WeChatMsgParse.msgTransferPaySubtype(msgId)
+
+    fun getMsgTransferTransactionIdBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferTransactionIdBySvr(svrId)
+
+    fun getMsgTransferIdBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferIdBySvr(svrId)
+
+    fun getMsgTransferBeginTimeBySvrId(svrId: Long): Long =
+        WeChatMsgParse.msgTransferBeginTimeBySvr(svrId)
+
+    fun getMsgTransferPayerBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferPayerBySvr(svrId)
+
+    fun getMsgTransferReceiverBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferReceiverBySvr(svrId)
+
+    fun getMsgTransferInvalidTimeBySvrId(svrId: Long): Int =
+        WeChatMsgParse.msgTransferInvalidTimeBySvr(svrId)
+
+    fun getMsgTransferFeeDescBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferFeeDescBySvr(svrId)
+
+    fun getMsgTransferTotalFeeBySvrId(svrId: Long): Long =
+        WeChatMsgParse.msgTransferTotalFeeBySvr(svrId)
+
+    fun getMsgTransferFeeTypeBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferFeeTypeBySvr(svrId)
+
+    fun getMsgTransferMemoBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgTransferMemoBySvr(svrId)
+
+    fun getMsgTransferPaySubtypeBySvrId(svrId: Long): Int =
+        WeChatMsgParse.msgTransferPaySubtypeBySvr(svrId)
+
+    fun getMsgTransferMap(msgId: Long): Map<String, Any?>? =
+        WeChatMsgParse.msgTransferMap(msgId)
+
+    fun getMsgTransferMapBySvrId(svrId: Long): Map<String, Any?>? =
+        WeChatMsgParse.msgTransferMapBySvr(svrId)
+
+    fun getMsgRedPacketSendId(msgId: Long): String =
+        WeChatMsgParse.msgRedPacketSendId(msgId)
+
+    fun getMsgRedPacketNativeUrl(msgId: Long): String =
+        WeChatMsgParse.msgRedPacketNativeUrl(msgId)
+
+    fun getMsgRedPacketType(msgId: Long): Int =
+        WeChatMsgParse.msgRedPacketType(msgId)
+
+    fun getMsgRedPacketChannelId(msgId: Long): Int =
+        WeChatMsgParse.msgRedPacketChannelId(msgId)
+
+    fun getMsgRedPacketSceneId(msgId: Long): Int =
+        WeChatMsgParse.msgRedPacketSceneId(msgId)
+
+    fun getMsgRedPacketWish(msgId: Long): String =
+        WeChatMsgParse.msgRedPacketWish(msgId)
+
+    fun getMsgRedPacketSenderTitle(msgId: Long): String =
+        WeChatMsgParse.msgRedPacketSenderTitle(msgId)
+
+    fun getMsgRedPacketHeadImgUrl(msgId: Long): String =
+        WeChatMsgParse.msgRedPacketHeadImgUrl(msgId)
+
+    fun getMsgRedPacketSendIdBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgRedPacketSendIdBySvr(svrId)
+
+    fun getMsgRedPacketNativeUrlBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgRedPacketNativeUrlBySvr(svrId)
+
+    fun getMsgRedPacketTypeBySvrId(svrId: Long): Int =
+        WeChatMsgParse.msgRedPacketTypeBySvr(svrId)
+
+    fun getMsgRedPacketChannelIdBySvrId(svrId: Long): Int =
+        WeChatMsgParse.msgRedPacketChannelIdBySvr(svrId)
+
+    fun getMsgRedPacketSceneIdBySvrId(svrId: Long): Int =
+        WeChatMsgParse.msgRedPacketSceneIdBySvr(svrId)
+
+    fun getMsgRedPacketWishBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgRedPacketWishBySvr(svrId)
+
+    fun getMsgRedPacketSenderTitleBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgRedPacketSenderTitleBySvr(svrId)
+
+    fun getMsgRedPacketHeadImgUrlBySvrId(svrId: Long): String =
+        WeChatMsgParse.msgRedPacketHeadImgUrlBySvr(svrId)
+
+    fun getMsgRedPacketMap(msgId: Long): Map<String, Any?>? =
+        WeChatMsgParse.msgRedPacketMap(msgId)
+
+    fun getMsgRedPacketMapBySvrId(svrId: Long): Map<String, Any?>? =
+        WeChatMsgParse.msgRedPacketMapBySvr(svrId)
+
+    fun countMessagesByTypeSince(talker: String, type: Int, sinceMs: Long): Int =
+        WeChatMsgCombo.countMessagesByTypeSince(talker, type, sinceMs)
+
+    fun getMessagesByTypeSince(talker: String, type: Int, sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getMessagesByTypeSince(talker, type, sinceMs, limit)
+
+    fun countMessagesByTypeBetween(talker: String, type: Int, startMs: Long, endMs: Long): Int =
+        WeChatMsgCombo.countMessagesByTypeBetween(talker, type, startMs, endMs)
+
+    fun getMessagesByTypeBetween(talker: String, type: Int, startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getMessagesByTypeBetween(talker, type, startMs, endMs, limit)
+
+    fun countAllMessagesByTypeSince(type: Int, sinceMs: Long): Int =
+        WeChatMsgCombo.countAllMessagesByTypeSince(type, sinceMs)
+
+    fun getAllMessagesByTypeSince(type: Int, sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getAllMessagesByTypeSince(type, sinceMs, limit)
+
+    fun countMessagesFromSenderByType(talker: String, wxid: String, type: Int): Int =
+        WeChatMsgCombo.countMessagesBySenderAndType(talker, wxid, type)
+
+    fun getMessagesFromSenderByType(talker: String, wxid: String, type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getMessagesBySenderAndType(talker, wxid, type, limit)
+
+    fun countSentMessagesByType(type: Int): Int =
+        WeChatMsgCombo.countSentMessagesByType(type)
+
+    fun getSentMessagesByType(type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getSentMessagesByType(type, limit)
+
+    fun countReceivedMessagesByType(type: Int): Int =
+        WeChatMsgCombo.countReceivedMessagesByType(type)
+
+    fun getReceivedMessagesByType(type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getReceivedMessagesByType(type, limit)
+
+    fun countMyMessagesByType(talker: String, type: Int): Int =
+        WeChatMsgCombo.countMyMessagesByType(talker, type)
+
+    fun countTheirMessagesByType(talker: String, type: Int): Int =
+        WeChatMsgCombo.countTheirMessagesByType(talker, type)
+
+    fun searchMessagesByType(keyword: String, type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.searchMessagesByType(keyword, type, limit)
+
+    fun searchMessagesInTalkerByType(talker: String, keyword: String, type: Int, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.searchMessagesInTalkerByType(talker, keyword, type, limit)
+
+    fun countKeywordMessagesByType(talker: String, keyword: String, type: Int): Int =
+        WeChatMsgCombo.countKeywordMessagesByType(talker, keyword, type)
+
+    fun getImageMessagesBetween(talker: String, startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getImageMessagesBetween(talker, startMs, endMs, limit)
+
+    fun countImageMessagesBetween(talker: String, startMs: Long, endMs: Long): Int =
+        WeChatMsgCombo.countImageMessagesBetween(talker, startMs, endMs)
+
+    fun getVideoMessagesBetween(talker: String, startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getVideoMessagesBetween(talker, startMs, endMs, limit)
+
+    fun countVideoMessagesBetween(talker: String, startMs: Long, endMs: Long): Int =
+        WeChatMsgCombo.countVideoMessagesBetween(talker, startMs, endMs)
+
+    fun getVoiceMessagesBetween(talker: String, startMs: Long, endMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getVoiceMessagesBetween(talker, startMs, endMs, limit)
+
+    fun countVoiceMessagesBetween(talker: String, startMs: Long, endMs: Long): Int =
+        WeChatMsgCombo.countVoiceMessagesBetween(talker, startMs, endMs)
+
+    fun countSentMessagesSince(sinceMs: Long): Int =
+        WeChatMsgCombo.countSentMessagesSince(sinceMs)
+
+    fun getSentMessagesSince(sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getSentMessagesSince(sinceMs, limit)
+
+    fun countReceivedMessagesSince(sinceMs: Long): Int =
+        WeChatMsgCombo.countReceivedMessagesSince(sinceMs)
+
+    fun getReceivedMessagesSince(sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getReceivedMessagesSince(sinceMs, limit)
+
+    fun getMyMessagesSince(talker: String, sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getMyMessagesSince(talker, sinceMs, limit)
+
+    fun countMyMessagesSince(talker: String, sinceMs: Long): Int =
+        WeChatMsgCombo.countMyMessagesSince(talker, sinceMs)
+
+    fun getTheirMessagesSince(talker: String, sinceMs: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getTheirMessagesSince(talker, sinceMs, limit)
+
+    fun countTheirMessagesSince(talker: String, sinceMs: Long): Int =
+        WeChatMsgCombo.countTheirMessagesSince(talker, sinceMs)
+
+    fun getAtMeMessages(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getAtMeMessages(talker, limit)
+
+    fun countAtMeMessages(talker: String): Int =
+        WeChatMsgCombo.countAtMeMessages(talker)
+
+    fun getAllAtMeMessages(limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getAllAtMeMessages(limit)
+
+    fun getMessagesBeforeId(talker: String, msgId: Long, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getMessagesBeforeId(talker, msgId, limit)
+
+    fun getKeywordNthMessage(talker: String, keyword: String, n: Int): MsgInfoBean? =
+        WeChatMsgCombo.getKeywordNthMessage(talker, keyword, n)
+
+    fun getKeywordMessageIds(talker: String, keyword: String, limit: Int): List<Long> =
+        WeChatMsgCombo.getKeywordMessageIds(talker, keyword, limit)
+
+    fun searchSentMessages(keyword: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.searchSentMessages(keyword, limit)
+
+    fun exportMessagesTextRange(talker: String, startMs: Long, endMs: Long, limit: Int): String =
+        WeChatMsgCombo.exportMessagesTextRange(talker, startMs, endMs, limit)
+
+    fun exportMessagesTextByType(talker: String, type: Int, limit: Int): String =
+        WeChatMsgCombo.exportMessagesTextByType(talker, type, limit)
+
+    fun exportMessagesTextSince(talker: String, sinceMs: Long, limit: Int): String =
+        WeChatMsgCombo.exportMessagesTextSince(talker, sinceMs, limit)
+
+    fun getGroupTopSpeakersSince(roomId: String, sinceMs: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatMsgCombo.getGroupTopSpeakersSince(roomId, sinceMs, limit)
+
+    fun getGroupMemberMessageCountSince(roomId: String, wxid: String, sinceMs: Long): Int =
+        WeChatMsgCombo.getGroupMemberMessageCountSince(roomId, wxid, sinceMs)
+
+    fun getAllMessageCountByDay(days: Int): List<Map<String, Any?>> =
+        WeChatMsgCombo.getAllMessageCountByDay(days)
+
+    fun getAllMessageCountByMonth(): List<Map<String, Any?>> =
+        WeChatMsgCombo.getAllMessageCountByMonth()
+
+    fun countMessagesThisYear(): Int =
+        WeChatMsgCombo.countMessagesThisYear()
+
+    fun countMessagesThisYearIn(talker: String): Int =
+        WeChatMsgCombo.countMessagesThisYearIn(talker)
+
+    fun getMessagesThisYear(talker: String, limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getMessagesThisYearList(talker, limit)
+
+    fun getAllMessagesThisWeek(limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getAllMessagesThisWeek(limit)
+
+    fun getAllMessagesThisMonth(limit: Int): List<MsgInfoBean> =
+        WeChatMsgCombo.getAllMessagesThisMonth(limit)
+
+    fun getMessageCountByWeekday(talker: String): List<Map<String, Any?>> =
+        WeChatMsgCombo.getMessageCountByWeekday(talker)
+
+    fun getBusiestWeekday(talker: String): Int =
+        WeChatMsgCombo.getBusiestWeekday(talker)
+
+    fun getDistinctMsgTypes(talker: String): List<Int> =
+        WeChatMsgCombo.getDistinctMsgTypes(talker)
+
+    fun countDistinctMsgTypes(talker: String): Int =
+        WeChatMsgCombo.countDistinctMsgTypes(talker)
+
+    fun getDistinctSenders(roomId: String): List<String> =
+        WeChatMsgCombo.getDistinctSenders(roomId)
+
+    fun countDistinctSenders(roomId: String): Int =
+        WeChatMsgCombo.countDistinctSenders(roomId)
+
+    fun getShortestMessage(talker: String): MsgInfoBean? =
+        WeChatMsgCombo.getShortestMessage(talker)
+
+    fun getTopTalkersSince(sinceMs: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatMsgCombo.getTopTalkersSince(sinceMs, limit)
+
+    fun getSnsByUserAndType(userName: String, contentType: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsByUserAndType(userName, contentType, limit)
+
+    fun countSnsByUserAndType(userName: String, contentType: Int): Int =
+        WeChatSnsCombo.countSnsByUserAndType(userName, contentType)
+
+    fun getSnsByUserSince(userName: String, sinceSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsByUserSince(userName, sinceSec, limit)
+
+    fun getSnsByUserBetween(userName: String, startSec: Long, endSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsByUserBetween(userName, startSec, endSec, limit)
+
+    fun countSnsByUserBetween(userName: String, startSec: Long, endSec: Long): Int =
+        WeChatSnsCombo.countSnsByUserBetween(userName, startSec, endSec)
+
+    fun searchSnsByUserAndKeyword(userName: String, keyword: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.searchSnsByUserAndKeyword(userName, keyword, limit)
+
+    fun searchSnsByKeywordAndType(keyword: String, contentType: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.searchSnsByKeywordAndType(keyword, contentType, limit)
+
+    fun countSnsByContentType(contentType: Int): Int =
+        WeChatSnsCombo.countSnsByContentType(contentType)
+
+    fun getSnsByTypeBetween(contentType: Int, startSec: Long, endSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsByTypeBetween(contentType, startSec, endSec, limit)
+
+    fun getSnsListBefore(beforeSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsListBefore(beforeSec, limit)
+
+    fun getSnsByUserBefore(userName: String, beforeSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsByUserBefore(userName, beforeSec, limit)
+
+    fun getCachedSnsBefore(beforeSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getCachedSnsBefore(beforeSec, limit)
+
+    fun getMySnsComments(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getMySnsComments(limit)
+
+    fun countMySnsComments(): Int =
+        WeChatSnsCombo.countMySnsComments()
+
+    fun getMySnsLikesGiven(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getMySnsLikesGiven(limit)
+
+    fun getMyLikedSnsList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getMyLikedSnsList(limit)
+
+    fun getTopLikersOfMe(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getTopLikersOfMe(limit)
+
+    fun getTopCommentersOfMe(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getTopCommentersOfMe(limit)
+
+    fun getLikesReceivedFrom(userName: String): Int =
+        WeChatSnsCombo.getLikesReceivedFrom(userName)
+
+    fun getCommentCountWith(userName: String): Int =
+        WeChatSnsCombo.getCommentCountWith(userName)
+
+    fun getSnsCommentsReceivedList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsCommentsReceivedList(limit)
+
+    fun getSnsLikesReceivedList(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsLikesReceivedList(limit)
+
+    fun getSnsCommentMapById(commentSvrId: Long): Map<String, Any?>? =
+        WeChatSnsCombo.getSnsCommentMapById(commentSvrId)
+
+    fun getSnsCommentFieldById(commentSvrId: Long, field: String): Any? =
+        WeChatSnsCombo.getSnsCommentFieldById(commentSvrId, field)
+
+    fun getSnsCommentTextById(commentSvrId: Long): String =
+        WeChatSnsCombo.getSnsCommentTextById(commentSvrId)
+
+    fun getSnsCommentAuthorById(commentSvrId: Long): String =
+        WeChatSnsCombo.getSnsCommentAuthorById(commentSvrId)
+
+    fun getSnsCommentTimeById(commentSvrId: Long): Long =
+        WeChatSnsCombo.getSnsCommentTimeById(commentSvrId)
+
+    fun getSnsCommentTypeById(commentSvrId: Long): Int =
+        WeChatSnsCombo.getSnsCommentTypeById(commentSvrId)
+
+    fun getSnsIdByCommentId(commentSvrId: Long): Long =
+        WeChatSnsCombo.getSnsCommentSnsIdById(commentSvrId)
+
+    fun isSnsCommentLikeById(commentSvrId: Long): Boolean =
+        WeChatSnsCombo.isSnsCommentLikeById(commentSvrId)
+
+    fun getSnsCommentTextList(snsId: Long, limit: Int): List<String> =
+        WeChatSnsCombo.getSnsCommentTextList(snsId, limit)
+
+    fun getCommentsByUserGlobal(userName: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getCommentsByUserGlobal(userName, limit)
+
+    fun countCommentsByUserGlobal(userName: String): Int =
+        WeChatSnsCombo.countCommentsByUserGlobal(userName)
+
+    fun getSnsAuthorRanking(limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsAuthorRanking(limit)
+
+    fun getSnsMediaUrlsByUser(userName: String, limit: Int): List<String> =
+        WeChatSnsCombo.getSnsMediaUrlsByUser(userName, limit)
+
+    fun getSnsMediaByType(snsId: Long, mediaType: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getSnsMediaByType(snsId, mediaType)
+
+    fun exportSnsTextByUser(userName: String, limit: Int): String =
+        WeChatSnsCombo.exportSnsTextByUser(userName, limit)
+
+    fun getCachedSnsBetween(startSec: Long, endSec: Long, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getCachedSnsBetween(startSec, endSec, limit)
+
+    fun searchCachedSnsByUser(userName: String, keyword: String, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.searchCachedSnsByUser(userName, keyword, limit)
+
+    fun getDeletedSnsCountByUser(userName: String): Int =
+        WeChatSnsCombo.getDeletedSnsCountByUser(userName)
+
+    fun getCachedSnsByUserAndType(userName: String, contentType: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatSnsCombo.getCachedSnsByUserAndType(userName, contentType, limit)
+
+    fun exportCachedSnsText(limit: Int): String =
+        WeChatSnsCombo.exportCachedSnsText(limit)
+
+    fun getGroupField(roomId: String, field: String): Any? =
+        WeChatContactExt.groupField(roomId, field)
+
+    fun getGroupsOfMemberInfos(wxid: String, limit: Int): List<GroupInfo> =
+        WeChatContactExt.getGroupsOfMemberInfos(wxid, limit)
+
+    fun getChatroomsSortedByMemberCount(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getChatroomsSortedByMemberCount(limit)
+
+    fun getGroupsByMemberCountRange(minCount: Int, maxCount: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getGroupsByMemberCountRange(minCount, maxCount, limit)
+
+    fun getContactsByType(type: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getContactsByType(type, limit)
+
+    fun countContactsByType(type: Int): Int =
+        WeChatContactExt.countContactsByType(type)
+
+    fun getLabelMembersInfo(labelId: Int, limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getLabelMembersInfo(labelId, limit)
+
+    fun getFriendsByCommonGroupCount(limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getFriendsByCommonGroupCount(limit)
+
+    fun getGroupMembersRankedByMsgCount(roomId: String, limit: Int): List<Map<String, Any?>> =
+        WeChatContactExt.getGroupMembersRankedByMsgCount(roomId, limit)
+
+    fun getConversationUnreadCount(talker: String): Int =
+        WeChatConversationExt.conversationUnreadCount(talker)
+
+    fun getConversationTime(talker: String): Long =
+        WeChatConversationExt.conversationTime(talker)
+
+    fun getConversationAttrFlag(talker: String): Int =
+        WeChatConversationExt.conversationAttrFlag(talker)
+
+    fun getConversationMap(talker: String): Map<String, Any?>? =
+        WeChatConversationExt.conversationMap(talker)
+
+    fun countUnreadGroupConversations(): Int =
+        WeChatConversationExt.countUnreadGroupConversations()
+
+    fun countUnreadPrivateConversations(): Int =
+        WeChatConversationExt.countUnreadPrivateConversations()
+
+    fun countUnreadOfficialConversations(): Int =
+        WeChatConversationExt.countUnreadOfficialConversations()
+
+    fun getTotalGroupUnread(): Int =
+        WeChatConversationExt.getTotalGroupUnread()
+
+    fun getTotalPrivateUnread(): Int =
+        WeChatConversationExt.getTotalPrivateUnread()
+
+    fun getUnreadTalkers(limit: Int): List<String> =
+        WeChatConversationExt.getUnreadTalkers(limit)
+
+    fun getConversationListByKind(kind: String, limit: Int): List<Map<String, Any?>> =
+        WeChatConversationExt.getConversationListByKind(kind, limit)
+
+    fun getUnreadConversationMaps(limit: Int): List<Map<String, Any?>> =
+        WeChatConversationExt.getUnreadConversationMaps(limit)
+
+    fun getViewRight(view: Any?): Int =
+        WeChatUiTools.getViewRight(view)
+
+    fun getViewBottom(view: Any?): Int =
+        WeChatUiTools.getViewBottom(view)
+
+    fun getViewPivotX(view: Any?): Float =
+        WeChatUiTools.getViewPivotX(view)
+
+    fun getViewPivotY(view: Any?): Float =
+        WeChatUiTools.getViewPivotY(view)
+
+    fun setViewPivot(view: Any?, x: Float, y: Float): Boolean =
+        WeChatUiTools.setViewPivot(view, x, y)
+
+    fun getViewTranslationX(view: Any?): Float =
+        WeChatUiTools.getViewTranslationX(view)
+
+    fun getViewTranslationY(view: Any?): Float =
+        WeChatUiTools.getViewTranslationY(view)
+
+    fun getViewScaleX(view: Any?): Float =
+        WeChatUiTools.getViewScaleX(view)
+
+    fun getViewScaleY(view: Any?): Float =
+        WeChatUiTools.getViewScaleY(view)
+
+    fun getViewRotationXValue(view: Any?): Float =
+        WeChatUiTools.getViewRotationXValue(view)
+
+    fun setViewRotationXValue(view: Any?, deg: Float): Boolean =
+        WeChatUiTools.setViewRotationXValue(view, deg)
+
+    fun getViewRotationYValue(view: Any?): Float =
+        WeChatUiTools.getViewRotationYValue(view)
+
+    fun setViewRotationYValue(view: Any?, deg: Float): Boolean =
+        WeChatUiTools.setViewRotationYValue(view, deg)
+
+    fun getViewElevationPx(view: Any?): Float =
+        WeChatUiTools.getViewElevationPx(view)
+
+    fun isViewClickable(view: Any?): Boolean =
+        WeChatUiTools.isViewClickable(view)
+
+    fun isViewLongClickable(view: Any?): Boolean =
+        WeChatUiTools.isViewLongClickable(view)
+
+    fun setViewLongClickable(view: Any?, value: Boolean): Boolean =
+        WeChatUiTools.setViewLongClickable(view, value)
+
+    fun getHintTextColor(view: Any?): Int =
+        WeChatUiTools.getHintTextColor(view)
+
+    fun setHintTextColor(view: Any?, color: Int): Boolean =
+        WeChatUiTools.setHintTextColor(view, color)
+
+    fun setProgressIndeterminate(view: Any?, value: Boolean): Boolean =
+        WeChatUiTools.setProgressIndeterminate(view, value)
+
+    fun isProgressIndeterminate(view: Any?): Boolean =
+        WeChatUiTools.isProgressIndeterminate(view)
+
+    fun setProgressMaxValue(view: Any?, max: Int): Boolean =
+        WeChatUiTools.setProgressMaxValue(view, max)
+
+    fun getSecondaryProgress(view: Any?): Int =
+        WeChatUiTools.getSecondaryProgress(view)
+
+    fun setSecondaryProgress(view: Any?, value: Int): Boolean =
+        WeChatUiTools.setSecondaryProgress(view, value)
+
+    fun getImageAlphaValue(view: Any?): Int =
+        WeChatUiTools.getImageAlphaValue(view)
+
+    fun setImageAlphaValue(view: Any?, alpha: Int): Boolean =
+        WeChatUiTools.setImageAlphaValue(view, alpha)
+
+    fun getChildViews(view: Any?): List<android.view.View> =
+        WeChatUiTools.getChildViews(view)
+
+    fun findViewsByText(view: Any?, text: String): List<android.view.View> =
+        WeChatUiTools.findViewsByText(view, text)
+
+    fun getActivityTitleText(activity: Any?): String =
+        WeChatUiTools.getActivityTitleText(activity)
+
+    fun isActivityFinishingState(activity: Any?): Boolean =
+        WeChatUiTools.isActivityFinishingState(activity)
+
+    fun isActivityDestroyedState(activity: Any?): Boolean =
+        WeChatUiTools.isActivityDestroyedState(activity)
+
+    fun getTextScaleXValue(view: Any?): Float =
+        WeChatUiTools.getTextScaleXValue(view)
+
+    fun setTextScaleXValue(view: Any?, scale: Float): Boolean =
+        WeChatUiTools.setTextScaleXValue(view, scale)
+
+    fun getTextLineSpacingMult(view: Any?): Float =
+        WeChatUiTools.getTextLineSpacingMult(view)
+
+    fun getEditImeOptions(view: Any?): Int =
+        WeChatUiTools.getEditImeOptions(view)
+
+    fun setEditImeOptions(view: Any?, options: Int): Boolean =
+        WeChatUiTools.setEditImeOptions(view, options)
+
+    fun createTextView(text: String): android.widget.TextView? =
+        WeChatUiBuild.createTextView(text)
+
+    fun createButton(text: String): android.widget.Button? =
+        WeChatUiBuild.createButton(text)
+
+    fun createEditText(hint: String): android.widget.EditText? =
+        WeChatUiBuild.createEditText(hint)
+
+    fun createImageView(): android.widget.ImageView? =
+        WeChatUiBuild.createImageView()
+
+    fun createCheckBox(text: String): android.view.View? =
+        WeChatUiBuild.createCheckBox(text)
+
+    fun createSwitchView(text: String): android.view.View? =
+        WeChatUiBuild.createSwitchView(text)
+
+    fun createRadioButton(text: String): android.view.View? =
+        WeChatUiBuild.createRadioButton(text)
+
+    fun createToggleButton(text: String): android.view.View? =
+        WeChatUiBuild.createToggleButton(text)
+
+    fun createSeekBar(): android.view.View? =
+        WeChatUiBuild.createSeekBar()
+
+    fun createProgressBar(): android.view.View? =
+        WeChatUiBuild.createProgressBar()
+
+    fun createRatingBar(): android.view.View? =
+        WeChatUiBuild.createRatingBar()
+
+    fun createSpinner(): android.view.View? =
+        WeChatUiBuild.createSpinner()
+
+    fun createListView(): android.view.View? =
+        WeChatUiBuild.createListView()
+
+    fun createGridView(): android.view.View? =
+        WeChatUiBuild.createGridView()
+
+    fun createScrollView(): android.view.View? =
+        WeChatUiBuild.createScrollView()
+
+    fun createHorizontalScrollView(): android.view.View? =
+        WeChatUiBuild.createHorizontalScrollView()
+
+    fun createLinearLayout(vertical: Boolean): android.view.View? =
+        WeChatUiBuild.createLinearLayout(vertical)
+
+    fun createFrameLayout(): android.view.View? =
+        WeChatUiBuild.createFrameLayout()
+
+    fun createRelativeLayout(): android.view.View? =
+        WeChatUiBuild.createRelativeLayout()
+
+    fun createRadioGroup(): android.view.View? =
+        WeChatUiBuild.createRadioGroup()
+
+    fun createSpaceView(widthDp: Int, heightDp: Int): android.view.View? =
+        WeChatUiBuild.createSpaceView(widthDp, heightDp)
+
+    fun createDividerView(color: Int, heightDp: Int): android.view.View? =
+        WeChatUiBuild.createDividerView(color, heightDp)
+
+    fun createBadgeView(text: String): android.widget.TextView? =
+        WeChatUiBuild.createBadgeView(text)
+
+    fun createRedDotView(): android.view.View? =
+        WeChatUiBuild.createRedDotView()
+
+    fun createWebView(): android.webkit.WebView? =
+        WeChatUiBuild.createWebView()
+
+    fun setSpinnerItems(view: Any?, items: List<String>): Boolean =
+        WeChatUiBuild.setSpinnerItems(view, items)
+
+    fun getSpinnerSelectedIndex(view: Any?): Int =
+        WeChatUiBuild.getSpinnerSelectedIndex(view)
+
+    fun setSpinnerSelection(view: Any?, index: Int): Boolean =
+        WeChatUiBuild.setSpinnerSelection(view, index)
+
+    fun setListViewItems(view: Any?, items: List<String>): Boolean =
+        WeChatUiBuild.setListViewItems(view, items)
+
+    fun setGridViewItems(view: Any?, items: List<String>): Boolean =
+        WeChatUiBuild.setGridViewItems(view, items)
+
+    fun loadWebViewUrl(view: Any?, url: String): Boolean =
+        WeChatUiBuild.loadWebViewUrl(view, url)
+
+    fun loadWebViewHtml(view: Any?, html: String): Boolean =
+        WeChatUiBuild.loadWebViewHtml(view, html)
+
+    fun webViewGoBack(view: Any?): Boolean =
+        WeChatUiBuild.webViewGoBack(view)
+
+    fun webViewCanGoBack(view: Any?): Boolean =
+        WeChatUiBuild.webViewCanGoBack(view)
+
+    fun webViewReload(view: Any?): Boolean =
+        WeChatUiBuild.webViewReload(view)
+
+    fun setWebViewJsEnabled(view: Any?, enabled: Boolean): Boolean =
+        WeChatUiBuild.setWebViewJsEnabled(view, enabled)
+
+    fun getWebViewCurrentUrl(view: Any?): String =
+        WeChatUiBuild.getWebViewCurrentUrl(view)
+
+    fun getWebViewPageTitle(view: Any?): String =
+        WeChatUiBuild.getWebViewPageTitle(view)
+
+    fun setViewLayoutGravity(view: Any?, gravity: Int): Boolean =
+        WeChatUiBuild.setViewLayoutGravity(view, gravity)
+
+    fun setViewLayoutGravityName(view: Any?, name: String): Boolean =
+        WeChatUiBuild.setViewLayoutGravityName(view, name)
+
+    fun addRelativeLayoutRule(view: Any?, verb: String, subjectId: Int): Boolean =
+        WeChatUiBuild.addRelativeLayoutRule(view, verb, subjectId)
+
+    fun getGravityValue(name: String): Int =
+        WeChatUiBuild.getGravityValue(name)
+
+    fun getRelativeRuleValue(name: String): Int =
+        WeChatUiBuild.getRelativeRuleValue(name)
+
+    fun setTextCompoundDrawableFile(view: Any?, side: String, path: String): Boolean =
+        WeChatUiBuild.setTextCompoundDrawableFile(view, side, path)
+
+    fun setTextShadow(view: Any?, radiusDp: Float, dxDp: Float, dyDp: Float, color: Int): Boolean =
+        WeChatUiBuild.setTextShadow(view, radiusDp, dxDp, dyDp, color)
+
+    fun setViewTextColorRange(view: Any?, start: Int, end: Int, color: Int): Boolean =
+        WeChatUiBuild.setViewTextColorRange(view, start, end, color)
+
+    fun appendStyledText(view: Any?, text: String, color: Int, bold: Boolean): Boolean =
+        WeChatUiBuild.appendStyledText(view, text, color, bold)
+
+    fun createTitleBarView(title: String): android.view.View? =
+        WeChatUiBuild.createTitleBarView(title)
+
+    fun createSettingRowView(title: String, subtitle: String): android.view.View? =
+        WeChatUiBuild.createSettingRowView(title, subtitle)
+
+    fun createSwitchRowView(title: String, checked: Boolean): android.view.View? =
+        WeChatUiBuild.createSwitchRowView(title, checked)
+
+    fun createSectionHeaderView(text: String): android.view.View? =
+        WeChatUiBuild.createSectionHeaderView(text)
+
+    fun getRowSwitchView(row: Any?): android.view.View? =
+        WeChatUiBuild.getRowSwitchView(row)
+
+    fun setImageFromUrl(view: Any?, url: String): Boolean =
+        WeChatUiBuild.setImageFromUrl(view, url)
+
+    fun setImageFromBase64(view: Any?, base64: String): Boolean =
+        WeChatUiBuild.setImageFromBase64(view, base64)
+
+    fun setImagePlaceholderColor(view: Any?, color: Int): Boolean =
+        WeChatUiBuild.setImagePlaceholderColor(view, color)
+
+    fun getFriendSummary(wxid: String): Map<String, Any?>? =
+        WeChatHostExt.friendSummary(wxid)
+
+    fun getGroupSummary(roomId: String): Map<String, Any?>? =
+        WeChatHostExt.groupSummary(roomId)
+
+    fun getSnsSummary(snsId: Long): Map<String, Any?>? =
+        WeChatHostExt.snsSummary(snsId)
+
+    fun getTalkerSummary(talker: String): Map<String, Any?>? =
+        WeChatHostExt.talkerSummary(talker)
+
+    fun getSelfSummary(): Map<String, Any?>? =
+        WeChatHostExt.selfSummary()
+
+    // ===== 第十四批:手写区(监听器全家桶 / 对话框 / 弹窗 / 定时器 / 服务注册表 / 杂项) =====
+    // 监听器与回调一律走 PluginHost.invokePluginMethod 健康路径(同
+    // clickListener 的教训:脚本对象转接口在 Android 上 interpreter
+    // 为 null 必崩)。回调签名约定与 clickListener 一致:优先带参
+    // 签名,逐级回退到无参,插件作者写错形参也不会静默没反应。
+
+    private fun invokeCb(
+        method: String,
+        vararg attempts: Pair<Array<Any?>, Array<Class<*>>>
+    ): Boolean {
+        for ((args, types) in attempts) {
+            val ok = runCatching {
+                PluginHost.invokePluginMethod(pluginId, method, args, types)
+            }.getOrDefault(false)
+            if (ok) return true
+        }
+        return false
+    }
+
+    private fun cbFail(what: String, method: String, t: Throwable) {
+        Logger.e("[$pluginId] $what $method 失败", t)
+    }
+
+    // ===== 监听器全家桶(与 clickListener 对偶) =====
+
+    /** 长按监听:回调 method(View),回退 method()。返回 true=已消费。 */
+    fun longClickListener(method: String): android.view.View.OnLongClickListener =
+        android.view.View.OnLongClickListener { v ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(v) to arrayOf(android.view.View::class.java),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.getOrElse { cbFail("longClickListener", method, it); false }
+        }
+
+    /** 触摸监听:回调 method(View, action, x, y),回退 (View) / ()。 */
+    fun touchListener(method: String): android.view.View.OnTouchListener =
+        android.view.View.OnTouchListener { v, e ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(v, e.action, e.x, e.y) to
+                        arrayOf(
+                            android.view.View::class.java, Integer.TYPE,
+                            java.lang.Float.TYPE, java.lang.Float.TYPE
+                        ),
+                    arrayOf<Any?>(v) to arrayOf(android.view.View::class.java),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.getOrElse { cbFail("touchListener", method, it); false }
+        }
+
+    /** 按键监听:回调 method(View, keyCode),回退 (keyCode) / ()。 */
+    fun keyListener(method: String): android.view.View.OnKeyListener =
+        android.view.View.OnKeyListener { v, keyCode, _ ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(v, keyCode) to
+                        arrayOf(android.view.View::class.java, Integer.TYPE),
+                    arrayOf<Any?>(keyCode) to arrayOf(Integer.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.getOrElse { cbFail("keyListener", method, it); false }
+        }
+
+    /** 焦点变化监听:回调 method(View, hasFocus),回退 (hasFocus) / ()。 */
+    fun focusChangeListener(method: String): android.view.View.OnFocusChangeListener =
+        android.view.View.OnFocusChangeListener { v, hasFocus ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(v, hasFocus) to
+                        arrayOf(android.view.View::class.java, java.lang.Boolean.TYPE),
+                    arrayOf<Any?>(hasFocus) to arrayOf(java.lang.Boolean.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.onFailure { cbFail("focusChangeListener", method, it) }
+        }
+
+    /** 文本变化监听(afterTextChanged 触发):回调 method(View, text),回退 (text) / ()。 */
+    fun textChangeListener(method: String): android.text.TextWatcher =
+        object : android.text.TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, start: Int, count: Int, after: Int
+            ) {
+            }
+
+            override fun onTextChanged(
+                s: CharSequence?, start: Int, before: Int, count: Int
+            ) {
+            }
+
+            override fun afterTextChanged(s: android.text.Editable?) {
+                // TextWatcher 不带 View,回退链只给文本与无参两级
+                runCatching {
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(s?.toString() ?: "") to
+                            arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }.onFailure { cbFail("textChangeListener", method, it) }
+            }
+        }
+
+    /** 带 View 的文本变化监听工厂:回调 method(View, text),回退 (text) / ()。 */
+    fun textChangeListenerFor(view: android.view.View, method: String): android.text.TextWatcher =
+        object : android.text.TextWatcher {
+            override fun beforeTextChanged(
+                s: CharSequence?, start: Int, count: Int, after: Int
+            ) {
+            }
+
+            override fun onTextChanged(
+                s: CharSequence?, start: Int, before: Int, count: Int
+            ) {
+            }
+
+            override fun afterTextChanged(s: android.text.Editable?) {
+                runCatching {
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(view, s?.toString() ?: "") to
+                            arrayOf(android.view.View::class.java, String::class.java),
+                        arrayOf<Any?>(s?.toString() ?: "") to
+                            arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }.onFailure { cbFail("textChangeListenerFor", method, it) }
+            }
+        }
+
+    /** 勾选变化监听:回调 method(View, checked),回退 (checked) / ()。 */
+    fun checkedChangeListener(method: String): android.widget.CompoundButton.OnCheckedChangeListener =
+        android.widget.CompoundButton.OnCheckedChangeListener { button, checked ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(button, checked) to
+                        arrayOf(android.view.View::class.java, java.lang.Boolean.TYPE),
+                    arrayOf<Any?>(checked) to arrayOf(java.lang.Boolean.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.onFailure { cbFail("checkedChangeListener", method, it) }
+        }
+
+    /** 拖动条监听(松手时触发一次):回调 method(View, progress),回退 (progress) / ()。 */
+    fun seekBarChangeListener(method: String): android.widget.SeekBar.OnSeekBarChangeListener =
+        object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(
+                seekBar: android.widget.SeekBar, progress: Int, fromUser: Boolean
+            ) {
+            }
+
+            override fun onStartTrackingTouch(seekBar: android.widget.SeekBar) {}
+
+            override fun onStopTrackingTouch(seekBar: android.widget.SeekBar) {
+                runCatching {
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(seekBar, seekBar.progress) to
+                            arrayOf(android.view.View::class.java, Integer.TYPE),
+                        arrayOf<Any?>(seekBar.progress) to arrayOf(Integer.TYPE),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }.onFailure { cbFail("seekBarChangeListener", method, it) }
+            }
+        }
+
+    /** 列表点击监听:回调 method(parentView, position),回退 (position) / ()。 */
+    fun itemClickListener(method: String): android.widget.AdapterView.OnItemClickListener =
+        android.widget.AdapterView.OnItemClickListener { parent, _, position, _ ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(parent, position) to
+                        arrayOf(android.view.View::class.java, Integer.TYPE),
+                    arrayOf<Any?>(position) to arrayOf(Integer.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.onFailure { cbFail("itemClickListener", method, it) }
+        }
+
+    /** 列表长按监听:回调 method(parentView, position),回退 (position) / ()。 */
+    fun itemLongClickListener(method: String): android.widget.AdapterView.OnItemLongClickListener =
+        android.widget.AdapterView.OnItemLongClickListener { parent, _, position, _ ->
+            runCatching {
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(parent, position) to
+                        arrayOf(android.view.View::class.java, Integer.TYPE),
+                    arrayOf<Any?>(position) to arrayOf(Integer.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+            }.getOrElse { cbFail("itemLongClickListener", method, it); false }
+        }
+
+    /** 列表滚动监听(滚动状态落定/滚动中都触发):回调 method(firstVisible, visibleCount, totalCount),回退 ()。 */
+    fun scrollChangeListener(method: String): android.widget.AbsListView.OnScrollListener =
+        object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(
+                view: android.widget.AbsListView, scrollState: Int
+            ) {
+            }
+
+            override fun onScroll(
+                view: android.widget.AbsListView,
+                firstVisibleItem: Int, visibleItemCount: Int, totalItemCount: Int
+            ) {
+                runCatching {
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(firstVisibleItem, visibleItemCount, totalItemCount) to
+                            arrayOf(Integer.TYPE, Integer.TYPE, Integer.TYPE),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }.onFailure { cbFail("scrollChangeListener", method, it) }
+            }
+        }
+
+    // ===== 对话框(系统 AlertDialog,方法名回调) =====
+
+    private fun dialogActivity(): Activity? = getTopActivity() ?: app() as? Activity
+
+    /** 列表选择框:回调 method(index, text),回退 (index) / (text) / ()。 */
+    fun showListDialog(title: String, items: List<String>, method: String): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            val arr = items.toTypedArray()
+            android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setItems(arr) { _, which ->
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(which, arr.getOrNull(which) ?: "") to
+                            arrayOf(Integer.TYPE, String::class.java),
+                        arrayOf<Any?>(which) to arrayOf(Integer.TYPE),
+                        arrayOf<Any?>(arr.getOrNull(which) ?: "") to
+                            arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }
+                .show()
+            true
+        }.getOrElse { cbFail("showListDialog", method, it); false }
+    }
+
+    /** 单选框(点中即确认并关闭):回调 method(index),回退 (text) / ()。 */
+    fun showSingleChoiceDialog(
+        title: String, items: List<String>, checkedIndex: Int, method: String
+    ): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            val arr = items.toTypedArray()
+            android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setSingleChoiceItems(arr, checkedIndex) { dialog, which ->
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(which) to arrayOf(Integer.TYPE),
+                        arrayOf<Any?>(arr.getOrNull(which) ?: "") to
+                            arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                    runCatching { dialog.dismiss() }
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            true
+        }.getOrElse { cbFail("showSingleChoiceDialog", method, it); false }
+    }
+
+    /** 多选框(带确定键):回调 method(indicesCsv),回退 ()。 */
+    fun showMultiChoiceDialog(
+        title: String, items: List<String>, method: String
+    ): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            val arr = items.toTypedArray()
+            val checked = BooleanArray(arr.size)
+            android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setMultiChoiceItems(arr, checked) { _, which, isChecked ->
+                    checked[which] = isChecked
+                }
+                .setPositiveButton("确定") { _, _ ->
+                    val csv = checked.indices.filter { checked[it] }.joinToString(",")
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(csv) to arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            true
+        }.getOrElse { cbFail("showMultiChoiceDialog", method, it); false }
+    }
+
+    /** 拖动条对话框:回调 method(progress),回退 ()。 */
+    fun showSeekBarDialog(
+        title: String, max: Int, initial: Int, method: String
+    ): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            val ctx = act
+            val box = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.VERTICAL
+                setPadding(48, 24, 48, 8)
+            }
+            val label = android.widget.TextView(ctx).apply { text = initial.toString() }
+            val bar = android.widget.SeekBar(ctx).apply {
+                this.max = max
+                progress = initial
+                setOnSeekBarChangeListener(
+                    object : android.widget.SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(
+                            sb: android.widget.SeekBar, p: Int, fromUser: Boolean
+                        ) {
+                            label.text = p.toString()
+                        }
+
+                        override fun onStartTrackingTouch(sb: android.widget.SeekBar) {}
+                        override fun onStopTrackingTouch(sb: android.widget.SeekBar) {}
+                    }
+                )
+            }
+            box.addView(label)
+            box.addView(bar)
+            android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setView(box)
+                .setPositiveButton("确定") { _, _ ->
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(bar.progress) to arrayOf(Integer.TYPE),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }
+                .setNegativeButton("取消", null)
+                .show()
+            true
+        }.getOrElse { cbFail("showSeekBarDialog", method, it); false }
+    }
+
+    private val progressDialogs =
+        java.util.concurrent.ConcurrentHashMap<Int, android.app.AlertDialog>()
+    private val progressViews = java.util.concurrent.ConcurrentHashMap<
+        Int, Pair<android.widget.ProgressBar, android.widget.TextView>>()
+    private val progressSeq = java.util.concurrent.atomic.AtomicInteger(1)
+
+    /** 进度对话框:返回句柄 id,用 updateProgressDialog / dismissProgressDialog 操作。 */
+    fun showProgressDialog(title: String, message: String): Int {
+        val act = dialogActivity() ?: return -1
+        val id = progressSeq.getAndIncrement()
+        return runCatching {
+            val ctx = act
+            val box = android.widget.LinearLayout(ctx).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                setPadding(48, 32, 48, 32)
+            }
+            val bar = android.widget.ProgressBar(ctx).apply { isIndeterminate = true }
+            val label = android.widget.TextView(ctx).apply {
+                text = message
+                setPadding(32, 8, 0, 0)
+            }
+            box.addView(bar)
+            box.addView(label)
+            val dlg = android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setView(box)
+                .setCancelable(false)
+                .create()
+            progressDialogs[id] = dlg
+            progressViews[id] = bar to label
+            mainHandler.post { runCatching { dlg.show() } }
+            id
+        }.getOrElse { Logger.e("[$pluginId] showProgressDialog 失败", it); -1 }
+    }
+
+    fun updateProgressDialog(id: Int, progress: Int, message: String): Boolean {
+        val views = progressViews[id] ?: return false
+        mainHandler.post {
+            runCatching {
+                views.first.isIndeterminate = false
+                views.first.max = 100
+                views.first.progress = progress
+                if (message.isNotEmpty()) views.second.text = message
+            }
+        }
+        return true
+    }
+
+    fun dismissProgressDialog(id: Int): Boolean {
+        val dlg = progressDialogs.remove(id) ?: return false
+        progressViews.remove(id)
+        mainHandler.post { runCatching { dlg.dismiss() } }
+        return true
+    }
+
+    /** 日期选择框:回调 method(year, month1to12, day),回退 (dateText "yyyy-MM-dd") / ()。 */
+    fun showDatePickerDialog(
+        year: Int, month: Int, day: Int, method: String
+    ): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            android.app.DatePickerDialog(
+                act,
+                { _, y, m, d ->
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(y, m + 1, d) to
+                            arrayOf(Integer.TYPE, Integer.TYPE, Integer.TYPE),
+                        arrayOf<Any?>(
+                            "%04d-%02d-%02d".format(y, m + 1, d)
+                        ) to arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                },
+                year, month - 1, day
+            ).show()
+            true
+        }.getOrElse { cbFail("showDatePickerDialog", method, it); false }
+    }
+
+    /** 时间选择框:回调 method(hour, minute),回退 (timeText "HH:mm") / ()。 */
+    fun showTimePickerDialog(hour: Int, minute: Int, method: String): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            android.app.TimePickerDialog(
+                act,
+                { _, h, m ->
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(h, m) to arrayOf(Integer.TYPE, Integer.TYPE),
+                        arrayOf<Any?>("%02d:%02d".format(h, m)) to
+                            arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                },
+                hour, minute, true
+            ).show()
+            true
+        }.getOrElse { cbFail("showTimePickerDialog", method, it); false }
+    }
+
+    /** 自定义 View 对话框:确定→okMethod(View)/(),取消→cancelMethod(View)/()。 */
+    fun showCustomViewDialog(
+        title: String, view: android.view.View, okMethod: String, cancelMethod: String
+    ): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            (view.parent as? android.view.ViewGroup)?.removeView(view)
+            val builder = android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setView(view)
+            if (okMethod.isNotEmpty()) {
+                builder.setPositiveButton("确定") { _, _ ->
+                    invokeCb(
+                        okMethod,
+                        arrayOf<Any?>(view) to arrayOf(android.view.View::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }
+            }
+            if (cancelMethod.isNotEmpty()) {
+                builder.setNegativeButton("取消") { _, _ ->
+                    invokeCb(
+                        cancelMethod,
+                        arrayOf<Any?>(view) to arrayOf(android.view.View::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }
+            }
+            builder.show()
+            true
+        }.getOrElse { cbFail("showCustomViewDialog", okMethod, it); false }
+    }
+
+    /** 底部列表弹窗(窗口贴底的列表选择):回调同 showListDialog。 */
+    fun showBottomListDialog(title: String, items: List<String>, method: String): Boolean {
+        val act = dialogActivity() ?: return false
+        return runCatching {
+            val arr = items.toTypedArray()
+            val dlg = android.app.AlertDialog.Builder(act)
+                .setTitle(title)
+                .setItems(arr) { _, which ->
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(which, arr.getOrNull(which) ?: "") to
+                            arrayOf(Integer.TYPE, String::class.java),
+                        arrayOf<Any?>(which) to arrayOf(Integer.TYPE),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }
+                .create()
+            dlg.show()
+            runCatching { dlg.window?.setGravity(android.view.Gravity.BOTTOM) }
+            true
+        }.getOrElse { cbFail("showBottomListDialog", method, it); false }
+    }
+
+    // ===== 弹出菜单 / 列表浮层 =====
+
+    /** 锚点弹出菜单:回调 method(index, text),回退 (index) / ()。 */
+    fun showPopupMenu(
+        anchor: android.view.View, items: List<String>, method: String
+    ): Boolean {
+        val ctx = anchor.context ?: app() ?: return false
+        return runCatching {
+            val popup = android.widget.PopupMenu(ctx, anchor)
+            items.forEachIndexed { idx, label -> popup.menu.add(0, idx, idx, label) }
+            popup.setOnMenuItemClickListener { item ->
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(item.itemId, items.getOrNull(item.itemId) ?: "") to
+                        arrayOf(Integer.TYPE, String::class.java),
+                    arrayOf<Any?>(item.itemId) to arrayOf(Integer.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+                true
+            }
+            popup.show()
+            true
+        }.getOrElse { cbFail("showPopupMenu", method, it); false }
+    }
+
+    /** 锚点列表浮层(PopupWindow + ListView):回调 method(index, text),回退 (index) / ()。 */
+    fun showListPopup(
+        anchor: android.view.View, items: List<String>, method: String
+    ): Boolean {
+        val ctx = anchor.context ?: app() ?: return false
+        return runCatching {
+            val list = android.widget.ListView(ctx).apply {
+                adapter = android.widget.ArrayAdapter(
+                    ctx, android.R.layout.simple_list_item_1, ArrayList(items)
+                )
+                setBackgroundColor(android.graphics.Color.WHITE)
+            }
+            val popup = android.widget.PopupWindow(
+                list,
+                anchor.width.coerceAtLeast(320),
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                true
+            )
+            popup.isOutsideTouchable = true
+            list.setOnItemClickListener { _, _, position, _ ->
+                invokeCb(
+                    method,
+                    arrayOf<Any?>(position, items.getOrNull(position) ?: "") to
+                        arrayOf(Integer.TYPE, String::class.java),
+                    arrayOf<Any?>(position) to arrayOf(Integer.TYPE),
+                    emptyArray<Any?>() to emptyArray()
+                )
+                popup.dismiss()
+            }
+            popup.showAsDropDown(anchor)
+            true
+        }.getOrElse { cbFail("showListPopup", method, it); false }
+    }
+
+    // ===== 定时器(主线程,方法名回调,可取消) =====
+
+    private val taskRegistry = java.util.concurrent.ConcurrentHashMap<Int, Runnable>()
+    private val taskSeq = java.util.concurrent.atomic.AtomicInteger(1)
+
+    /** 延时任务:delayMs 后在主线程回调 method(),返回任务 id。 */
+    fun postDelayedTask(delayMs: Long, method: String): Int {
+        val id = taskSeq.getAndIncrement()
+        val task = Runnable {
+            taskRegistry.remove(id)
+            runCatching {
+                PluginHost.invokePluginMethod(pluginId, method, emptyArray(), emptyArray())
+            }.onFailure { cbFail("postDelayedTask", method, it) }
+        }
+        taskRegistry[id] = task
+        mainHandler.postDelayed(task, delayMs.coerceAtLeast(0))
+        return id
+    }
+
+    /** 周期任务:每 periodMs 在主线程回调 method(),直到 cancelTask。 */
+    fun postIntervalTask(periodMs: Long, method: String): Int {
+        val id = taskSeq.getAndIncrement()
+        val period = periodMs.coerceAtLeast(50)
+        lateinit var task: Runnable
+        task = Runnable {
+            if (!taskRegistry.containsKey(id)) return@Runnable
+            runCatching {
+                PluginHost.invokePluginMethod(pluginId, method, emptyArray(), emptyArray())
+            }.onFailure { cbFail("postIntervalTask", method, it) }
+            if (taskRegistry.containsKey(id)) {
+                mainHandler.postDelayed(task, period)
+            }
+        }
+        taskRegistry[id] = task
+        mainHandler.postDelayed(task, period)
+        return id
+    }
+
+    fun cancelTask(id: Int): Boolean {
+        val task = taskRegistry.remove(id) ?: return false
+        mainHandler.removeCallbacks(task)
+        return true
+    }
+
+    fun cancelAllTasks(): Int {
+        val all = taskRegistry.values.toList()
+        taskRegistry.clear()
+        all.forEach { mainHandler.removeCallbacks(it) }
+        return all.size
+    }
+
+    fun getActiveTaskCount(): Int = taskRegistry.size
+
+    /** 把插件方法投递到主线程执行一次。 */
+    fun runOnUiThreadMethod(method: String): Boolean {
+        mainHandler.post {
+            runCatching {
+                PluginHost.invokePluginMethod(pluginId, method, emptyArray(), emptyArray())
+            }.onFailure { cbFail("runOnUiThreadMethod", method, it) }
+        }
+        return true
+    }
+
+    // ===== 插件间服务注册表 =====
+
+    /** 把本插件的脚本方法 method 登记为服务 name,供其它插件 callService。 */
+    fun registerService(name: String, method: String): Boolean =
+        PluginHost.registerService(pluginId, name, method)
+
+    fun unregisterService(name: String): Boolean =
+        PluginHost.unregisterService(pluginId, name)
+
+    fun hasService(targetPluginId: String, name: String): Boolean =
+        PluginHost.serviceMethod(targetPluginId, name) != null
+
+    fun getServiceNames(targetPluginId: String): List<String> =
+        PluginHost.serviceNames(targetPluginId)
+
+    /**
+     * 调用目标插件登记的服务:以单个字符串参数调用其方法
+     * method(argText),回退无参。返回是否调用成功。
+     */
+    fun callService(targetPluginId: String, name: String, argText: String): Boolean {
+        val method = PluginHost.serviceMethod(targetPluginId, name) ?: return false
+        val ok = runCatching {
+            PluginHost.invokePluginMethod(
+                targetPluginId, method,
+                arrayOf(argText), arrayOf<Class<*>>(String::class.java)
+            )
+        }.getOrDefault(false)
+        if (ok) return true
+        return runCatching {
+            PluginHost.invokePluginMethod(
+                targetPluginId, method, emptyArray(), emptyArray()
+            )
+        }.getOrDefault(false)
+    }
+
+    // ===== 插件文件补缺 =====
+
+    /** 插件目录内全部文件名(含子目录名,顶层一层,排序)。 */
+    fun listPluginFiles(): List<String> = runCatching {
+        pluginDir.listFiles()?.map { it.name }?.sorted() ?: emptyList()
+    }.getOrDefault(emptyList())
+
+    fun pluginFileExists(name: String): Boolean =
+        pluginFile(name)?.exists() ?: false
+
+    fun getPluginFileSize(name: String): Long =
+        pluginFile(name)?.let { if (it.isFile) it.length() else -1 } ?: -1
+
+    fun getPluginFileModified(name: String): Long =
+        pluginFile(name)?.lastModified() ?: 0L
+
+    fun deletePluginFile(name: String): Boolean {
+        val f = pluginFile(name) ?: return false
+        if (!f.isFile) return false
+        return runCatching { f.delete() }.getOrDefault(false)
+    }
+
+    /** 插件目录总大小(递归,字节)。 */
+    fun getPluginDirSizeBytes(): Long = runCatching {
+        var total = 0L
+        pluginDir.walkTopDown().forEach { if (it.isFile) total += it.length() }
+        total
+    }.getOrDefault(-1L)
+
+    // ===== 配置补缺 =====
+
+    fun getConfigKeys(): List<String> = config.keys().sorted()
+
+    fun getConfigMap(): Map<String, String> = config.snapshot()
+
+    fun hasConfigKey(key: String): Boolean = config.keys().contains(key)
+
+    fun removeConfigKey(key: String): Boolean {
+        val removed = config.remove(key)
+        if (removed) notifyConfigChanged(key)
+        return removed
+    }
+
+    fun clearConfig(): Boolean {
+        val oldKeys = config.keys()
+        config.clearAll()
+        oldKeys.forEach { notifyConfigChanged(it) }
+        return true
+    }
+
+    // ===== 宿主日志 / 剪贴板历史直读 =====
+
+    /** 宿主最近 count 条日志(Logger 内存滚动缓冲,旧→新)。 */
+    fun getRecentHostLogs(count: Int): List<String> = Logger.recent(count)
+
+    fun getHostLogCount(): Int = Logger.bufferedCount()
+
+    /** 剪贴板历史(宿主监听留存,新→旧,最多 50 条)。 */
+    fun getClipboardHistory(count: Int): List<String> =
+        WeChatEventExt.clipboardHistory(count)
+
+    fun clearClipboardHistory(): Boolean {
+        WeChatEventExt.clearClipboardHistory()
+        return true
+    }
+
+    // ===== 插件目录文件监听 =====
+
+    private val watchRegistry =
+        java.util.concurrent.ConcurrentHashMap<Int, android.os.FileObserver>()
+    private val watchSeq = java.util.concurrent.atomic.AtomicInteger(1)
+
+    /** 监听本插件目录文件变化:回调 method(fileName, eventMask),回退 (fileName)。返回监听 id。 */
+    fun watchPluginDir(method: String): Int {
+        val id = watchSeq.getAndIncrement()
+        return runCatching {
+            val observer = object : android.os.FileObserver(
+                pluginDir.absolutePath, android.os.FileObserver.ALL_EVENTS
+            ) {
+                override fun onEvent(event: Int, path: String?) {
+                    runCatching {
+                        invokeCb(
+                            method,
+                            arrayOf<Any?>(path ?: "", event) to
+                                arrayOf(String::class.java, Integer.TYPE),
+                            arrayOf<Any?>(path ?: "") to arrayOf(String::class.java)
+                        )
+                    }.onFailure { cbFail("watchPluginDir", method, it) }
+                }
+            }
+            observer.startWatching()
+            watchRegistry[id] = observer
+            id
+        }.getOrElse { Logger.e("[$pluginId] watchPluginDir 失败", it); -1 }
+    }
+
+    fun unwatchPluginDir(id: Int): Boolean {
+        val observer = watchRegistry.remove(id) ?: return false
+        runCatching { observer.stopWatching() }
+        return true
+    }
+
+    // ===== 反射补缺(类/静态字段/静态方法) =====
+
+    private fun loadHostClass(className: String): Class<*>? = runCatching {
+        Class.forName(className, false, hostLoader)
+    }.getOrNull()
+
+    /** 对象全部字段名(含父类,去重排序)。 */
+    fun getObjectFieldNames(obj: Any?): List<String> {
+        if (obj == null) return emptyList()
+        val names = sortedSetOf<String>()
+        var cls: Class<*>? = obj.javaClass
+        while (cls != null && cls != Any::class.java) {
+            cls.declaredFields.forEach { names.add(it.name) }
+            cls = cls.superclass
+        }
+        return names.toList()
+    }
+
+    /** 类的全部方法名(仅声明层,去重排序)。 */
+    fun getClassMethodNames(className: String): List<String> {
+        val cls = loadHostClass(className) ?: return emptyList()
+        return runCatching {
+            cls.declaredMethods.map { it.name }.distinct().sorted()
+        }.getOrDefault(emptyList())
+    }
+
+    fun getStaticFieldValue(className: String, field: String): Any? {
+        val cls = loadHostClass(className) ?: return null
+        return runCatching {
+            val f = cls.getDeclaredField(field)
+            f.isAccessible = true
+            f.get(null)
+        }.getOrNull()
+    }
+
+    fun setStaticFieldValue(className: String, field: String, value: Any?): Boolean {
+        val cls = loadHostClass(className) ?: return false
+        return runCatching {
+            val f = cls.getDeclaredField(field)
+            f.isAccessible = true
+            f.set(null, value)
+            true
+        }.getOrDefault(false)
+    }
+
+    /**
+     * 按名调用静态方法:优先找单 String 参数版(传 argText),
+     * 其次无参版。返回方法返回值(取不到为 null)。
+     */
+    fun invokeStaticMethodByName(
+        className: String, method: String, argText: String
+    ): Any? {
+        val cls = loadHostClass(className) ?: return null
+        return runCatching {
+            val withArg = cls.declaredMethods.firstOrNull {
+                it.name == method && java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                    it.parameterTypes.size == 1 &&
+                    it.parameterTypes[0] == String::class.java
+            }
+            if (withArg != null) {
+                withArg.isAccessible = true
+                return@runCatching withArg.invoke(null, argText)
+            }
+            val noArg = cls.declaredMethods.firstOrNull {
+                it.name == method && java.lang.reflect.Modifier.isStatic(it.modifiers) &&
+                    it.parameterTypes.isEmpty()
+            } ?: return@runCatching null
+            noArg.isAccessible = true
+            noArg.invoke(null)
+        }.getOrNull()
+    }
+
+    fun getObjectClassName(obj: Any?): String = obj?.javaClass?.name ?: ""
+
+    fun isObjectInstanceOf(obj: Any?, className: String): Boolean {
+        if (obj == null) return false
+        val cls = loadHostClass(className) ?: return false
+        return cls.isInstance(obj)
+    }
+
+    fun getSuperclassName(className: String): String {
+        val cls = loadHostClass(className) ?: return ""
+        return cls.superclass?.name ?: ""
+    }
+
+    // ===== HTTP 补缺(JSON 直发 / 同步版) =====
+
+    private fun rawHttpBlocking(
+        method: String, url: String, bodyText: String?,
+        contentType: String?, timeoutMs: Long
+    ): String {
+        val conn = URL(url).openConnection() as HttpURLConnection
+        try {
+            val t = normalizeTimeoutMs(timeoutMs).coerceIn(1_000L, 600_000L).toInt()
+            conn.connectTimeout = t
+            conn.readTimeout = t
+            conn.instanceFollowRedirects = true
+            conn.requestMethod = method
+            conn.setRequestProperty("User-Agent", "Mozilla/5.0 (Linux; Android) WeBox")
+            if (bodyText != null) {
+                conn.doOutput = true
+                if (contentType != null) conn.setRequestProperty("Content-Type", contentType)
+                conn.outputStream.use { it.write(bodyText.toByteArray(Charsets.UTF_8)) }
+            }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            return stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    /** POST 一段 JSON 文本,响应经 method(body) 回调(异步,下载线程池)。 */
+    fun httpPostJson(url: String, jsonText: String, method: String): Boolean {
+        downloadPool.execute {
+            val body = runCatching {
+                rawHttpBlocking("POST", url, jsonText, "application/json; charset=UTF-8", 15_000)
+            }.getOrElse {
+                Logger.e("[$pluginId] httpPostJson 失败 url=$url", it)
+                ""
+            }
+            mainHandler.post {
+                runCatching {
+                    invokeCb(
+                        method,
+                        arrayOf<Any?>(body) to arrayOf(String::class.java),
+                        emptyArray<Any?>() to emptyArray()
+                    )
+                }.onFailure { cbFail("httpPostJson", method, it) }
+            }
+        }
+        return true
+    }
+
+    /** 同步 GET(阻塞调用线程,别在主线程/回调里用;失败返空串)。 */
+    fun httpGetBlocking(url: String, timeoutMs: Long): String = runCatching {
+        rawHttpBlocking("GET", url, null, null, timeoutMs)
+    }.getOrElse {
+        Logger.e("[$pluginId] httpGetBlocking 失败 url=$url", it)
+        ""
+    }
+
+    /** 同步 POST JSON(阻塞调用线程;失败返空串)。 */
+    fun httpPostJsonBlocking(url: String, jsonText: String, timeoutMs: Long): String =
+        runCatching {
+            rawHttpBlocking("POST", url, jsonText, "application/json; charset=UTF-8", timeoutMs)
+        }.getOrElse {
+            Logger.e("[$pluginId] httpPostJsonBlocking 失败 url=$url", it)
+            ""
+        }
 }

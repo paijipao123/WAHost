@@ -179,4 +179,189 @@ object WeChatMsgFields {
         val map = messageMap(msgId) ?: return null
         return map[field]
     }
+
+    // ===== 第十四批:引用补全(refermsg 的 svrid / msgsource / fromusr) =====
+    // svrid 口径出自 WeKit QuoteMessage(msg.appmsg.refermsg.svrid);
+    // msgsource / fromusr 走 MsgInfoBean.QuoteMsg 既有 getter。
+
+    private fun referSection(b: MsgInfoBean?): String {
+        if (b == null) return ""
+        return MsgInfoBean.XmlLite.section(b.getOriginContent(), "refermsg")
+    }
+
+    fun msgQuoteSvrId(msgId: Long): Long =
+        MsgInfoBean.XmlLite.tag(referSection(bean(msgId)), "svrid").toLongOrNull() ?: 0L
+    fun msgQuoteSvrIdBySvr(svrId: Long): Long =
+        MsgInfoBean.XmlLite.tag(referSection(beanBySvr(svrId)), "svrid").toLongOrNull() ?: 0L
+    fun msgQuoteSource(msgId: Long): String = bean(msgId)?.getQuoteMsg()?.getMsgSource() ?: ""
+    fun msgQuoteSourceBySvr(svrId: Long): String =
+        beanBySvr(svrId)?.getQuoteMsg()?.getMsgSource() ?: ""
+    fun msgQuoteTalker(msgId: Long): String = bean(msgId)?.getQuoteMsg()?.getTalker() ?: ""
+    fun msgQuoteTalkerBySvr(svrId: Long): String =
+        beanBySvr(svrId)?.getQuoteMsg()?.getTalker() ?: ""
+
+    // ===== 第十四批:拍一拍补全(chatUser / record 计数与状态) =====
+    // 字段口径出自 WeKit PatMessage:chatUser 在 patMsg 段,readStatus /
+    // recordNum / svrId 在 records/record 段。
+
+    fun msgPatChatUser(msgId: Long): String = bean(msgId)?.getPatMsg()?.getTalker() ?: ""
+    fun msgPatChatUserBySvr(svrId: Long): String =
+        beanBySvr(svrId)?.getPatMsg()?.getTalker() ?: ""
+
+    private fun patRecordTag(b: MsgInfoBean?, tag: String): String {
+        if (b == null) return ""
+        val rec = MsgInfoBean.XmlLite.section(b.getOriginContent(), "record")
+        return MsgInfoBean.XmlLite.tag(rec, tag)
+    }
+
+    fun msgPatReadStatus(msgId: Long): Int =
+        patRecordTag(bean(msgId), "readStatus").toIntOrNull() ?: 0
+    fun msgPatReadStatusBySvr(svrId: Long): Int =
+        patRecordTag(beanBySvr(svrId), "readStatus").toIntOrNull() ?: 0
+    fun msgPatSvrId(msgId: Long): Long =
+        patRecordTag(bean(msgId), "svrid").toLongOrNull() ?: 0L
+    fun msgPatSvrIdBySvr(svrId: Long): Long =
+        patRecordTag(beanBySvr(svrId), "svrid").toLongOrNull() ?: 0L
+
+    fun msgPatRecordNum(msgId: Long): Int {
+        val b = bean(msgId) ?: return 0
+        val sec = MsgInfoBean.XmlLite.section(b.getOriginContent(), "records")
+        return MsgInfoBean.XmlLite.tag(sec, "recordNum").toIntOrNull() ?: 0
+    }
+
+    fun msgPatRecordNumBySvr(svrId: Long): Int {
+        val b = beanBySvr(svrId) ?: return 0
+        val sec = MsgInfoBean.XmlLite.section(b.getOriginContent(), "records")
+        return MsgInfoBean.XmlLite.tag(sec, "recordNum").toIntOrNull() ?: 0
+    }
+
+    // ===== 第十四批:通用 XML 直读(开发者自己挖冷门字段的逃生舱) =====
+
+    fun msgXmlTag(msgId: Long, tag: String): String {
+        val b = bean(msgId) ?: return ""
+        return MsgInfoBean.XmlLite.tag(b.getOriginContent(), tag)
+    }
+
+    fun msgXmlTagBySvr(svrId: Long, tag: String): String {
+        val b = beanBySvr(svrId) ?: return ""
+        return MsgInfoBean.XmlLite.tag(b.getOriginContent(), tag)
+    }
+
+    fun msgXmlSection(msgId: Long, section: String): String {
+        val b = bean(msgId) ?: return ""
+        return MsgInfoBean.XmlLite.section(b.getOriginContent(), section)
+    }
+
+    fun msgXmlSectionBySvr(svrId: Long, section: String): String {
+        val b = beanBySvr(svrId) ?: return ""
+        return MsgInfoBean.XmlLite.section(b.getOriginContent(), section)
+    }
+
+    /** 取某个 XML 标签上的属性值(如 msgXmlAttr(id, "img", "cdnmidimgurl"))。 */
+    fun msgXmlAttr(msgId: Long, tag: String, attr: String): String =
+        xmlAttr(bean(msgId), tag, attr)
+
+    fun msgXmlAttrBySvr(svrId: Long, tag: String, attr: String): String =
+        xmlAttr(beanBySvr(svrId), tag, attr)
+
+    private fun xmlAttr(b: MsgInfoBean?, tag: String, attr: String): String {
+        if (b == null || tag.isEmpty() || attr.isEmpty()) return ""
+        val m = Regex("""<$tag\b[^>]*\b$attr="([^"]*)"""").find(b.getOriginContent())
+            ?: return ""
+        return m.groupValues[1]
+    }
+
+    /** appmsg 段内任意标签直读(配合 getMsgAppType 挖子类型字段)。 */
+    fun msgAppTag(msgId: Long, tag: String): String =
+        MsgInfoBean.XmlLite.tag(appSection(msgId), tag)
+
+    fun msgAppTagBySvr(svrId: Long, tag: String): String {
+        val b = beanBySvr(svrId) ?: return ""
+        val sec = MsgInfoBean.XmlLite.section(b.getOriginContent(), "appmsg")
+        return MsgInfoBean.XmlLite.tag(sec, tag)
+    }
+
+    // ===== 第十四批:图片消息 <img> 属性补全(属性名出自真机消息 XML) =====
+
+    fun msgImageLength(msgId: Long): Long =
+        xmlAttr(bean(msgId), "img", "length").toLongOrNull() ?: 0L
+    fun msgImageThumbLength(msgId: Long): Long =
+        xmlAttr(bean(msgId), "img", "cdnthumblength").toLongOrNull() ?: 0L
+    fun msgImageThumbWidth(msgId: Long): Int =
+        xmlAttr(bean(msgId), "img", "cdnthumbwidth").toIntOrNull() ?: 0
+    fun msgImageThumbHeight(msgId: Long): Int =
+        xmlAttr(bean(msgId), "img", "cdnthumbheight").toIntOrNull() ?: 0
+    fun msgImageEncryVer(msgId: Long): Int =
+        xmlAttr(bean(msgId), "img", "encryver").toIntOrNull() ?: 0
+    fun msgImageOriginMd5(msgId: Long): String = xmlAttr(bean(msgId), "img", "originsourcemd5")
+    fun msgImageHevcMidSize(msgId: Long): Long =
+        xmlAttr(bean(msgId), "img", "hevc_mid_size").toLongOrNull() ?: 0L
+    fun msgImageThumbKey(msgId: Long): String = xmlAttr(bean(msgId), "img", "cdnthumbaeskey")
+
+    // ===== 第十四批:系统消息 <sysmsg> 解析(type 属性 / template 段) =====
+
+    fun msgSysType(msgId: Long): String = xmlAttr(bean(msgId), "sysmsg", "type")
+    fun msgSysTypeBySvr(svrId: Long): String = xmlAttr(beanBySvr(svrId), "sysmsg", "type")
+
+    fun msgSysTemplate(msgId: Long): String {
+        val b = bean(msgId) ?: return ""
+        return MsgInfoBean.XmlLite.tag(b.getOriginContent(), "template")
+    }
+
+    fun msgSysTemplateBySvr(svrId: Long): String {
+        val b = beanBySvr(svrId) ?: return ""
+        return MsgInfoBean.XmlLite.tag(b.getOriginContent(), "template")
+    }
+
+    // ===== 第十四批:表情消息 md5(WeKit stickerMd5 口径:imgPath 优先, =====
+    // 否则 <emoji> 的 md5 属性 / <md5> 标签)
+
+    fun msgEmojiMd5(msgId: Long): String = emojiMd5(bean(msgId))
+    fun msgEmojiMd5BySvr(svrId: Long): String = emojiMd5(beanBySvr(svrId))
+
+    private fun emojiMd5(b: MsgInfoBean?): String {
+        if (b == null) return ""
+        val content = b.getOriginContent()
+        val attr = xmlAttr(b, "emoji", "md5")
+        if (attr.isNotEmpty()) return attr
+        return MsgInfoBean.XmlLite.tag(content, "md5")
+    }
+
+    // ===== 第十四批:message 表 talkerId / msgSeq 两列直查 =====
+    // 列名口径:MsgInfo 存储字段 field_talkerId / field_msgSeq(WeKit
+    // MessageInfo 同名),DB 列名去掉 field_ 前缀(同 fromContentValues
+    // 的键名约定)。列不存在的版本上查询抛错,记日志后返 0。
+
+    private fun msgColumn(msgId: Long, column: String): Long {
+        if (msgId <= 0) return 0L
+        return try {
+            val cursor = DbCapture.rawQueryOrThrow(
+                "SELECT $column FROM message WHERE msgId = ? LIMIT 1",
+                arrayOf(msgId.toString())
+            )
+            cursor.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        } catch (e: Throwable) {
+            Logger.w("WeChatMsgFields: $column 查询失败: ${DbCapture.describe(e)}")
+            0L
+        }
+    }
+
+    private fun msgColumnBySvr(svrId: Long, column: String): Long {
+        if (svrId <= 0) return 0L
+        return try {
+            val cursor = DbCapture.rawQueryOrThrow(
+                "SELECT $column FROM message WHERE msgSvrId = ? LIMIT 1",
+                arrayOf(svrId.toString())
+            )
+            cursor.use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+        } catch (e: Throwable) {
+            Logger.w("WeChatMsgFields: $column(svr) 查询失败: ${DbCapture.describe(e)}")
+            0L
+        }
+    }
+
+    fun msgTalkerId(msgId: Long): Int = msgColumn(msgId, "talkerId").toInt()
+    fun msgTalkerIdBySvr(svrId: Long): Int = msgColumnBySvr(svrId, "talkerId").toInt()
+    fun msgSeq(msgId: Long): Long = msgColumn(msgId, "msgSeq")
+    fun msgSeqBySvr(svrId: Long): Long = msgColumnBySvr(svrId, "msgSeq")
 }

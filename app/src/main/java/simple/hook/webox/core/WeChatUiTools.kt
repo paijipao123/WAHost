@@ -1062,4 +1062,135 @@ object WeChatUiTools {
         val display = runCatching { wm.defaultDisplay }.getOrNull() ?: return 0f
         return runCatching { display.refreshRate }.getOrDefault(0f)
     }
+
+    // ===== 第十四批:属性读写补缺(getter/setter 成对) =====
+
+    fun getViewRight(v: Any?): Int = view(v)?.right ?: 0
+
+    fun getViewBottom(v: Any?): Int = view(v)?.bottom ?: 0
+
+    fun getViewPivotX(v: Any?): Float = view(v)?.pivotX ?: 0f
+
+    fun getViewPivotY(v: Any?): Float = view(v)?.pivotY ?: 0f
+
+    fun setViewPivot(v: Any?, x: Float, y: Float): Boolean {
+        val vw = view(v) ?: return false
+        return runCatching { vw.pivotX = x; vw.pivotY = y; true }.getOrDefault(false)
+    }
+
+    fun getViewTranslationX(v: Any?): Float = view(v)?.translationX ?: 0f
+
+    fun getViewTranslationY(v: Any?): Float = view(v)?.translationY ?: 0f
+
+    fun getViewScaleX(v: Any?): Float = view(v)?.scaleX ?: 1f
+
+    fun getViewScaleY(v: Any?): Float = view(v)?.scaleY ?: 1f
+
+    fun getViewRotationXValue(v: Any?): Float = view(v)?.rotationX ?: 0f
+
+    fun setViewRotationXValue(v: Any?, deg: Float): Boolean {
+        val vw = view(v) ?: return false
+        return runCatching { vw.rotationX = deg; true }.getOrDefault(false)
+    }
+
+    fun getViewRotationYValue(v: Any?): Float = view(v)?.rotationY ?: 0f
+
+    fun setViewRotationYValue(v: Any?, deg: Float): Boolean {
+        val vw = view(v) ?: return false
+        return runCatching { vw.rotationY = deg; true }.getOrDefault(false)
+    }
+
+    fun getViewElevationPx(v: Any?): Float = view(v)?.elevation ?: 0f
+
+    fun isViewClickable(v: Any?): Boolean = view(v)?.isClickable ?: false
+
+    fun isViewLongClickable(v: Any?): Boolean = view(v)?.isLongClickable ?: false
+
+    fun setViewLongClickable(v: Any?, value: Boolean): Boolean {
+        val vw = view(v) ?: return false
+        return runCatching { vw.isLongClickable = value; true }.getOrDefault(false)
+    }
+
+    fun getHintTextColor(v: Any?): Int = textView(v)?.currentHintTextColor ?: 0
+
+    fun setHintTextColor(v: Any?, color: Int): Boolean {
+        val tv = textView(v) ?: return false
+        return runCatching { tv.setHintTextColor(color); true }.getOrDefault(false)
+    }
+
+    private fun progressBar(v: Any?): android.widget.ProgressBar? =
+        v as? android.widget.ProgressBar
+
+    fun setProgressIndeterminate(v: Any?, value: Boolean): Boolean {
+        val pb = progressBar(v) ?: return false
+        return runCatching { pb.isIndeterminate = value; true }.getOrDefault(false)
+    }
+
+    fun isProgressIndeterminate(v: Any?): Boolean = progressBar(v)?.isIndeterminate ?: false
+
+    fun setProgressMaxValue(v: Any?, max: Int): Boolean {
+        val pb = progressBar(v) ?: return false
+        return runCatching { pb.max = max; true }.getOrDefault(false)
+    }
+
+    fun getSecondaryProgress(v: Any?): Int = progressBar(v)?.secondaryProgress ?: 0
+
+    fun setSecondaryProgress(v: Any?, value: Int): Boolean {
+        val pb = progressBar(v) ?: return false
+        return runCatching { pb.secondaryProgress = value; true }.getOrDefault(false)
+    }
+
+    fun getImageAlphaValue(v: Any?): Int = (v as? ImageView)?.imageAlpha ?: -1
+
+    fun setImageAlphaValue(v: Any?, alpha: Int): Boolean {
+        val iv = v as? ImageView ?: return false
+        return runCatching { iv.imageAlpha = alpha; true }.getOrDefault(false)
+    }
+
+    /** 直接子 View 列表(只读遍历用)。 */
+    fun getChildViews(v: Any?): List<View> {
+        val g = group(v) ?: return emptyList()
+        val out = ArrayList<View>()
+        for (i in 0 until g.childCount) g.getChildAt(i)?.let { out.add(it) }
+        return out
+    }
+
+    /** 子树里文本等于 text 的全部 TextView(复数版 findViewByText)。 */
+    fun findViewsByText(root: Any?, text: String): List<View> {
+        val start = view(root) ?: return emptyList()
+        val out = ArrayList<View>()
+        fun walk(vw: View) {
+            if (vw is TextView && vw.text?.toString() == text) out.add(vw)
+            if (vw is ViewGroup) {
+                for (i in 0 until vw.childCount) vw.getChildAt(i)?.let { walk(it) }
+            }
+        }
+        walk(start)
+        return out
+    }
+
+    fun getActivityTitleText(activity: Any?): String =
+        activityOf(activity)?.title?.toString() ?: ""
+
+    fun isActivityFinishingState(activity: Any?): Boolean =
+        activityOf(activity)?.isFinishing ?: false
+
+    fun isActivityDestroyedState(activity: Any?): Boolean =
+        activityOf(activity)?.isDestroyed ?: false
+
+    fun getTextScaleXValue(v: Any?): Float = textView(v)?.textScaleX ?: 1f
+
+    fun setTextScaleXValue(v: Any?, scale: Float): Boolean {
+        val tv = textView(v) ?: return false
+        return runCatching { tv.textScaleX = scale; true }.getOrDefault(false)
+    }
+
+    fun getTextLineSpacingMult(v: Any?): Float = textView(v)?.lineSpacingMultiplier ?: 1f
+
+    fun getEditImeOptions(v: Any?): Int = (v as? EditText)?.imeOptions ?: 0
+
+    fun setEditImeOptions(v: Any?, options: Int): Boolean {
+        val et = v as? EditText ?: return false
+        return runCatching { et.imeOptions = options; true }.getOrDefault(false)
+    }
 }

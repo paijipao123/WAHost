@@ -590,6 +590,149 @@ object WeChatContactExt {
 
     // ===== 好友消息量排行(WeKit friendsOrderedByMessageCount 同源) =====
 
+    // ===== 第十四批:联系人/群组合补缺 =====
+
+    /** 按字段名取群详情单字段(字段名同 getChatroomInfo 的 Map 键)。 */
+    fun groupField(roomId: String, field: String): Any? =
+        runCatching { WeChatContacts.getChatroomInfo(roomId) }.getOrNull()?.get(field)
+
+    /** 某人所在群的 GroupInfo 列表(getGroupsOfMember 的 Bean 版)。 */
+    fun getGroupsOfMemberInfos(wxid: String, limit: Int): List<GroupInfo> {
+        if (wxid.isEmpty()) return emptyList()
+        val ids = runCatching { WeChatContacts.getGroupsOfMember(wxid) }
+            .getOrDefault(emptyList())
+        val all = runCatching { WeChatContacts.getGroupList() }.getOrDefault(emptyList())
+        val byId = all.associateBy { it.getRoomId() }
+        return ids.mapNotNull { byId[it] }.take(limit.coerceIn(1, 500))
+    }
+
+    /** 群按成员数排行:[{roomId, name, memberCount}]。 */
+    fun getChatroomsSortedByMemberCount(limit: Int): List<Map<String, Any?>> {
+        val n = limit.coerceIn(1, 500)
+        val sql = """
+            SELECT chatroomname AS roomId, memberCount AS memberCount
+            FROM chatroom ORDER BY memberCount DESC LIMIT $n
+        """.trimIndent()
+        return try {
+            timedQuery("getChatroomsSortedByMemberCount", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c ->
+                    val rows = DbCapture.cursorToMaps(c, n)
+                    rows.map { r ->
+                        val roomId = r["roomId"] as? String ?: ""
+                        linkedMapOf<String, Any?>(
+                            "roomId" to roomId,
+                            "name" to groupName(roomId),
+                            "memberCount" to r["memberCount"]
+                        )
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContactExt: getChatroomsSortedByMemberCount 失败: " +
+                    DbCapture.describe(e)
+            )
+            emptyList()
+        }
+    }
+
+    /** 成员数落在 [minCount, maxCount] 的群:[{roomId, name, memberCount}]。 */
+    fun getGroupsByMemberCountRange(
+        minCount: Int, maxCount: Int, limit: Int
+    ): List<Map<String, Any?>> {
+        val n = limit.coerceIn(1, 500)
+        val sql = """
+            SELECT chatroomname AS roomId, memberCount AS memberCount
+            FROM chatroom WHERE memberCount >= ? AND memberCount <= ?
+            ORDER BY memberCount DESC LIMIT $n
+        """.trimIndent()
+        return try {
+            timedQuery("getGroupsByMemberCountRange", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(
+                    sql, arrayOf(minCount.toString(), maxCount.toString())
+                )
+                cursor.use { c ->
+                    DbCapture.cursorToMaps(c, n).map { r ->
+                        val roomId = r["roomId"] as? String ?: ""
+                        linkedMapOf<String, Any?>(
+                            "roomId" to roomId,
+                            "name" to groupName(roomId),
+                            "memberCount" to r["memberCount"]
+                        )
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w(
+                "WeChatContactExt: getGroupsByMemberCountRange 失败: " +
+                    DbCapture.describe(e)
+            )
+            emptyList()
+        }
+    }
+
+    /** 按 rcontact.type 原值列联系人(Map 口径同 contactMaps)。 */
+    fun getContactsByType(type: Int, limit: Int): List<Map<String, Any?>> =
+        contactMaps("getContactsByType", "r.type = ?", arrayOf(type.toString()), limit)
+
+    fun countContactsByType(type: Int): Int =
+        countWhere("countContactsByType", "type = ?", arrayOf(type.toString()))
+
+    /** 某标签下成员的全字段 Map 列表(经 getContactInfo 逐个打包)。 */
+    fun getLabelMembersInfo(labelId: Int, limit: Int): List<Map<String, Any?>> {
+        val wxids = runCatching { WeChatContacts.getContactByLabelId(labelId.toString()) }
+            .getOrDefault(emptyList())
+        val out = ArrayList<Map<String, Any?>>()
+        for (wxid in wxids) {
+            runCatching { WeChatContacts.getContactInfo(wxid) }.getOrNull()?.let { out.add(it) }
+            if (out.size >= limit.coerceIn(1, 500)) break
+        }
+        return out
+    }
+
+    /** 好友按「与我的共同群数」排行:[{wxid, nickname, commonGroupCount}]。 */
+    fun getFriendsByCommonGroupCount(limit: Int): List<Map<String, Any?>> {
+        val friends = runCatching { WeChatContacts.getFriendList() }
+            .getOrDefault(emptyList())
+        val rows = ArrayList<Map<String, Any?>>()
+        for (f in friends) {
+            val wxid = f.getWxid()
+            val n = runCatching { WeChatContacts.getCommonGroups(wxid) }
+                .getOrDefault(emptyList()).size
+            if (n > 0) {
+                rows.add(
+                    linkedMapOf<String, Any?>(
+                        "wxid" to wxid,
+                        "nickname" to f.getNickname(),
+                        "commonGroupCount" to n
+                    )
+                )
+            }
+        }
+        return rows.sortedByDescending {
+            (it["commonGroupCount"] as? Number)?.toInt() ?: 0
+        }.take(limit.coerceIn(1, 500))
+    }
+
+    /** 群成员按发言量排行 + 成员资料合并:[{wxid, nickname, count}]。 */
+    fun getGroupMembersRankedByMsgCount(
+        roomId: String, limit: Int
+    ): List<Map<String, Any?>> {
+        if (roomId.isEmpty()) return emptyList()
+        val speakers = runCatching {
+            WeChatMsgStats.getGroupTopSpeakers(roomId, limit.coerceIn(1, 500))
+        }.getOrDefault(emptyList())
+        return speakers.map { s ->
+            val wxid = s["wxid"] as? String ?: ""
+            linkedMapOf<String, Any?>(
+                "wxid" to wxid,
+                "nickname" to groupMemberNickname(roomId, wxid),
+                "count" to (s["count"] ?: 0)
+            )
+        }
+    }
+
     /** 好友按历史消息量排行:[{wxid, nickname, remark, msgCount}]。 */
     fun getFriendsByMessageCount(limit: Int): List<Map<String, Any?>> {
         val n = limit.coerceIn(1, 200)

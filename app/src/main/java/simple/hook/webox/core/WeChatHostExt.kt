@@ -150,4 +150,106 @@ object WeChatHostExt {
     fun currentThreadName(): String = Thread.currentThread().name ?: ""
 
     fun activeThreadCount(): Int = Thread.activeCount()
+
+    // ===== 第十四批:一步到位的组合摘要(高频三五步合成一次调用) =====
+    // 开发者最常写的组合:查人→查名/头像/标签→查共同群/消息量,
+    // 这里一次调用打包返 Map,省掉插件里四五次桥调用的样板。
+
+    /** 好友名片摘要:显示名/昵称/备注/微信号/头像/标签/共同群数/消息量。 */
+    fun friendSummary(wxid: String): Map<String, Any?>? {
+        if (wxid.isEmpty()) return null
+        val info = runCatching { WeChatContacts.getContactInfo(wxid) }.getOrNull()
+            ?: return null
+        val m = LinkedHashMap<String, Any?>(info)
+        m["displayName"] = runCatching { WeChatContacts.getDisplayName(wxid) }
+            .getOrDefault("")
+        m["labelNames"] = runCatching { WeChatContacts.getContactLabelNames(wxid) }
+            .getOrDefault(emptyList())
+        m["commonGroupCount"] = runCatching {
+            WeChatContacts.getCommonGroups(wxid).size
+        }.getOrDefault(0)
+        m["messageCount"] = runCatching { WeChatMsgQuery.countMessages(wxid) }
+            .getOrDefault(-1)
+        return m
+    }
+
+    /** 群摘要:群名/群主/人数/公告 + 我在本群的发言数与头号发言者。 */
+    fun groupSummary(roomId: String): Map<String, Any?>? {
+        if (roomId.isEmpty()) return null
+        val info = runCatching { WeChatContacts.getChatroomInfo(roomId) }.getOrNull()
+            ?: return null
+        val m = LinkedHashMap<String, Any?>(info)
+        m["myMessageCount"] = runCatching { WeChatMsgStats.countMyMessages(roomId) }
+            .getOrDefault(-1)
+        val top = runCatching { WeChatMsgStats.getGroupTopSpeakers(roomId, 1) }
+            .getOrDefault(emptyList()).firstOrNull()
+        m["topSpeaker"] = top?.get("wxid") ?: ""
+        m["topSpeakerCount"] = (top?.get("count") as? Number)?.toInt() ?: 0
+        return m
+    }
+
+    /** 朋友圈摘要:解析详情 + 点赞数/评论数/我是否点过赞 + 作者显示名。 */
+    fun snsSummary(snsId: Long): Map<String, Any?>? {
+        if (snsId == 0L) return null
+        // 字节来源优先序同桥 getSnsDetail:活行 → 缓存(含已删除归档)
+        var deleted = false
+        var bytes = runCatching { WeChatSnsQuery.getSnsContentBytes(snsId) }.getOrNull()
+        if (bytes == null) {
+            bytes = runCatching { WeChatSnsGuard.deletedSnsContentBytes(snsId) }.getOrNull()
+            deleted = bytes != null
+        }
+        val detail = bytes?.let {
+            runCatching { WeChatSnsMedia.parseTimeline(it) }.getOrNull()
+        } ?: return null
+        val m = LinkedHashMap<String, Any?>(detail)
+        m["snsId"] = snsId
+        m["deleted"] = deleted
+        m["likeCount"] = runCatching { WeChatSnsExt.getSnsLikeCount(snsId) }
+            .getOrDefault(-1)
+        m["commentCount"] = runCatching { WeChatSnsExt.getSnsRealCommentCount(snsId) }
+            .getOrDefault(-1)
+        m["likedByMe"] = runCatching { WeChatSnsExt.isSnsLikedByMe(snsId) }
+            .getOrDefault(false)
+        val author = detail["userName"] as? String ?: ""
+        m["authorDisplayName"] = if (author.isEmpty()) "" else {
+            runCatching { WeChatContacts.getDisplayName(author) }.getOrDefault("")
+        }
+        return m
+    }
+
+    /** 会话摘要:类型/显示名/未读/最后消息时间/总消息数/我发的数。 */
+    fun talkerSummary(talker: String): Map<String, Any?>? {
+        if (talker.isEmpty()) return null
+        val m = LinkedHashMap<String, Any?>()
+        m["talker"] = talker
+        m["type"] = talkerType(talker)
+        m["displayName"] = runCatching { WeChatContacts.getDisplayName(talker) }
+            .getOrDefault("")
+        m["unreadCount"] = runCatching {
+            WeChatConversationState.getUnreadCount(talker)
+        }.getOrDefault(-1)
+        m["lastMessageTime"] = runCatching {
+            WeChatConversationState.getConversationLastTime(talker)
+        }.getOrDefault(0L)
+        m["messageCount"] = runCatching { WeChatMsgQuery.countMessages(talker) }
+            .getOrDefault(-1)
+        m["myMessageCount"] = runCatching { WeChatMsgStats.countMyMessages(talker) }
+            .getOrDefault(-1)
+        return m
+    }
+
+    /** 自己账号摘要:wxid/微信号/昵称/显示名/头像/签名/性别文案。 */
+    fun selfSummary(): Map<String, Any?> {
+        val m = LinkedHashMap<String, Any?>()
+        m["wxid"] = SelfInfo.wxId
+        m["alias"] = SelfInfo.alias
+        m["nickname"] = selfNickname()
+        m["displayName"] = selfDisplayName()
+        m["avatarUrl"] = selfAvatarUrl()
+        m["signature"] = selfSignature()
+        m["genderText"] = selfGenderText()
+        m["province"] = selfProvince()
+        m["city"] = selfCity()
+        return m
+    }
 }

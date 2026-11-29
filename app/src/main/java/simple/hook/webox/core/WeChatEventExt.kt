@@ -26,6 +26,34 @@ import simple.hook.webox.plugin.PluginHost
  */
 object WeChatEventExt {
 
+    // ===== 第十四批:剪贴板历史(宿主侧留存,最近 50 条,连续重复去重) =====
+
+    private const val CLIPBOARD_HISTORY_CAP = 50
+    private val clipboardHistoryDeque = java.util.ArrayDeque<String>()
+
+    private fun recordClipboard(text: String) {
+        if (text.isEmpty()) return
+        synchronized(clipboardHistoryDeque) {
+            if (clipboardHistoryDeque.peekLast() == text) return
+            clipboardHistoryDeque.addLast(text)
+            while (clipboardHistoryDeque.size > CLIPBOARD_HISTORY_CAP) {
+                clipboardHistoryDeque.removeFirst()
+            }
+        }
+    }
+
+    /** 剪贴板历史(新→旧)。 */
+    fun clipboardHistory(limit: Int): List<String> {
+        val n = limit.coerceIn(1, CLIPBOARD_HISTORY_CAP)
+        synchronized(clipboardHistoryDeque) {
+            return clipboardHistoryDeque.toList().reversed().take(n)
+        }
+    }
+
+    fun clearClipboardHistory() {
+        synchronized(clipboardHistoryDeque) { clipboardHistoryDeque.clear() }
+    }
+
     @Volatile
     private var installed = false
 
@@ -85,7 +113,9 @@ object WeChatEventExt {
             } else {
                 cm.addPrimaryClipChangedListener {
                     runCatching {
-                        PluginHost.dispatchClipboardChange(WeChatSystemExt.getClipboardText())
+                        val text = WeChatSystemExt.getClipboardText()
+                        recordClipboard(text)
+                        PluginHost.dispatchClipboardChange(text)
                     }.onFailure { Logger.w("WeChatEventExt: 剪贴板分发异常: $it") }
                 }
             }

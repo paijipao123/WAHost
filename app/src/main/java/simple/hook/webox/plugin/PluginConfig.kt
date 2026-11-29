@@ -77,4 +77,35 @@ class PluginConfig(private val pluginDir: File) {
     fun putStringSet(key: String, value: Set<String>) {
         putString(key, JSONArray(value.toList()).toString())
     }
+
+    // ===== 第十四批:键管理补缺(纯新增) =====
+
+    /** 全部配置键名。 */
+    fun keys(): Set<String> = load().stringPropertyNames().toSet()
+
+    /** 删除一个键,返回是否原本存在。 */
+    fun remove(key: String): Boolean {
+        val p = load()
+        val had = p.containsKey(key)
+        if (had) {
+            p.remove(key)
+            save(p)
+        }
+        return had
+    }
+
+    /** 清空全部配置。 */
+    fun clearAll() {
+        save(Properties())
+    }
+
+    /** 全部配置的键值快照(字符串口径)。 */
+    fun snapshot(): Map<String, String> {
+        val p = load()
+        val out = LinkedHashMap<String, String>()
+        for (k in p.stringPropertyNames()) {
+            p.getProperty(k)?.let { out[k] = it }
+        }
+        return out
+    }
 }

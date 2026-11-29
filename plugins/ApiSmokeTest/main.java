@@ -901,12 +901,115 @@ void runSmokeTests() {
         log("ApiSmokeTest: batch13 FAIL " + e);
     }
 
+    // ---- 第十四批 B14-BLOCK-START ----
+    // 第十四批:字段矩阵/查询组合/UI 构建/生态基建(全部只读或纯构造,
+    // 不真发不真删不弹窗)。写侧只列名不调用,留手动验:
+    // showListDialog/showSingleChoiceDialog/showMultiChoiceDialog/
+    // showSeekBarDialog/showProgressDialog/showDatePickerDialog/
+    // showTimePickerDialog/showCustomViewDialog/showBottomListDialog/
+    // showPopupMenu/showListPopup/postDelayedTask/postIntervalTask/
+    // registerService/callService/watchPluginDir/setSpinnerItems/
+    // loadWebViewUrl/httpPostJson/setViewPivot/appendStyledText。
+    try {
+        log("ApiSmokeTest: b14 apiCount=" + getApiCount()
+            + " hostLogs=" + getRecentHostLogs(3).size() + "/" + getHostLogCount()
+            + " clipHist=" + getClipboardHistory(3).size()
+            + " cfgKeys=" + getConfigKeys().size()
+            + " files=" + listPluginFiles().size()
+            + " dirBytes=" + getPluginDirSizeBytes()
+            + " tasks=" + getActiveTaskCount()
+            + " hasSvc=" + hasService("none", "x"));
+        log("ApiSmokeTest: b14 msgCombo typeSince=" + countMessagesByTypeSince("filehelper", 1, 0)
+            + " allTypeSince=" + countAllMessagesByTypeSince(1, 0)
+            + " sentType=" + countSentMessagesByType(1)
+            + " recvSince=" + countReceivedMessagesSince(0)
+            + " atMe=" + countAtMeMessages("filehelper")
+            + " kwIds=" + getKeywordMessageIds("filehelper", "ApiSmokeTest", 5).size()
+            + " thisYear=" + countMessagesThisYear()
+            + " types=" + getDistinctMsgTypes("filehelper").size()
+            + " weekday=" + getBusiestWeekday("filehelper"));
+        java.util.List b14Text = getAllTextMessages(1);
+        if (b14Text != null && b14Text.size() > 0) {
+            long b14mid = ((me.hd.wauxv.data.bean.MsgInfoBean) b14Text.get(0)).getMsgId();
+            log("ApiSmokeTest: b14 msgFields msgId=" + b14mid
+                + " quoteSvr=" + getMsgQuoteSvrId(b14mid)
+                + " patSvr=" + getMsgPatSvrId(b14mid)
+                + " sysType=" + getMsgSysType(b14mid)
+                + " emojiMd5=" + getMsgEmojiMd5(b14mid)
+                + " talkerId=" + getMsgTalkerId(b14mid)
+                + " seq=" + getMsgSeq(b14mid)
+                + " transfer=" + (getMsgTransferMap(b14mid) != null)
+                + " rpWish=" + getMsgRedPacketWish(b14mid));
+        }
+        log("ApiSmokeTest: b14 snsCombo myComments=" + countMySnsComments()
+            + " topLikers=" + getTopLikersOfMe(3).size()
+            + " ranking=" + getSnsAuthorRanking(3).size()
+            + " typeCount=" + countSnsByContentType(1)
+            + " cachedBetween=" + getCachedSnsBetween(0, 4102444800L, 3).size()
+            + " commentText=" + getSnsCommentTextById(1).length());
+        log("ApiSmokeTest: b14 contact rooms=" + getChatroomsSortedByMemberCount(3).size()
+            + " byType=" + countContactsByType(1)
+            + " convUnread=" + getConversationUnreadCount("filehelper")
+            + " unreadGroups=" + countUnreadGroupConversations()
+            + " groupUnreadTotal=" + getTotalGroupUnread()
+            + " unreadTalkers=" + getUnreadTalkers(3).size()
+            + " kindPrivate=" + getConversationListByKind("private", 3).size());
+        log("ApiSmokeTest: b14 summary self=" + (getSelfSummary() != null)
+            + " talker=" + (getTalkerSummary("filehelper") != null)
+            + " ui title=" + (createTitleBarView("t") != null)
+            + " badge=" + (createBadgeView("3") != null)
+            + " gravityCenter=" + getGravityValue("center")
+            + " textView=" + (createTextView("hi") != null));
+    } catch (Throwable e) {
+        log("ApiSmokeTest: batch14 FAIL " + e);
+    }
+    // ---- 第十四批 B14-BLOCK-END ----
+
     try {
         sendText("filehelper", "ApiSmokeTest ping");
         log("ApiSmokeTest: ping 已提交(异步发送),引用+撤回自测在 onHandleMsg 里进行");
     } catch (Throwable e) {
         log("ApiSmokeTest: sendText FAIL " + e);
     }
+}
+
+// ---- 第十四批:新回调(只计数 + 前 3 次打日志,不做任何动作) ----
+
+int b14CbCount = 0;
+
+void b14CbLog(String name, String detail) {
+    b14CbCount++;
+    if (b14CbCount <= 3) {
+        log("ApiSmokeTest: b14cb " + name + " " + detail);
+    }
+}
+
+void onSnsNewPost(long snsId, Object snapshot) {
+    b14CbLog("onSnsNewPost", "snsId=" + snsId);
+}
+
+void onChatEnter(String talker) {
+    b14CbLog("onChatEnter", "talker=" + talker);
+}
+
+void onChatExit(String talker) {
+    b14CbLog("onChatExit", "talker=" + talker);
+}
+
+void onInputTextChange(String text) {
+    b14CbLog("onInputTextChange", "len=" + (text == null ? -1 : text.length()));
+}
+
+void onConfigChange(String key) {
+    b14CbLog("onConfigChange", "key=" + key);
+}
+
+void onPageShow() {
+    b14CbLog("onPageShow", "");
+}
+
+void onPageHide() {
+    b14CbLog("onPageHide", "");
 }
 
 // ---- 第七批:聊天条目绑定回调(宿主在每条消息 item 绑定时分发) ----

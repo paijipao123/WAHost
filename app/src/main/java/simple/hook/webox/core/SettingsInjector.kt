@@ -532,10 +532,13 @@ object SettingsInjector {
             )
         )
         pluginPageRoot = root
+        // 第十四批:整页生命周期回调(仅该插件)
+        PluginHost.dispatchPluginPageShow(entry.id)
 
         fun closePage() {
             if (pluginPageRoot !== root) return
             pluginPageRoot = null
+            PluginHost.dispatchPluginPageHide(entry.id)
             root.animate()
                 .translationX(root.width.toFloat())
                 .setDuration(180)

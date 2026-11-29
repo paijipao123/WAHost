@@ -64,6 +64,9 @@ object WeChatSnsGuard {
     /** 评论被删监听:(所属 snsId, 评论快照 Map),转分发 onSnsCommentDelete。 */
     var snsCommentDeleteListener: ((Long, Map<String, Any?>) -> Unit)? = null
 
+    /** 第十四批:新帖入缓存回调(仅 insert 路径首次见到该 snsId 时)。 */
+    var snsInsertListener: ((Long, Map<String, Any?>) -> Unit)? = null
+
     private const val TBL_SNS = "SnsInfo"
     private const val TBL_COMMENT = "SnsComment"
     private const val MAX_CACHE_SNS = 2000
@@ -186,7 +189,7 @@ object WeChatSnsGuard {
         DbCapture.noteSnsConnection(param.thisObject)
         if (!isArchiveEnabled()) return
         val values = param.args.getOrNull(2) as? ContentValues ?: return
-        upsertFromRow(table, valuesToRow(values))
+        upsertFromRow(table, valuesToRow(values), fromInsert = true)
     }
 
     /** update 家族(table, values, where, whereArgs[, conflict]):values 常为半行,键从 where 解。 */
@@ -245,9 +248,12 @@ object WeChatSnsGuard {
         }
     }
 
-    private fun upsertFromRow(table: String, row: LinkedHashMap<String, Any?>) {
+    private fun upsertFromRow(
+        table: String, row: LinkedHashMap<String, Any?>, fromInsert: Boolean = false
+    ) {
         val key = keyOf(table, row)
         if (key == 0L) return
+        var isNew = false
         synchronized(cacheLock) {
             ensureLoadedLocked()
             val list = listOf(table)
@@ -255,10 +261,16 @@ object WeChatSnsGuard {
             if (existing != null) {
                 mergeIntoRecord(table, existing, row)
             } else {
-                buildRecord(table, row)?.let { list.add(it) } ?: return
+                buildRecord(table, row)?.let { list.add(it); isNew = true } ?: return
             }
             trimLocked(table)
             markDirtyLocked()
+        }
+        // 第十四批:新帖首次入缓存 → onSnsNewPost 分发(仅 SnsInfo insert 路径)
+        if (isNew && fromInsert && table == TBL_SNS) {
+            runCatching {
+                snsInsertListener?.invoke(key, cachedSnsById(key) ?: emptyMap())
+            }.onFailure { Logger.w("WeChatSnsGuard: 新帖回调异常: $it") }
         }
     }
 
