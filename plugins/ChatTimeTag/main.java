@@ -254,7 +254,8 @@ android.widget.Button stylePanelButton(android.app.Activity ctx, String text) {
     android.widget.Button b = new android.widget.Button(ctx);
     b.setText(text);
     b.setAllCaps(false);
-    b.setTextSize(14);
+    b.setTextSize(15);
+    b.setPadding(24, 30, 24, 30);
     b.setTextColor(Color.argb(255, 236, 236, 236));
     b.setBackground(roundRect(Color.argb(102, 58, 58, 60), 40f));
     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -296,18 +297,17 @@ void openSettings() {
         sizeBtnField = stylePanelButton(ctx, sizeBtnText());
         layout.addView(sizeBtnField);
 
-        android.app.AlertDialog dlg = new android.app.AlertDialog.Builder(ctx)
-            .setView(layout)
-            .create();
+        // 不用 AlertDialog:它的系统外框自带内边距与最小宽度,
+        // 宽度不可控(真机实证面板被撑满屏)。改用裸 Dialog +
+        // setContentView,宽度按当前窗口自适应(宿主管理弹窗同法)。
+        android.app.Dialog dlg = new android.app.Dialog(ctx);
+        dlg.setContentView(layout, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         dlg.show();
-        // 窗口透明底 + 背后模糊(液态玻璃感),低版本自动跳过;
-        // 宽度必须显式给:平板双栏下窗口按内容测宽会把面板挤到边缘裁切
         try {
             android.view.Window w = dlg.getWindow();
             if (w != null) {
                 w.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
-                // 自适应:按当前窗口(分栏时是本栏)的实际宽度算,
-                // 不拿整块屏幕的宽度拍脑袋
                 android.util.DisplayMetrics dm = ctx.getResources().getDisplayMetrics();
                 int winWidth = 0;
                 try {
@@ -318,8 +318,8 @@ void openSettings() {
                     }
                 } catch (Throwable e) {}
                 if (winWidth <= 0) winWidth = dm.widthPixels;
-                int width = (int) (winWidth * 0.86f);
-                int maxWidth = (int) (460 * dm.density);
+                int width = (int) (winWidth * 0.88f);
+                int maxWidth = (int) (520 * dm.density);
                 if (width > maxWidth) width = maxWidth;
                 w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
                 if (android.os.Build.VERSION.SDK_INT >= 31) {

@@ -131,36 +131,36 @@ object SettingsInjector {
         // 标题、内容、底部按钮全部放进同一块布局,同底色一气呵成。
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(pal.dialogBg, dp(14).toFloat())
+            background = roundedDrawable(pal.dialogBg, dp(24).toFloat())
         }
         // 品牌点缀:标题上方一条微信绿小横条,克制地给整窗定个色
         root.addView(View(ctx).apply {
             background = roundedDrawable(GREEN, dp(2).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(28), dp(3)).apply {
-                leftMargin = dp(16)
-                topMargin = dp(16)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
+                leftMargin = dp(20)
+                topMargin = dp(20)
             }
         })
         // 标题(布局内):18sp 加粗
         root.addView(TextView(ctx).apply {
             text = TITLE
-            textSize = 18f
+            textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(pal.textPrimary)
-            setPadding(dp(16), dp(10), dp(16), 0)
+            setPadding(dp(20), dp(12), dp(20), 0)
         })
         // 一行简短说明(目录路径不在弹窗里显示)
         root.addView(TextView(ctx).apply {
             text = "启停立即生效;「设置」打开插件自己的设置面板,「卸载」删除插件。"
             textSize = 13f
             setTextColor(pal.textSecondary)
-            setPadding(dp(16), dp(6), dp(16), dp(12))
+            setPadding(dp(20), dp(8), dp(20), dp(14))
         })
 
         // 中部可滚动区:导入行 + 插件列表卡片,左右边距统一 16dp
         val content = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), 0, dp(16), dp(14))
+            setPadding(dp(20), 0, dp(20), dp(18))
         }
         // 导入入口:与插件列表同款的卡片行 —— 左侧圆角方块加号徽标
         // (与插件头像块同款形态)、文字用微信绿,不再整块亮绿填充
@@ -168,11 +168,11 @@ object SettingsInjector {
         val importRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedDrawable(pal.cardInner, dp(14).toFloat())
+            background = roundedDrawable(pal.cardInner, dp(20).toFloat())
             foreground = rippleDrawable(ctx)
             isClickable = true
             isFocusable = true
-            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setPadding(dp(16), dp(14), dp(16), dp(14))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
@@ -195,7 +195,7 @@ object SettingsInjector {
         }
         importRow.addView(View(ctx).apply {
             background = PlusBadgeDrawable(BADGE_GREEN, dp(10).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                 marginEnd = dp(12)
             }
         })
@@ -226,11 +226,11 @@ object SettingsInjector {
             })
         }
         entries.forEachIndexed { index, entry ->
-            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 56, color = pal.dividerInner))
+            if (index > 0) pluginsCard.addView(rowDivider(ctx, pal, insetDp = 60, color = pal.dividerInner))
             val row = LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(12), 0, dp(12))
+                setPadding(0, dp(14), 0, dp(14))
             }
             row.addView(avatarView(ctx, entry.info.name))
             val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -267,7 +267,7 @@ object SettingsInjector {
                 isClickable = true
                 isFocusable = true
                 background = chipDrawable(ctx, pal)
-                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setPadding(dp(16), dp(8), dp(16), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = dp(10) }
@@ -289,7 +289,7 @@ object SettingsInjector {
                 isClickable = true
                 isFocusable = true
                 background = chipDrawable(ctx, pal)
-                setPadding(dp(14), dp(6), dp(14), dp(6))
+                setPadding(dp(16), dp(8), dp(16), dp(8))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { marginEnd = dp(10) }
@@ -394,8 +394,8 @@ object SettingsInjector {
         val card: Int = if (night) 0xFF2C2C2C.toInt() else 0xFFFFFFFF.toInt()
         // 弹窗本体底色与窗内卡片底色拉开一档层次:深色窗 #242424 / 卡 #333333,
         // 浅色窗 #F7F7F7 / 卡 #FFFFFF,卡片浮在窗底上而不是糊成一片
-        val dialogBg: Int = if (night) 0xFF242424.toInt() else 0xFFF7F7F7.toInt()
-        val cardInner: Int = if (night) 0xFF333333.toInt() else 0xFFFFFFFF.toInt()
+        val dialogBg: Int = if (night) 0xFF26262B.toInt() else 0xFFF7F7F7.toInt()
+        val cardInner: Int = if (night) 0xFF35353B.toInt() else 0xFFFFFFFF.toInt()
         val dividerInner: Int = if (night) 0xFF404040.toInt() else 0xFFE6E6E6.toInt()
         val textPrimary: Int = if (night) 0xFFECECEC.toInt() else 0xFF191919.toInt()
         val textSecondary: Int = if (night) 0xFF9A9A9A.toInt() else 0xFF888888.toInt()
@@ -425,7 +425,7 @@ object SettingsInjector {
     private fun chipDrawable(ctx: Context, pal: UiPalette): StateListDrawable {
         fun shape(fill: Int) = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
-            cornerRadius = dp(ctx, 14).toFloat()
+            cornerRadius = dp(ctx, 20).toFloat()
             setColor(fill)
         }
         return StateListDrawable().apply {
@@ -434,11 +434,12 @@ object SettingsInjector {
         }
     }
 
-    /** 弹窗内卡片:底色用 cardInner(与弹窗本体底分出一档层次),圆角 14dp。 */
+    /** 弹窗内卡片:底色用 cardInner(与弹窗本体底分出一档层次),圆角 20dp + 轻投影,显得"肥美"。 */
     private fun cardLayout(ctx: Context, pal: UiPalette): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedDrawable(pal.cardInner, dp(ctx, 14).toFloat())
-        setPadding(dp(ctx, 16), dp(ctx, 6), dp(ctx, 16), dp(ctx, 6))
+        background = roundedDrawable(pal.cardInner, dp(ctx, 20).toFloat())
+        setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 18), dp(ctx, 10))
+        elevation = dp(ctx, 3).toFloat()
     }
 
     /**
@@ -461,16 +462,16 @@ object SettingsInjector {
         val color = AVATAR_COLORS[avatarColorIndex(name)]
         return TextView(ctx).apply {
             text = initial
-            textSize = 17f
+            textSize = 19f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(ctx, 8).toFloat()
+                cornerRadius = dp(ctx, 13).toFloat()
                 setColor(color)
             }
-            layoutParams = LinearLayout.LayoutParams(dp(ctx, 44), dp(ctx, 44)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(ctx, 48), dp(ctx, 48)).apply {
                 marginEnd = dp(ctx, 12)
             }
         }
