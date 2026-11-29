@@ -357,6 +357,12 @@ void buildPage(android.view.ViewGroup container) {
 `ConversationBean`(会话)`ContactLabelBean`(标签)
 `PayMsgBean`(支付)`RedPacketBean`(红包)
 
+> `revokeMsg(msgId)` 构造器形态说明(8.0.80 真机实证):微信 8.0.80 的
+> NetSceneRevokeMsg 构造器是 `(d1, String, MsgInfo)` 形,不是 WeKit
+> 旧版的 `(MsgInfo, String, String)` 形;宿主按构造器形态自适应,
+> d1 首参用消息的 svrId/talker 反射拼,拼不出只打日志(含 d1 的全部
+> 构造器与字段)不硬调。真机仍待验证。
+
 ## 6. 红线与坑(全是真机踩出来的)
 
 1. **禁止 `(SomeListener) this` 这种把脚本对象强转成监听器的写法**:

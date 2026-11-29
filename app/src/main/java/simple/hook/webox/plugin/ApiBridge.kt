@@ -117,9 +117,19 @@ class ApiBridge(
     fun clickListener(method: String): android.view.View.OnClickListener =
         android.view.View.OnClickListener { v ->
             runCatching {
-                PluginHost.invokePluginMethod(
+                // 约定优先:处理函数带 View 参数 onX(View v);没命中
+                // 再回退无参 onX()——两种签名都认,免得插件作者写错
+                // 形参时点击静默没反应(2026-11-29 真机实证:跳转
+                // 按钮写的无参版,宿主按 View 签名找方法找不到,
+                // 点了跟没点一样,日志里还什么都不留)。
+                val ok = PluginHost.invokePluginMethod(
                     pluginId, method, arrayOf(v), arrayOf(android.view.View::class.java)
                 )
+                if (!ok) {
+                    PluginHost.invokePluginMethod(
+                        pluginId, method, emptyArray(), emptyArray()
+                    )
+                }
             }.onFailure { Logger.e("[$pluginId] clickListener $method 失败", it) }
         }
 

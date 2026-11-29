@@ -403,7 +403,7 @@ void openSettings() {
 
 // 「整页界面 →」按钮(宿主 setClick 约定,方法名回调):先关掉
 // 小面板,再请宿主打开本插件的整页界面。
-void onPageJumpClick() {
+void onPageJumpClick(View v) {
     try {
         if (settingsDlg != null) settingsDlg.dismiss();
     } catch (Throwable e) {}

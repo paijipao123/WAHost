@@ -15,8 +15,9 @@ import java.lang.reflect.Modifier
  *   "media_generate_send_img",调服务 impl 上返回 Flow 的单参方法提交;
  * - sendVideo:ImportMultiVideo 线程类(微信自己的视频导入发送流程),
  *   构造 (Application, listOf(路径), null, talker, 2, null, true) 后 start();
- * - revokeMsg:NetSceneRevokeMsg(MsgInfo 实例, "你撤回了一条消息", "")
- *   构造后经 NetSceneQueue 入队(同 sendText 的队列);
+ * - revokeMsg:NetSceneRevokeMsg 按构造器形态自适应构造后经 NetSceneQueue
+ *   入队(同 sendText 的队列):经典形 (MsgInfo, String, String);8.0.80
+ *   形 (d1, String, MsgInfo) 时首参反射拼(见 buildRevokeArg1);
  * - sendQuoteMsg:原生引用 —— 按 MsgQuoteItem 的 Parcel 协议组装引用条目,
  *   塞进 type=57 的 AppMessage,经 AppMsgLogic 的静态发送方法发出,
  *   再补插 MsgQuote 关系记录(失败只打日志,消息本身已发)。
@@ -203,12 +204,12 @@ object WeChatMediaSender {
         msgId: Long,
         ctor: java.lang.reflect.Constructor<*>
     ): Boolean {
-        val (_, instance) = queryMsg(msgId) ?: run {
+        val (model, instance) = queryMsg(msgId) ?: run {
             Logger.w("WeChatMediaSender: revokeMsg 未查到消息 msgId=$msgId")
             return false
         }
         return runCatching {
-            val scene = ctor.newInstance(instance, "你撤回了一条消息", "")
+            val scene = buildRevokeScene(ctor, model, instance) ?: return false
             val ok = WeChatSender.enqueueScene(scene)
             if (!ok) Logger.w("WeChatMediaSender: revokeMsg 入队被拒 msgId=$msgId")
             ok
@@ -216,6 +217,117 @@ object WeChatMediaSender {
             Logger.e("WeChatMediaSender: revokeMsg 失败 msgId=$msgId", it)
             false
         }
+    }
+
+    /**
+     * 按构造器形态构造 NetSceneRevokeMsg(8.0.80 真机实证驱动):
+     * - 经典形 (MsgInfo, String, String):WeKit 同款,直接调;
+     * - 8.0.80 形 (X, String, MsgInfo):首参是 d1 类的请求包装,
+     *   需先用 buildRevokeArg1 反射拼出来,拼不出则打日志放弃,
+     *   绝不拿错类型的参数硬调(之前就是这么抛 IllegalArgumentException)。
+     * 构造失败返回 null,调用方只打日志,不入队、不崩微信。
+     */
+    private fun buildRevokeScene(
+        ctor: java.lang.reflect.Constructor<*>,
+        model: MsgInfoModel,
+        instance: Any
+    ): Any? {
+        val types = ctor.parameterTypes
+        if (types.size != 3) {
+            Logger.w("WeChatMediaSender: revokeMsg 构造器非 3 参: $ctor")
+            return null
+        }
+        return runCatching {
+            when {
+                types[0].isInstance(instance) &&
+                    types[1] == String::class.java &&
+                    types[2] == String::class.java ->
+                    ctor.newInstance(instance, "你撤回了一条消息", "")
+                types[1] == String::class.java && types[2].isInstance(instance) -> {
+                    val arg1 = buildRevokeArg1(types[0], model, instance)
+                    if (arg1 == null) {
+                        Logger.w(
+                            "WeChatMediaSender: revokeMsg 拼不出首参 ${types[0].name}," +
+                                "构造器=$ctor"
+                        )
+                        null
+                    } else {
+                        ctor.newInstance(arg1, "你撤回了一条消息", instance)
+                    }
+                }
+                else -> {
+                    Logger.w("WeChatMediaSender: revokeMsg 未知构造器形态: $ctor")
+                    null
+                }
+            }
+        }.getOrElse {
+            Logger.e("WeChatMediaSender: revokeMsg 构造场景失败 构造器=$ctor", it)
+            null
+        }
+    }
+
+    /**
+     * 拼 8.0.80 形构造器的首参(d1 类请求包装):依次尝试
+     * (MsgInfo)/(long svrId)/(long, String)/(String, long) 构造器,
+     * 再试无参构造 + 按名填 long/String 字段(svrId/msgSvrId/newMsgId/
+     * msgId 填 msgSvrId;talker/toUserName 填 talker)。全部失败时把
+     * 该类的构造器与字段全打出来,供下一轮真机诊断——d1 的真实形态
+     * 只能靠这份日志定,不要猜。
+     */
+    private fun buildRevokeArg1(
+        argClass: Class<*>,
+        model: MsgInfoModel,
+        instance: Any
+    ): Any? {
+        val attempts = listOf<Array<Any?>>(
+            arrayOf(instance),
+            arrayOf(model.msgSvrId),
+            arrayOf(model.msgSvrId, model.talker),
+            arrayOf(model.talker, model.msgSvrId)
+        )
+        for (args in attempts) {
+            // 按个数 + 可赋值性枚举构造器:直接 getDeclaredConstructor
+            // 会卡在 long/Long 装箱不匹配上,枚举才靠谱。
+            val built = runCatching {
+                val c = argClass.declaredConstructors.firstOrNull { ctor ->
+                    ctor.parameterCount == args.size && ctor.parameterTypes
+                        .indices.all { i ->
+                            val t = ctor.parameterTypes[i]
+                            val v = args[i]
+                            v != null && (t.isInstance(v) ||
+                                (t == Long::class.javaPrimitiveType && v is Long) ||
+                                (t == Int::class.javaPrimitiveType && v is Int))
+                        }
+                } ?: return@runCatching null
+                c.isAccessible = true
+                c.newInstance(*args)
+            }.getOrNull()
+            if (built != null) return built
+        }
+        // 无参构造 + 字段填充
+        val filled = runCatching {
+            val c = argClass.getDeclaredConstructor()
+            c.isAccessible = true
+            val obj = c.newInstance()
+            var ok = false
+            for (name in listOf("svrId", "msgSvrId", "newMsgId", "msgId")) {
+                if (Reflect.setField(obj, name, model.msgSvrId)) ok = true
+            }
+            for (name in listOf("talker", "toUserName", "username")) {
+                if (Reflect.setField(obj, name, model.talker)) ok = true
+            }
+            if (ok) obj else null
+        }.getOrNull()
+        if (filled != null) return filled
+        Logger.w(
+            "WeChatMediaSender: revokeMsg 首参 ${argClass.name} 拼法穷尽," +
+                "构造器=" + argClass.declaredConstructors.joinToString { c ->
+                    c.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.name }
+                } + ",字段=" + argClass.declaredFields.joinToString { f ->
+                    "${f.type.simpleName} ${f.name}"
+                }
+        )
+        return null
     }
 
     /**

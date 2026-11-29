@@ -670,6 +670,16 @@ object Targets {
                         c.parameterTypes[2] == String::class.java
                 } ?: ctors.firstOrNull()
                 revokeMsgCtor?.isAccessible = true
+                // 8.0.80 上该类有多个 3 参重载(经典形与 d1 形并存),
+                // 定位时把全部重载打出来:发送侧按形态自适应,真机日志
+                // 才能看到到底是哪一形被挑中(2026-11-29 实证:只打
+                // 挑中的那一个,出问题时根本不知道还有别的重载)。
+                val all3 = revokeMsgClass!!.declaredConstructors
+                    .filter { it.parameterCount == 3 }
+                    .joinToString { c ->
+                        c.parameterTypes.joinToString(prefix = "(", postfix = ")") { it.name }
+                    }
+                Logger.i("Targets: NetSceneRevokeMsg 全部 3 参构造器: $all3")
             }
             Logger.i("Targets: NetSceneRevokeMsg 类=$name 构造器=$revokeMsgCtor")
         }.onFailure { Logger.w("Targets: NetSceneRevokeMsg 定位失败: $it") }
