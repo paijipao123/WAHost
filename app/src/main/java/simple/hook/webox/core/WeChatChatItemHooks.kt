@@ -83,9 +83,14 @@ object WeChatChatItemHooks {
     }
 
     /**
-     * 从 ViewHolder 里取条目根 View:收集父类链上全部 View 类型
-     * 字段的值,多于一个时取包含其余候选的那个(根 View 是子视图
-     * 字段的祖先;反之不成立)。字段表按 holder 类缓存。
+     * 从 ViewHolder 里取条目根 View。首选 RecyclerView.ViewHolder
+     * 的标准字段 itemView(父类链上按名取)—— 真机实证(2026-11-29
+     * LSPosed_21):holder 上还有指向列表本体(ScrollControlRecyclerView)
+     * 的 View 字段,旧版「取包含其余候选者」的启发式恰好选中列表
+     * 本体(条目本就是它的子视图),onBindChatItem 拿到的 root
+     * 全是 RecyclerView,插件无从下手。兜底路径:滤掉列表容器型
+     * View 后,再在剩余候选里取包含其余者的那个(条目根)。
+     * 字段表按 holder 类缓存。
      */
     private fun rootViewOf(holder: Any): View? {
         val fields = viewFieldsCache.computeIfAbsent(holder.javaClass) { cls ->
@@ -93,14 +98,28 @@ object WeChatChatItemHooks {
                 View::class.java.isAssignableFrom(f.type)
             }
         }
+        fields.firstOrNull { it.name == "itemView" }?.let { f ->
+            (runCatching { f.get(holder) }.getOrNull() as? View)?.let { return it }
+        }
         val views = fields.mapNotNull { f ->
             runCatching { f.get(holder) }.getOrNull() as? View
-        }.distinct()
+        }.distinct().filterNot { isListContainer(it) }
         if (views.isEmpty()) return null
         if (views.size == 1) return views[0]
         return views.firstOrNull { candidate ->
             views.all { it === candidate || isDescendantOf(it, candidate) }
         } ?: views[0]
+    }
+
+    /** 是否列表容器本体(RecyclerView/AbsListView):条目根永远不是它。 */
+    private fun isListContainer(view: View): Boolean {
+        if (view is android.widget.AbsListView) return true
+        var cls: Class<*>? = view.javaClass
+        while (cls != null) {
+            if (cls.name == "androidx.recyclerview.widget.RecyclerView") return true
+            cls = cls.superclass
+        }
+        return false
     }
 
     /** [view] 是否是 [ancestor] 的后代(沿 parent 链上溯)。 */
