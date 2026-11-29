@@ -242,11 +242,12 @@ void onClick(View v) {
     }
 }
 
-// 圆角矩形背景(面板与按钮的"液态玻璃"底:半透明深色 + 大圆角)
+// 圆角矩形背景(液态玻璃:半透明填充 + 大圆角 + 高光描边模拟玻璃边缘)
 android.graphics.drawable.Drawable roundRect(int color, float radius) {
     android.graphics.drawable.GradientDrawable d = new android.graphics.drawable.GradientDrawable();
     d.setColor(color);
     d.setCornerRadius(radius);
+    d.setStroke(2, Color.argb(110, 255, 255, 255));
     return d;
 }
 
@@ -257,7 +258,7 @@ android.widget.Button stylePanelButton(android.app.Activity ctx, String text) {
     b.setTextSize(15);
     b.setPadding(24, 30, 24, 30);
     b.setTextColor(Color.argb(255, 236, 236, 236));
-    b.setBackground(roundRect(Color.argb(102, 58, 58, 60), 40f));
+    b.setBackground(roundRect(Color.argb(56, 255, 255, 255), 48f));
     LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
         ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
     lp.setMargins(0, 10, 0, 10);
@@ -282,7 +283,7 @@ void openSettings() {
         LinearLayout layout = new LinearLayout(ctx);
         layout.setOrientation(LinearLayout.VERTICAL);
         layout.setPadding(52, 44, 52, 30);
-        layout.setBackground(roundRect(Color.argb(230, 43, 43, 46), 56f));
+        layout.setBackground(roundRect(Color.argb(178, 44, 44, 50), 64f));
 
         TextView title = new TextView(ctx);
         title.setText("头像时间 · 设置");
@@ -324,7 +325,10 @@ void openSettings() {
                 w.setLayout(width, ViewGroup.LayoutParams.WRAP_CONTENT);
                 if (android.os.Build.VERSION.SDK_INT >= 31) {
                     w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND);
-                    w.setBlurBehindRadius(60);
+                    w.setBlurBehindRadius(90);
+                    android.view.WindowManager.LayoutParams lp2 = w.getAttributes();
+                    lp2.dimAmount = 0.15f;
+                    w.setAttributes(lp2);
                 }
             }
         } catch (Throwable e) {}

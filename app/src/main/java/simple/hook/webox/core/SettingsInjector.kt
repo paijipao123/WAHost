@@ -131,7 +131,8 @@ object SettingsInjector {
         // 标题、内容、底部按钮全部放进同一块布局,同底色一气呵成。
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(pal.dialogBg, dp(24).toFloat())
+            background = glassDrawable(ctx, pal.dialogBg, 28, pal.glassStroke)
+            elevation = dp(8).toFloat()
         }
         // 品牌点缀:标题上方一条微信绿小横条,克制地给整窗定个色
         root.addView(View(ctx).apply {
@@ -168,7 +169,8 @@ object SettingsInjector {
         val importRow = LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = roundedDrawable(pal.cardInner, dp(20).toFloat())
+            background = glassDrawable(ctx, pal.cardInner, 22, pal.glassStroke)
+            elevation = dp(4).toFloat()
             foreground = rippleDrawable(ctx)
             isClickable = true
             isFocusable = true
@@ -366,6 +368,16 @@ object SettingsInjector {
         // 窗口背景透明,露出 root 自绘的圆角底(否则系统窗背景从四角漏出来)
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.show()
+        // 液态玻璃:窗口背后高斯模糊(API 31+),压暗减弱让模糊透出来
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            dlg.window?.let { w ->
+                val lp = w.attributes
+                lp.blurBehindRadius = 90
+                lp.dimAmount = 0.15f
+                w.attributes = lp
+                w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+            }
+        }
         dlg.window?.setLayout(
             (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -394,17 +406,20 @@ object SettingsInjector {
         val card: Int = if (night) 0xFF2C2C2C.toInt() else 0xFFFFFFFF.toInt()
         // 弹窗本体底色与窗内卡片底色拉开一档层次:深色窗 #242424 / 卡 #333333,
         // 浅色窗 #F7F7F7 / 卡 #FFFFFF,卡片浮在窗底上而不是糊成一片
-        val dialogBg: Int = if (night) 0xFF26262B.toInt() else 0xFFF7F7F7.toInt()
-        val cardInner: Int = if (night) 0xFF35353B.toInt() else 0xFFFFFFFF.toInt()
-        val dividerInner: Int = if (night) 0xFF404040.toInt() else 0xFFE6E6E6.toInt()
+        // 液态玻璃:窗体与卡片都半透明,靠窗口背后的高斯模糊透出底下内容,
+        // 再加一圈高光描边模拟玻璃边缘折射
+        val dialogBg: Int = if (night) 0xD826262B.toInt() else 0xE6F7F7F7.toInt()
+        val cardInner: Int = if (night) 0x40FFFFFF.toInt() else 0xB3FFFFFF.toInt()
+        val glassStroke: Int = if (night) 0x59FFFFFF.toInt() else 0x2E000000.toInt()
+        val dividerInner: Int = if (night) 0x33FFFFFF.toInt() else 0x1F000000.toInt()
         val textPrimary: Int = if (night) 0xFFECECEC.toInt() else 0xFF191919.toInt()
         val textSecondary: Int = if (night) 0xFF9A9A9A.toInt() else 0xFF888888.toInt()
         val divider: Int = if (night) 0xFF3A3A3A.toInt() else 0xFFE6E6E6.toInt()
         val switchThumbOff: Int = if (night) 0xFF8E8E8E.toInt() else 0xFFF2F2F2.toInt()
         val switchTrackOff: Int = if (night) 0xFF4A4A4A.toInt() else 0xFFD9D9D9.toInt()
-        // 「设置」药丸:实心低调填充 + 浅字,不描边不抢眼
-        val chipBg: Int = if (night) 0xFF3D3D3D.toInt() else 0xFFEFEFEF.toInt()
-        val chipBgPressed: Int = if (night) 0xFF4A4A4A.toInt() else 0xFFE2E2E2.toInt()
+        // 「设置」药丸:半透明玻璃填充 + 高光描边
+        val chipBg: Int = if (night) 0x38FFFFFF.toInt() else 0x1A000000.toInt()
+        val chipBgPressed: Int = if (night) 0x55FFFFFF.toInt() else 0x2E000000.toInt()
         val chipText: Int = if (night) 0xFFE8E8E8.toInt() else 0xFF4A4A4A.toInt()
     }
 
@@ -421,12 +436,22 @@ object SettingsInjector {
             setColor(color)
         }
 
+    /** 液态玻璃面:半透明填充 + 1dp 高光描边(玻璃边缘的那圈亮线)。 */
+    private fun glassDrawable(ctx: Context, color: Int, radiusDp: Int, stroke: Int): GradientDrawable =
+        GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(ctx, radiusDp).toFloat()
+            setColor(color)
+            setStroke(dp(ctx, 1), stroke)
+        }
+
     /** 「设置」小按钮:实心深灰药丸 + 浅字,按压时略提亮,不描边。 */
     private fun chipDrawable(ctx: Context, pal: UiPalette): StateListDrawable {
         fun shape(fill: Int) = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = dp(ctx, 20).toFloat()
             setColor(fill)
+            setStroke(dp(ctx, 1), pal.glassStroke)
         }
         return StateListDrawable().apply {
             addState(intArrayOf(android.R.attr.state_pressed), shape(pal.chipBgPressed))
@@ -437,9 +462,9 @@ object SettingsInjector {
     /** 弹窗内卡片:底色用 cardInner(与弹窗本体底分出一档层次),圆角 20dp + 轻投影,显得"肥美"。 */
     private fun cardLayout(ctx: Context, pal: UiPalette): LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = roundedDrawable(pal.cardInner, dp(ctx, 20).toFloat())
+        background = glassDrawable(ctx, pal.cardInner, 22, pal.glassStroke)
         setPadding(dp(ctx, 18), dp(ctx, 10), dp(ctx, 18), dp(ctx, 10))
-        elevation = dp(ctx, 3).toFloat()
+        elevation = dp(ctx, 4).toFloat()
     }
 
     /**
