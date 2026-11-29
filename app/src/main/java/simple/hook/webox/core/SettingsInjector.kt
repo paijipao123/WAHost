@@ -373,16 +373,11 @@ object SettingsInjector {
         // 窗口背景透明,露出 root 自绘的圆角底(否则系统窗背景从四角漏出来)
         dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         dlg.show()
-        // 液态玻璃:窗口背后高斯模糊(API 31+),压暗减弱让模糊透出来
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
-            dlg.window?.let { w ->
-                val lp = w.attributes
-                lp.blurBehindRadius = 90
-                lp.dimAmount = 0.15f
-                w.attributes = lp
-                w.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-            }
-        }
+        // 注意:本窗**不**开 blur-behind。两个模糊窗叠加时(管理窗 + 插件
+        // 设置面板),ColorOS 会把先开的那层模糊顶掉,面板一开背景模糊就
+        // 消失(2026-11-29 真机反馈)。管理窗只靠半透明玻璃面 + 压暗,
+        // 模糊留给最上层的插件面板独占。
+        dlg.window?.setDimAmount(0.25f)
         dlg.window?.setLayout(
             (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
             ViewGroup.LayoutParams.WRAP_CONTENT
