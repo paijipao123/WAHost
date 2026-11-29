@@ -68,13 +68,19 @@ object SettingsInjector {
         // 插件整页打开通道:插件经 openMyPage() 跳自己的整页时,
         // PluginHost 转到这里(需要 Activity 锚点 + 扫描条目)。
         PluginHost.pageOpener = { id ->
-            val activity = PluginHost.uiHostActivity()
+            val activity = PluginHost.resolveTopActivity()
             if (activity == null) {
+                Logger.w("SettingsInjector: openMyPage 无可用 Activity id=$id")
                 false
             } else {
                 val target = PluginScanner.scan()
                     .firstOrNull { it.id == id && it.hasPageMethod }
-                target != null && showPluginPage(activity, target)
+                if (target == null) {
+                    Logger.w("SettingsInjector: openMyPage 未找到整页插件 id=$id")
+                    false
+                } else {
+                    showPluginPage(activity, target)
+                }
             }
         }
         runCatching {

@@ -12,6 +12,7 @@ import simple.hook.webox.core.DbCapture
 import simple.hook.webox.core.DexResolver
 import simple.hook.webox.core.Logger
 import simple.hook.webox.core.MsgInfoModel
+import simple.hook.webox.core.Reflect
 import simple.hook.webox.core.SelfInfo
 import simple.hook.webox.core.Targets
 import simple.hook.webox.core.WeChatRedPacket
@@ -93,6 +94,31 @@ object PluginHost {
     fun uiHostActivity(): android.app.Activity? {
         val activity = uiHostActivityRef?.get() ?: return null
         return if (activity.isFinishing || activity.isDestroyed) null else activity
+    }
+
+    /**
+     * 当前最上层 Activity:宿主 UI 锚点优先,没有锚点时回退
+     * ActivityThread 扫描(与 ApiBridge.getTopActivity 同语义)。
+     * 锚点会被管理弹窗的 dismiss 清掉,而导入后重开管理弹窗的
+     * 时序里旧弹窗的 dismiss 可能晚到、把新锚点误清——只认锚点
+     * 的调用方(openMyPage)就会静默失败,故必须带回退。
+     */
+    fun resolveTopActivity(): android.app.Activity? {
+        uiHostActivity()?.let { return it }
+        return runCatching {
+            val at = Class.forName("android.app.ActivityThread")
+                .getMethod("currentActivityThread").invoke(null) ?: return null
+            @Suppress("UNCHECKED_CAST")
+            val activities = Reflect.getField(at, "mActivities") as? Map<Any, Any>
+                ?: return null
+            for (record in activities.values) {
+                val paused = Reflect.getField(record, "paused") as? Boolean ?: true
+                if (!paused) {
+                    return Reflect.getField(record, "activity") as? android.app.Activity
+                }
+            }
+            null
+        }.getOrNull()
     }
 
     // ---- 插件整页打开通道(双模式:小面板 / 整页) ----
