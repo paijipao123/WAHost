@@ -1,6 +1,7 @@
 package simple.hook.webox.core
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Typeface
@@ -43,6 +44,7 @@ import android.widget.ToggleButton
 import java.net.URL
 import java.util.Collections
 import java.util.WeakHashMap
+import java.util.concurrent.Executors
 
 /**
  * 第十四批:UI 构建件工厂。第十三批 WeChatUiTools 是「对已有 View 读写
@@ -613,15 +615,21 @@ object WeChatUiBuild {
     private val imageLatestUrl =
         Collections.synchronizedMap(WeakHashMap<ImageView, String>())
 
-    /** 从网络 URL 异步加载图片进 ImageView(后台下图,主线程回填)。 */
+    /** 全宿主共享的图片加载池(固定 3 线程):不再每次加载裸开新线程。 */
+    private val imagePool = Executors.newFixedThreadPool(3) { r ->
+        Thread(r, "WeBox-ImgLoad").apply { isDaemon = true }
+    }
+
+    /** 从网络 URL 异步加载图片进 ImageView(共享池下图,主线程回填)。 */
     fun setImageFromUrl(view: Any?, url: String): Boolean {
         val iv = view as? ImageView ?: return false
         if (url.isEmpty()) return false
+        // 只认 http/https:file/content 等协议一律拒绝,走失败路径(不回填)
+        val lower = url.lowercase()
+        if (!lower.startsWith("http://") && !lower.startsWith("https://")) return false
         imageLatestUrl[iv] = url
-        Thread {
-            val bmp = runCatching {
-                URL(url).openStream().use { BitmapFactory.decodeStream(it) }
-            }.getOrNull()
+        imagePool.execute {
+            val bmp = runCatching { decodeImageFromUrl(url) }.getOrNull()
             if (bmp != null) {
                 mainHandler.post {
                     runCatching {
@@ -631,8 +639,26 @@ object WeChatUiBuild {
                     }
                 }
             }
-        }.apply { name = "WeBox-ImgLoad"; isDaemon = true }.start()
+        }
         return true
+    }
+
+    /**
+     * 下载并解码网络图片:先探边界(inJustDecodeBounds),任一边超过
+     * 4096 就按 2 的幂采样缩小再正式解码,防超大图全尺寸解码爆内存。
+     * 非图片内容 decodeStream 返回 null,按加载失败处理。
+     */
+    private fun decodeImageFromUrl(url: String): Bitmap? {
+        val maxDim = 4096
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        URL(url).openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return URL(url).openStream().use { BitmapFactory.decodeStream(it, null, opts) }
     }
 
     /** 从 Base64 文本解码图片进 ImageView。 */

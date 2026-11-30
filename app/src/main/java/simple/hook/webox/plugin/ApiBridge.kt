@@ -53,8 +53,10 @@ import simple.hook.webox.core.WeChatUiExt
 import simple.hook.webox.core.WeChatUiHooks
 import simple.hook.webox.core.WeChatVoiceSender
 import simple.hook.webox.core.WeChatXmlMsgSender
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -224,39 +226,40 @@ class ApiBridge(
 
     fun getString(key: String, def: String): String = config.getString(key, def)
 
-    // 第十四批:put 成功后给本插件分发 onConfigChange(key)(纯追加通知,
-    // 不改变既有读写语义;分发失败绝不影响写入结果)
+    // 第十四批:put 落盘成功后给本插件分发 onConfigChange(key)(纯追加通知,
+    // 不改变既有读写语义;分发失败绝不影响写入结果)。落盘失败时
+    // PluginConfig 已记 error,此处不再通知,避免"报了变更却没存下"。
     private fun notifyConfigChanged(key: String) {
         runCatching { PluginHost.dispatchConfigChange(pluginId, key) }
     }
 
     fun putString(key: String, value: String) {
-        config.putString(key, value); notifyConfigChanged(key)
+        if (config.putString(key, value)) notifyConfigChanged(key)
     }
 
     fun getStringSet(key: String, def: Set<String>): Set<String> = config.getStringSet(key, def)
     fun putStringSet(key: String, value: Set<String>) {
-        config.putStringSet(key, value); notifyConfigChanged(key)
+        if (config.putStringSet(key, value)) notifyConfigChanged(key)
     }
 
     fun getBoolean(key: String, def: Boolean): Boolean = config.getBoolean(key, def)
     fun putBoolean(key: String, value: Boolean) {
-        config.putBoolean(key, value); notifyConfigChanged(key)
+        if (config.putBoolean(key, value)) notifyConfigChanged(key)
     }
 
     fun getInt(key: String, def: Int): Int = config.getInt(key, def)
     fun putInt(key: String, value: Int) {
-        config.putInt(key, value); notifyConfigChanged(key)
+        if (config.putInt(key, value)) notifyConfigChanged(key)
     }
 
     fun getFloat(key: String, def: Float): Float = config.getFloat(key, def)
     fun putFloat(key: String, value: Float) {
-        config.putFloat(key, value); notifyConfigChanged(key)
+        if (config.putFloat(key, value)) notifyConfigChanged(key)
     }
 
     fun getLong(key: String, def: Long): Long = config.getLong(key, def)
     fun putLong(key: String, value: Long) {
-        config.putLong(key, value); notifyConfigChanged(key)
+        if (config.putLong(key, value)) notifyConfigChanged(key)
     }
 
     // ===== 插件目录文件(第九批:只许插件读写自己目录内) =====
@@ -647,8 +650,9 @@ class ApiBridge(
 
     // ===== 网络(PluginHttpMethod 子集:download) =====
 
-    private val downloadPool = Executors.newCachedThreadPool { r ->
-        Thread(r, "webox-download").apply { isDaemon = true }
+    // 固定 3 线程:下载任务再多也只排队,不让线程数随任务量无界涨
+    private val downloadPool = Executors.newFixedThreadPool(3) { r ->
+        Thread(r, "WeBox-Download").apply { isDaemon = true }
     }
 
     /** download(url, path, headerMap, callback):异步下载,回调 Consumer<File>,失败传 null(生态文档形态)。 */
@@ -839,7 +843,7 @@ class ApiBridge(
             // 有响应体就回传(4xx/5xx 的错误 JSON 对插件也有用,如 API 报错),
             // 只有 IO 异常才算失败回 null。
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val text = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            val text = stream?.use { readTextCapped(it, url) } ?: ""
             if (code !in 200..299) {
                 Logger.w("[$pluginId] $method HTTP $code url=$url")
             }
@@ -847,6 +851,30 @@ class ApiBridge(
         } finally {
             conn.disconnect()
         }
+    }
+
+    /**
+     * 文本响应读取:上限 10MB。异常大的响应先把内存吃满再失败没意义,
+     * 超限截断并记 warn(公开行为口径不变,仍回传已读到的文本)。
+     */
+    private fun readTextCapped(stream: InputStream, url: String): String {
+        val limit = 10 * 1024 * 1024
+        val buf = ByteArrayOutputStream()
+        val chunk = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val n = stream.read(chunk)
+            if (n < 0) break
+            val room = limit - total
+            if (n > room) {
+                if (room > 0) buf.write(chunk, 0, room)
+                Logger.w("[$pluginId] HTTP 文本响应超过 10MB,已截断 url=$url")
+                break
+            }
+            buf.write(chunk, 0, n)
+            total += n
+        }
+        return String(buf.toByteArray(), Charsets.UTF_8)
     }
 
     // ===== 音频(PluginAudioMethod)/ 设备步数 / 图片下载 =====
@@ -6484,9 +6512,9 @@ class ApiBridge(
 
     fun clearConfig(): Boolean {
         val oldKeys = config.keys()
-        config.clearAll()
-        oldKeys.forEach { notifyConfigChanged(it) }
-        return true
+        val ok = config.clearAll()
+        if (ok) oldKeys.forEach { notifyConfigChanged(it) }
+        return ok
     }
 
     // ===== 宿主日志 / 剪贴板历史直读 =====
@@ -6650,7 +6678,7 @@ class ApiBridge(
             }
             val code = conn.responseCode
             val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            return stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+            return stream?.use { readTextCapped(it, url) } ?: ""
         } finally {
             conn.disconnect()
         }
