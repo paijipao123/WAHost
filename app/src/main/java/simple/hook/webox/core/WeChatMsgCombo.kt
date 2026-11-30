@@ -36,14 +36,20 @@ object WeChatMsgCombo {
         }
     }
 
+    /** LIKE 模式串:关键词先转义 %/_/\(配合 SQL 的 ESCAPE '\'),再包 %。 */
+    private fun likePattern(keyword: String): String =
+        "%" + keyword.replace("\\", "\\\\").replace("%", "\\%")
+            .replace("_", "\\_") + "%"
+
     private fun queryBeans(
         what: String,
         where: String,
         args: Array<String>,
         limit: Int,
-        asc: Boolean = false
+        asc: Boolean = false,
+        cap: Int = 1000
     ): List<MsgInfoBean> {
-        val n = limit.coerceIn(1, 1000)
+        val n = limit.coerceIn(1, cap)
         val sql = "SELECT $MSG_COLUMNS FROM message WHERE $where " +
             "ORDER BY createTime ${if (asc) "ASC" else "DESC"} LIMIT $n"
         return try {
@@ -268,8 +274,8 @@ object WeChatMsgCombo {
     ): List<MsgInfoBean> {
         if (keyword.isEmpty()) return emptyList()
         return queryBeans(
-            "searchMessagesByType", "type = ? AND content LIKE ?",
-            arrayOf(type.toString(), "%$keyword%"), limit
+            "searchMessagesByType", "type = ? AND content LIKE ? ESCAPE '\\'",
+            arrayOf(type.toString(), likePattern(keyword)), limit
         )
     }
 
@@ -279,16 +285,16 @@ object WeChatMsgCombo {
         if (talker.isEmpty() || keyword.isEmpty()) return emptyList()
         return queryBeans(
             "searchMessagesInTalkerByType",
-            "talker = ? AND type = ? AND content LIKE ?",
-            arrayOf(talker, type.toString(), "%$keyword%"), limit
+            "talker = ? AND type = ? AND content LIKE ? ESCAPE '\\'",
+            arrayOf(talker, type.toString(), likePattern(keyword)), limit
         )
     }
 
     fun countKeywordMessagesByType(keyword: String, type: Int): Int {
         if (keyword.isEmpty()) return -1
         return countWhere(
-            "countKeywordMessagesByType", "type = ? AND content LIKE ?",
-            arrayOf(type.toString(), "%$keyword%")
+            "countKeywordMessagesByType", "type = ? AND content LIKE ? ESCAPE '\\'",
+            arrayOf(type.toString(), likePattern(keyword))
         )
     }
 
@@ -297,8 +303,8 @@ object WeChatMsgCombo {
         if (talker.isEmpty() || keyword.isEmpty()) return -1
         return countWhere(
             "countKeywordMessagesByType(talker)",
-            "talker = ? AND type = ? AND content LIKE ?",
-            arrayOf(talker, type.toString(), "%$keyword%")
+            "talker = ? AND type = ? AND content LIKE ? ESCAPE '\\'",
+            arrayOf(talker, type.toString(), likePattern(keyword))
         )
     }
 
@@ -421,11 +427,19 @@ object WeChatMsgCombo {
     /** 会话内第 n 条含关键词的消息(按时间正序数,n 从 1 起);没有返 null。 */
     fun getKeywordNthMessage(talker: String, keyword: String, n: Int): MsgInfoBean? {
         if (talker.isEmpty() || keyword.isEmpty() || n <= 0) return null
-        val beans = queryBeans(
-            "getKeywordNthMessage", "talker = ? AND content LIKE ?",
-            arrayOf(talker, "%$keyword%"), n.coerceAtMost(1000), asc = true
-        )
-        return beans.getOrNull(n - 1)
+        // 用 OFFSET 直达第 n 条:旧实现先取前 1000 条再按下标拿,n>1000 恒返 null
+        val sql = "SELECT $MSG_COLUMNS FROM message " +
+            "WHERE talker = ? AND content LIKE ? ESCAPE '\\' " +
+            "ORDER BY createTime ASC LIMIT 1 OFFSET ${n - 1}"
+        return try {
+            val cursor = DbCapture.rawQueryOrThrow(
+                sql, arrayOf(talker, likePattern(keyword))
+            )
+            cursor.use { c -> readMsgBeans(c) }
+        } catch (e: Throwable) {
+            Logger.w("WeChatMsgCombo: getKeywordNthMessage 失败: ${DbCapture.describe(e)}")
+            emptyList()
+        }.firstOrNull()
     }
 
     fun getKeywordMessageIds(
@@ -433,8 +447,8 @@ object WeChatMsgCombo {
     ): List<Long> {
         if (talker.isEmpty() || keyword.isEmpty()) return emptyList()
         return queryBeans(
-            "getKeywordMessageIds", "talker = ? AND content LIKE ?",
-            arrayOf(talker, "%$keyword%"), limit
+            "getKeywordMessageIds", "talker = ? AND content LIKE ? ESCAPE '\\'",
+            arrayOf(talker, likePattern(keyword)), limit
         ).map { it.getMsgId() }
     }
 
@@ -442,8 +456,8 @@ object WeChatMsgCombo {
     fun searchSentMessages(keyword: String, limit: Int): List<MsgInfoBean> {
         if (keyword.isEmpty()) return emptyList()
         return queryBeans(
-            "searchSentMessages", "isSend = 1 AND content LIKE ?",
-            arrayOf("%$keyword%"), limit
+            "searchSentMessages", "isSend = 1 AND content LIKE ? ESCAPE '\\'",
+            arrayOf(likePattern(keyword)), limit
         )
     }
 
@@ -470,7 +484,7 @@ object WeChatMsgCombo {
                 "exportMessagesTextRange",
                 "talker = ? AND createTime >= ? AND createTime < ?",
                 arrayOf(talker, startMs.toString(), endMs.toString()),
-                limit.coerceIn(1, 2000)
+                limit.coerceIn(1, 2000), cap = 2000
             )
         )
     }
@@ -481,7 +495,7 @@ object WeChatMsgCombo {
             "exportMessagesTextByType",
             queryBeans(
                 "exportMessagesTextByType", "talker = ? AND type = ?",
-                arrayOf(talker, type.toString()), limit.coerceIn(1, 2000)
+                arrayOf(talker, type.toString()), limit.coerceIn(1, 2000), cap = 2000
             )
         )
     }
@@ -492,7 +506,7 @@ object WeChatMsgCombo {
             "exportMessagesTextSince",
             queryBeans(
                 "exportMessagesTextSince", "talker = ? AND createTime >= ?",
-                arrayOf(talker, sinceMs.toString()), limit.coerceIn(1, 2000)
+                arrayOf(talker, sinceMs.toString()), limit.coerceIn(1, 2000), cap = 2000
             )
         )
     }
@@ -503,8 +517,10 @@ object WeChatMsgCombo {
         roomId: String, sinceMs: Long, limit: Int
     ): List<Map<String, Any?>> {
         if (roomId.isEmpty()) return emptyList()
+        // 必须带 ORDER BY:无序 LIMIT 取到的是最旧 2000 条,统计口径全错;
+        // 取最近 2000 条与其它扫描类 API 的口径一致(超限截断为已知上限)
         val sql = "SELECT content FROM message WHERE talker = ? AND isSend = 0 " +
-            "AND createTime >= ? LIMIT 2000"
+            "AND createTime >= ? ORDER BY createTime DESC LIMIT 2000"
         val counts = HashMap<String, Int>()
         try {
             val cursor = DbCapture.rawQueryOrThrow(
@@ -654,7 +670,8 @@ object WeChatMsgCombo {
             val out = ArrayList<String>()
             out.add(talker)
             SelfInfo.wxId.takeIf { it.isNotEmpty() }?.let { out.add(it) }
-            return out
+            // 与自己聊天时 talker == 自己 wxid,不去重会把同一个人算两次
+            return out.distinct()
         }
         val sql = "SELECT DISTINCT substr(content, 1, instr(content, ':') - 1) AS s " +
             "FROM message WHERE talker = ? AND isSend = 0 AND instr(content, ':') > 1"

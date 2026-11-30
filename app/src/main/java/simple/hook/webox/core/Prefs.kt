@@ -25,7 +25,9 @@ object Prefs {
     @Volatile
     var appContext: Context? = null
 
-    private val cache = HashMap<String, Any?>()
+    // 第十五批:普通 HashMap 在模块进程写/微信进程读的并发访问下有
+    // 结构损坏风险,换 ConcurrentHashMap(公开方法签名/语义不变)。
+    private val cache = java.util.concurrent.ConcurrentHashMap<String, Any?>()
     @Volatile private var loaded = false
 
     @Synchronized

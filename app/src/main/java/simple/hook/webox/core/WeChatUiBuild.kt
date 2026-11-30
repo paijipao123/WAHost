@@ -41,6 +41,8 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.ToggleButton
 import java.net.URL
+import java.util.Collections
+import java.util.WeakHashMap
 
 /**
  * 第十四批:UI 构建件工厂。第十三批 WeChatUiTools 是「对已有 View 读写
@@ -63,7 +65,15 @@ object WeChatUiBuild {
         val density = runCatching {
             app.resources?.displayMetrics?.density ?: 1f
         }.getOrDefault(1f)
-        return (v * density).toInt()
+        // 四舍五入:截断会让标准件所有尺寸系统性偏小近 1px(同 UiTools)
+        return Math.round(v * density)
+    }
+
+    private fun densityF(): Float {
+        val app = ctx() ?: return 1f
+        return runCatching {
+            app.resources?.displayMetrics?.density ?: 1f
+        }.getOrDefault(1f)
     }
 
     // ===== 控件构造 =====
@@ -333,8 +343,18 @@ object WeChatUiBuild {
         }.getOrDefault(false)
     }
 
-    fun setViewLayoutGravityName(view: Any?, name: String): Boolean =
-        setViewLayoutGravity(view, getGravityValue(name))
+    private val gravityNames = setOf(
+        "left", "right", "top", "bottom", "center", "centerh",
+        "center_horizontal", "centerv", "center_vertical", "start", "end", "fill"
+    )
+
+    fun setViewLayoutGravityName(view: Any?, name: String): Boolean {
+        // 未知名字先拦截:getGravityValue 的兜底是 NO_GRAVITY,直接套用
+        // 会把已有 gravity 静默清零还返 true(与 getRelativeRuleValue 的
+        // 未知返 -1 并被调用方拦截不对齐)
+        if (name.lowercase() !in gravityNames) return false
+        return setViewLayoutGravity(view, getGravityValue(name))
+    }
 
     /** 给 RelativeLayout 子 View 加一条相对规则(verb 名见 getRelativeRuleValue)。 */
     fun addRelativeLayoutRule(view: Any?, verbName: String, subjectId: Int): Boolean {
@@ -404,7 +424,10 @@ object WeChatUiBuild {
     ): Boolean {
         val tv = view as? TextView ?: return false
         return runCatching {
-            tv.setShadowLayer(radiusDp, dxDp, dyDp, color)
+            // setShadowLayer 的参数单位是 px:参数名既然是 Dp,必须先换算,
+            // 否则高密度机上阴影只有预期的几分之一
+            val d = densityF()
+            tv.setShadowLayer(radiusDp * d, dxDp * d, dyDp * d, color)
             true
         }.getOrDefault(false)
     }
@@ -586,16 +609,27 @@ object WeChatUiBuild {
 
     // ===== 图片加载 =====
 
+    /** 每个 ImageView 最近一次请求的 URL:回填前核对,防慢图乱序覆盖。 */
+    private val imageLatestUrl =
+        Collections.synchronizedMap(WeakHashMap<ImageView, String>())
+
     /** 从网络 URL 异步加载图片进 ImageView(后台下图,主线程回填)。 */
     fun setImageFromUrl(view: Any?, url: String): Boolean {
         val iv = view as? ImageView ?: return false
         if (url.isEmpty()) return false
+        imageLatestUrl[iv] = url
         Thread {
             val bmp = runCatching {
                 URL(url).openStream().use { BitmapFactory.decodeStream(it) }
             }.getOrNull()
             if (bmp != null) {
-                mainHandler.post { runCatching { iv.setImageBitmap(bmp) } }
+                mainHandler.post {
+                    runCatching {
+                        // 同一 View 先后发了两次请求(或列表项已被复用):
+                        // 只认最后一次,旧图晚到也不许盖掉新图
+                        if (imageLatestUrl[iv] == url) iv.setImageBitmap(bmp)
+                    }
+                }
             }
         }.apply { name = "WeBox-ImgLoad"; isDaemon = true }.start()
         return true

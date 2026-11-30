@@ -123,7 +123,7 @@ object WeChatSnsGuard {
                             }
 
                             override fun afterHookedMethod(param: MethodHookParam) {
-                                runCatching { flushPending() }
+                                runCatching { flushPending(param) }
                                     .onFailure { Logger.w("WeChatSnsGuard: delete 后处理异常: ${DbCapture.describe(it)}") }
                             }
                         })
@@ -137,7 +137,7 @@ object WeChatSnsGuard {
                         }
 
                         override fun afterHookedMethod(param: MethodHookParam) {
-                            runCatching { flushPending() }
+                            runCatching { flushPending(param) }
                                 .onFailure { Logger.w("WeChatSnsGuard: execSQL 后处理异常: ${DbCapture.describe(it)}") }
                         }
                     })
@@ -151,7 +151,7 @@ object WeChatSnsGuard {
                             }
 
                             override fun afterHookedMethod(param: MethodHookParam) {
-                                runCatching { flushPending() }
+                                runCatching { flushPending(param) }
                                     .onFailure { Logger.w("WeChatSnsGuard: update 后处理异常: ${DbCapture.describe(it)}") }
                                 runCatching { onUpdateAfter(param) }
                                     .onFailure { Logger.w("WeChatSnsGuard: update 后缓存异常: ${DbCapture.describe(it)}") }
@@ -160,8 +160,9 @@ object WeChatSnsGuard {
                     }
                 }
                 // 持续缓存:insert/replace 系列在写入完成后从
-                // ContentValues 组装整行 upsert(after 时机,失败的
-                // 写入抛异常走不到这里,天然只缓存成功写入的行)
+                // ContentValues 组装整行 upsert(after 时机;注意原方法
+                // 抛异常时 after 照样回调,成功/失败靠 onWriteAfter 里
+                // 查 param.throwable 区分,失败的不缓存)
                 listOf(
                     "insert", "insertWithOnConflict", "insertOrThrow",
                     "replace", "replaceOrThrow"
@@ -184,6 +185,9 @@ object WeChatSnsGuard {
 
     /** insert 家族(table, nullColumnHack, values[, conflict]):values 即整行。 */
     private fun onWriteAfter(param: XC_MethodHook.MethodHookParam) {
+        // insertOrThrow/replaceOrThrow 抛异常时 after 照样回调:不查
+        // throwable 会把根本没写进库的行缓存成幻影记录
+        if (param.throwable != null) return
         val table = param.args.getOrNull(0) as? String ?: return
         if (table != TBL_SNS && table != TBL_COMMENT) return
         DbCapture.noteSnsConnection(param.thisObject)
@@ -194,6 +198,8 @@ object WeChatSnsGuard {
 
     /** update 家族(table, values, where, whereArgs[, conflict]):values 常为半行,键从 where 解。 */
     private fun onUpdateAfter(param: XC_MethodHook.MethodHookParam) {
+        // 更新失败(抛异常)时 after 照样回调:别把没生效的半行合并进缓存
+        if (param.throwable != null) return
         val table = param.args.getOrNull(0) as? String ?: return
         if (table != TBL_SNS && table != TBL_COMMENT) return
         if (!isArchiveEnabled()) return
@@ -432,9 +438,12 @@ object WeChatSnsGuard {
 
     // ================= 删除 → 打标记 + 分发 =================
 
-    private fun flushPending() {
+    private fun flushPending(param: XC_MethodHook.MethodHookParam) {
         val list = pending.get() ?: return
         pending.remove()
+        // 原方法抛异常 = 这次写/删没有成功(after 回调照样会被调):
+        // 快照直接作废,不能据此打 deleted 标记、更不能分发删除回调
+        if (param.throwable != null) return
         for (pd in list) {
             for (row in pd.rows) {
                 val record = buildRecord(pd.table, row) ?: continue
@@ -667,6 +676,12 @@ object WeChatSnsGuard {
     }
 
     private fun ageOf(table: String, record: JSONObject): Long {
+        // 已删条目按删除时间排队淘汰:刚删的老帖 deletedAt 很新,不该
+        // 因为发帖时间早而排在删了很久的新帖前面被先淘汰
+        if (record.optBoolean("deleted")) {
+            val da = record.optLong("deletedAt")
+            if (da > 0) return da
+        }
         if (table == TBL_SNS) {
             val ct = record.optLong("createTime")
             if (ct > 0) return ct * 1000L
@@ -691,6 +706,18 @@ object WeChatSnsGuard {
 
     private fun cacheFile(): File = File(weboxDir(), "sns_cache.json")
 
+    /** 原子落盘:先写 .tmp 再 rename,避免写一半进程被杀把缓存截断成坏 JSON。 */
+    private fun writeCacheText(text: String) {
+        val cf = cacheFile()
+        val tmp = File(cf.parentFile, cf.name + ".tmp")
+        tmp.writeText(text)
+        if (!tmp.renameTo(cf)) {
+            // 个别文件系统 rename 失败时退回直写,总比不落盘强
+            cf.writeText(text)
+            tmp.delete()
+        }
+    }
+
     private fun legacyArchiveFile(): File = File(weboxDir(), "sns_deleted_archive.json")
 
     private fun ensureLoadedLocked() {
@@ -698,7 +725,7 @@ object WeChatSnsGuard {
         cacheLoaded = true
         val cf = cacheFile()
         if (cf.exists()) {
-            runCatching {
+            val ok = runCatching {
                 val root = JSONObject(cf.readText())
                 cacheEnabled = root.optBoolean("enabled", true)
                 loadArray(root.optJSONArray("sns"), snsRecords)
@@ -707,10 +734,20 @@ object WeChatSnsGuard {
                     "WeChatSnsGuard: 朋友圈缓存已加载 sns=${snsRecords.size} " +
                         "comments=${commentRecords.size} enabled=$cacheEnabled"
                 )
-            }.onFailure {
-                Logger.w("WeChatSnsGuard: 缓存读取失败(按空缓存继续): ${DbCapture.describe(it)}")
+                true
+            }.getOrElse {
+                Logger.w("WeChatSnsGuard: 缓存读取失败(备份坏文件后继续): ${DbCapture.describe(it)}")
+                false
             }
-            return
+            if (ok) {
+                trimLocked(TBL_SNS)
+                trimLocked(TBL_COMMENT)
+                return
+            }
+            // 文件损坏(多半是旧版本落盘中途被杀截断的):先把坏文件改名
+            // 留底,避免后续 flush 用空表覆盖掉它;然后继续往下走旧归档
+            // 迁移分支(此前损坏文件存在时迁移永远走不到,归档数据一并丢)
+            runCatching { cf.renameTo(File(cf.parentFile, cf.name + ".corrupt")) }
         }
         // 第十一批旧归档迁移:条目全是已删除,标 deleted 并入缓存,
         // 同步落盘一次再把旧文件改名 .migrated,之后不再写它
@@ -743,7 +780,9 @@ object WeChatSnsGuard {
                     }
                 }
             }
-            cf.writeText(serializeLocked())
+            trimLocked(TBL_SNS)
+            trimLocked(TBL_COMMENT)
+            writeCacheText(serializeLocked())
             val renamed = runCatching {
                 lf.renameTo(File(lf.parentFile, lf.name + ".migrated"))
             }.getOrDefault(false)
@@ -785,23 +824,28 @@ object WeChatSnsGuard {
         }
     }
 
+    /** flushNow 串行锁:防抖线程与任意调用线程的两次落盘不交错(序列化+写整体串行)。 */
+    private val flushLock = Any()
+
     /** 立即落盘(防抖到期/清空/开关变更时调用):序列化在锁内,写文件在锁外。 */
     private fun flushNow() {
-        val text: String? = synchronized(cacheLock) {
-            ensureLoadedLocked()
-            if (cacheDirty) {
-                cacheDirty = false
-                serializeLocked()
-            } else {
-                null
+        synchronized(flushLock) {
+            val text: String? = synchronized(cacheLock) {
+                ensureLoadedLocked()
+                if (cacheDirty) {
+                    cacheDirty = false
+                    serializeLocked()
+                } else {
+                    null
+                }
             }
-        }
-        if (text == null) return
-        runCatching {
-            cacheFile().writeText(text)
-        }.onFailure {
-            synchronized(cacheLock) { cacheDirty = true }
-            Logger.w("WeChatSnsGuard: 缓存保存失败: ${DbCapture.describe(it)}")
+            if (text == null) return
+            runCatching {
+                writeCacheText(text)
+            }.onFailure {
+                synchronized(cacheLock) { cacheDirty = true }
+                Logger.w("WeChatSnsGuard: 缓存保存失败: ${DbCapture.describe(it)}")
+            }
         }
     }
 
@@ -826,7 +870,9 @@ object WeChatSnsGuard {
 
     /** 全部缓存帖子(按 createTime 新→旧),每条带 deleted 标记与解出的 text/mediaCount。 */
     fun cachedSnsList(limit: Int): List<Map<String, Any?>> {
-        val n = limit.coerceIn(1, 500)
+        // 上限对齐缓存容量:此前钳到 500,Ext/Combo 的缓存统计与搜索
+        // 拿满也只能看到最新 500 条(缓存明明存了 2000 条)
+        val n = limit.coerceIn(1, MAX_CACHE_SNS)
         return synchronized(cacheLock) {
             ensureLoadedLocked()
             snsRecords

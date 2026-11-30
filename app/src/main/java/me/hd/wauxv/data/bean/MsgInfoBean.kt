@@ -154,14 +154,20 @@ class MsgInfoBean(val model: MsgInfoModel) {
     internal object XmlLite {
         fun tag(xml: String, name: String): String {
             if (xml.isEmpty()) return ""
-            val m = Regex("<$name>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</$name>", RegexOption.DOT_MATCHES_ALL)
+            // name 可能来自插件入参:先转义,避免非法正则直接抛 PatternSyntaxException
+            val n = Regex.escape(name)
+            val m = Regex("<$n>(?:<!\\[CDATA\\[)?(.*?)(?:]]>)?</$n>", RegexOption.DOT_MATCHES_ALL)
                 .find(xml) ?: return ""
             return m.groupValues[1].trim()
         }
 
         fun section(xml: String, name: String): String {
             if (xml.isEmpty()) return ""
-            val m = Regex("<$name>(.*?)</$name>", RegexOption.DOT_MATCHES_ALL).find(xml) ?: return ""
+            // 开标签允许带属性(真实消息的 <appmsg appid="" sdkver="0"> 等),
+            // 否则 section("appmsg") 对真实消息恒返空;name 同样先转义
+            val n = Regex.escape(name)
+            val m = Regex("<$n(?:\\s[^>]*)?>(.*?)</$n>", RegexOption.DOT_MATCHES_ALL)
+                .find(xml) ?: return ""
             return m.groupValues[1]
         }
     }

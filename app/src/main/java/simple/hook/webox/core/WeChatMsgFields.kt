@@ -266,8 +266,10 @@ object WeChatMsgFields {
 
     private fun xmlAttr(b: MsgInfoBean?, tag: String, attr: String): String {
         if (b == null || tag.isEmpty() || attr.isEmpty()) return ""
-        val m = Regex("""<$tag\b[^>]*\b$attr="([^"]*)"""").find(b.getOriginContent())
-            ?: return ""
+        // tag/attr 是插件入参:转义后再拼正则,避免非法正则抛 PatternSyntaxException
+        val m = Regex(
+            """<${Regex.escape(tag)}\b[^>]*\b${Regex.escape(attr)}="([^"]*)""""
+        ).find(b.getOriginContent()) ?: return ""
         return m.groupValues[1]
     }
 

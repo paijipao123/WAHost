@@ -57,14 +57,19 @@ object WeChatMsgStats {
         }
     }
 
+    /** LIKE 关键词转义(配合 SQL 里的 ESCAPE '\'):%/_/\ 一律按字面匹配。 */
+    private fun escapeLike(kw: String): String =
+        kw.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
     private fun queryBeans(
         what: String,
         where: String,
         args: Array<String>,
         limit: Int,
-        asc: Boolean = false
+        asc: Boolean = false,
+        cap: Int = 1000
     ): List<MsgInfoBean> {
-        val n = limit.coerceIn(1, 1000)
+        val n = limit.coerceIn(1, cap)
         val sql = "SELECT $MSG_COLUMNS FROM message WHERE $where " +
             "ORDER BY createTime ${if (asc) "ASC" else "DESC"} LIMIT $n"
         return try {
@@ -478,7 +483,8 @@ object WeChatMsgStats {
         val kw = keyword.trim()
         if (kw.isEmpty()) return -1
         return countWhere(
-            "countKeywordMessages", "content LIKE '%' || ? || '%'", arrayOf(kw)
+            "countKeywordMessages", "content LIKE '%' || ? || '%' ESCAPE '\\'",
+            arrayOf(escapeLike(kw))
         )
     }
 
@@ -486,8 +492,9 @@ object WeChatMsgStats {
         val kw = keyword.trim()
         if (talker.isEmpty() || kw.isEmpty()) return -1
         return countWhere(
-            "countKeywordMessagesIn", "talker = ? AND content LIKE '%' || ? || '%'",
-            arrayOf(talker, kw)
+            "countKeywordMessagesIn",
+            "talker = ? AND content LIKE '%' || ? || '%' ESCAPE '\\'",
+            arrayOf(talker, escapeLike(kw))
         )
     }
 
@@ -495,8 +502,9 @@ object WeChatMsgStats {
         val kw = keyword.trim()
         if (kw.isEmpty()) return emptyList()
         return queryBeans(
-            "searchMessagesSince", "content LIKE '%' || ? || '%' AND createTime >= ?",
-            arrayOf(kw, sinceMs.toString()), limit
+            "searchMessagesSince",
+            "content LIKE '%' || ? || '%' ESCAPE '\\' AND createTime >= ?",
+            arrayOf(escapeLike(kw), sinceMs.toString()), limit
         )
     }
 
@@ -507,8 +515,8 @@ object WeChatMsgStats {
         if (kw.isEmpty()) return emptyList()
         return queryBeans(
             "searchMessagesBetween",
-            "content LIKE '%' || ? || '%' AND createTime >= ? AND createTime <= ?",
-            arrayOf(kw, startMs.toString(), endMs.toString()), limit
+            "content LIKE '%' || ? || '%' ESCAPE '\\' AND createTime >= ? AND createTime <= ?",
+            arrayOf(escapeLike(kw), startMs.toString(), endMs.toString()), limit
         )
     }
 
@@ -519,8 +527,8 @@ object WeChatMsgStats {
         if (talker.isEmpty() || kw.isEmpty()) return emptyList()
         return queryBeans(
             "searchMessagesInTalkerBetween",
-            "talker = ? AND content LIKE '%' || ? || '%' AND createTime >= ? AND createTime <= ?",
-            arrayOf(talker, kw, startMs.toString(), endMs.toString()), limit
+            "talker = ? AND content LIKE '%' || ? || '%' ESCAPE '\\' AND createTime >= ? AND createTime <= ?",
+            arrayOf(talker, escapeLike(kw), startMs.toString(), endMs.toString()), limit
         )
     }
 
@@ -530,10 +538,10 @@ object WeChatMsgStats {
         if (kw.isEmpty()) return emptyList()
         val n = limit.coerceIn(1, 100)
         val sql = "SELECT talker, COUNT(*) AS c FROM message " +
-            "WHERE content LIKE '%' || ? || '%' GROUP BY talker ORDER BY c DESC LIMIT $n"
+            "WHERE content LIKE '%' || ? || '%' ESCAPE '\\' GROUP BY talker ORDER BY c DESC LIMIT $n"
         return try {
             timedQuery("getKeywordTopTalkers", sql) {
-                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(kw))
+                val cursor = DbCapture.rawQueryOrThrow(sql, arrayOf(escapeLike(kw)))
                 cursor.use { c ->
                     val out = ArrayList<Map<String, Any?>>()
                     while (c.moveToNext()) {
@@ -577,7 +585,8 @@ object WeChatMsgStats {
         if (talker.isEmpty() || msgId <= 0) return emptyList()
         val b = before.coerceIn(0, 200)
         val a = after.coerceIn(0, 200)
-        val beforeList = queryBeans(
+        // queryBeans 的 limit 下限为 1,before=0 必须短路,否则会多带回前一条
+        val beforeList = if (b == 0) emptyList() else queryBeans(
             "getMessagesAround.before", "talker = ? AND msgId < ?",
             arrayOf(talker, msgId.toString()), b, asc = false
         ).reversed()
@@ -758,6 +767,8 @@ object WeChatMsgStats {
     fun getBusiestHour(talker: String): Int {
         val dist = getMessageCountByHour(talker)
         if (dist.isEmpty()) return -1
+        // getMessageCountByHour 对无消息的会话也返 24 行补零表:全 0 即无数据,按约定返 -1
+        if (dist.none { ((it["count"] as? Number)?.toInt() ?: 0) > 0 }) return -1
         return dist.maxByOrNull { (it["count"] as? Number)?.toInt() ?: 0 }
             ?.get("hour") as? Int ?: -1
     }
@@ -813,7 +824,7 @@ object WeChatMsgStats {
     private fun groupSpeakerRows(
         roomId: String, extraWhere: String, args: Array<String>, limit: Int, what: String
     ): List<Map<String, Any?>> {
-        val n = limit.coerceIn(1, 500)
+        val n = limit.coerceIn(1, 2000)
         val sql = "SELECT substr(content, 1, instr(content, ':') - 1) AS sender, " +
             "COUNT(*) AS c FROM message WHERE talker = ? AND isSend = 0 " +
             "AND instr(content, ':') > 1 $extraWhere GROUP BY sender ORDER BY c DESC LIMIT $n"
@@ -860,7 +871,7 @@ object WeChatMsgStats {
         if (roomId.isEmpty() || days <= 0) return -1
         val since = startOfDay(-(days - 1))
         val rows = groupSpeakerRows(
-            roomId, "AND createTime >= ?", arrayOf(since.toString()), 500,
+            roomId, "AND createTime >= ?", arrayOf(since.toString()), 2000,
             "getGroupActiveMemberCount"
         )
         var count = rows.size
@@ -883,7 +894,7 @@ object WeChatMsgStats {
         if (members.isEmpty()) return emptyList()
         val since = startOfDay(-(days - 1))
         val speakers = groupSpeakerRows(
-            roomId, "AND createTime >= ?", arrayOf(since.toString()), 500,
+            roomId, "AND createTime >= ?", arrayOf(since.toString()), 2000,
             "getGroupSilentMembers"
         ).mapNotNull { it["wxid"] as? String }.toHashSet()
         val selfSpoke = countWhere(
@@ -929,7 +940,7 @@ object WeChatMsgStats {
         if (talker.isEmpty()) return ""
         val beans = queryBeans(
             "exportMessagesText", "talker = ?", arrayOf(talker),
-            limit.coerceIn(1, 2000), asc = false
+            limit.coerceIn(1, 2000), asc = false, cap = 2000
         ).reversed()
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val sb = StringBuilder()

@@ -40,7 +40,7 @@ object WeChatSnsCombo {
         what: String, where: String, args: Array<String>, scanLimit: Int
     ): List<Pair<Long, ByteArray>> {
         val sql = "SELECT snsId, content FROM SnsInfo WHERE $where " +
-            "ORDER BY createTime DESC LIMIT ${scanLimit.coerceIn(1, 2000)}"
+            "ORDER BY createTime DESC LIMIT ${scanLimit.coerceIn(1, 100000)}"
         return try {
             val cursor = DbCapture.snsRawQueryOrThrow(sql, args)
             cursor.use { c ->
@@ -72,9 +72,25 @@ object WeChatSnsCombo {
         }
         val out = LinkedHashMap(row)
         out["text"] = parsed["text"]
+        out["title"] = parsed["title"]
         out["contentType"] = parsed["contentType"]
         out["mediaCount"] = parsed["mediaCount"]
         return out
+    }
+
+    /** 计数专用:全量扫描数命中,不受列表版 500 条出参上限与 1000 条扫描窗截断。 */
+    private fun countParsed(
+        what: String,
+        where: String,
+        args: Array<String>,
+        keep: (Map<String, Any?>) -> Boolean
+    ): Int {
+        var n = 0
+        for ((id, bytes) in snsBytes(what, where, args, 100000)) {
+            val row = parsedRow(id, bytes) ?: continue
+            if (keep(row)) n++
+        }
+        return n
     }
 
     private fun filterParsed(
@@ -113,7 +129,11 @@ object WeChatSnsCombo {
 
     fun countSnsByUserAndType(userName: String, contentType: Int): Int {
         if (userName.isEmpty()) return -1
-        return getSnsByUserAndType(userName, contentType, 2000).size
+        // 不能拿列表版 .size 当计数:列表版出参封顶 500、扫描窗只有
+        // 1000 条,帖子一多计数恒为假数。走全量扫描计数。
+        return countParsed(
+            "countSnsByUserAndType", "userName = ? AND snsId != 0", arrayOf(userName)
+        ) { (it["contentType"] as? Number)?.toInt() == contentType }
     }
 
     fun getSnsByUserSince(
@@ -155,7 +175,13 @@ object WeChatSnsCombo {
         return filterParsed(
             "searchSnsByUserAndKeyword", "userName = ? AND snsId != 0",
             arrayOf(userName), 1000, limit
-        ) { (it["text"] as? String)?.contains(keyword) == true }
+        ) {
+            // 与 Ext 版同口径:不分大小写,正文+标题双搜
+            val text = it["text"] as? String ?: ""
+            val title = it["title"] as? String ?: ""
+            text.contains(keyword, ignoreCase = true) ||
+                title.contains(keyword, ignoreCase = true)
+        }
     }
 
     fun searchSnsByKeywordAndType(
@@ -165,8 +191,11 @@ object WeChatSnsCombo {
         return filterParsed(
             "searchSnsByKeywordAndType", "snsId != 0", emptyArray(), 1000, limit
         ) {
+            val text = it["text"] as? String ?: ""
+            val title = it["title"] as? String ?: ""
             (it["contentType"] as? Number)?.toInt() == contentType &&
-                (it["text"] as? String)?.contains(keyword) == true
+                (text.contains(keyword, ignoreCase = true) ||
+                    title.contains(keyword, ignoreCase = true))
         }
     }
 
@@ -174,7 +203,7 @@ object WeChatSnsCombo {
 
     fun countSnsByContentType(contentType: Int): Int {
         var n = 0
-        for ((_, bytes) in snsBytes("countSnsByContentType", "snsId != 0", emptyArray(), 2000)) {
+        for ((_, bytes) in snsBytes("countSnsByContentType", "snsId != 0", emptyArray(), 100000)) {
             val parsed = WeChatSnsMedia.parseTimeline(bytes) ?: continue
             if ((parsed["contentType"] as? Number)?.toInt() == contentType) n++
         }
@@ -334,6 +363,8 @@ object WeChatSnsCombo {
         val me = SelfInfo.wxId
         if (me.isEmpty() || userName.isEmpty()) return -1
         val a = commentRowsOnMyPosts(TYPE_COMMENT, 5000).count { it["userName"] == userName }
+        // userName 是自己时 a、b 是同一集合(我评自己的帖),加两遍会翻倍
+        if (userName == me) return a
         val b = commentRowsOnPostsOf(userName, TYPE_COMMENT).count { it["userName"] == me }
         return a + b
     }
@@ -566,7 +597,7 @@ object WeChatSnsCombo {
             it["userName"] == userName &&
                 ((it["snsId"] as? Number)?.toLong()?.let { id ->
                     runCatching { WeChatSnsExt.getCachedSnsText(id) }.getOrDefault("")
-                } ?: "").contains(keyword)
+                } ?: "").contains(keyword, ignoreCase = true)
         }.take(limit.coerceIn(1, 500))
     }
 

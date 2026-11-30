@@ -294,6 +294,13 @@ object PluginHost {
         synchronized(loaded.dispatchLock) {
             rawInvokeCallback(loaded, "onUnload", emptyArray(), emptyArray())
         }
+        // 第十五批兜底:回收该插件经桥登记的资源(延时/周期任务、进度
+        // 对话框、目录监听),插件自己没关干净的不留残留回调。
+        runCatching { loaded.bridge.cleanupOnUnload() }
+            .onFailure { Logger.e("PluginHost: 卸载资源清理 $id 失败", it) }
+        // 服务注册表同步摘除:不摘的话 hasService 对已卸载插件说谎,
+        // 且插件重载后从未在新版本注册过的旧服务会"复活"被调到
+        serviceRegistry.remove(id)
         // 兜底:插件自己没卸干净的 hook 由宿主强制卸载
         loaded.handles.forEach { it.unhook() }
         loaded.handles.clear()
@@ -356,6 +363,28 @@ object PluginHost {
     ): Boolean {
         val loaded = plugins[pluginId] ?: return false
         return invokeCallback(loaded, name, args, types)
+    }
+
+    /**
+     * 签名回退链专用三态版:0=插件/方法不存在,1=已调用,2=方法存在
+     * 但执行抛异常。回退链只在 0 时才试下一个签名,避免带参版抛异常
+     * 后无参版被连带执行(见 rawInvokeCallbackFull 的说明)。
+     */
+    fun invokePluginMethodStrict(
+        pluginId: String,
+        name: String,
+        args: Array<Any?>,
+        types: Array<Class<*>>
+    ): Int {
+        val loaded = plugins[pluginId] ?: return 0
+        val r = synchronized(loaded.dispatchLock) {
+            rawInvokeCallbackFull(loaded, name, args, types)
+        }
+        return when (r) {
+            NOT_FOUND -> 0
+            THREW -> 2
+            else -> 1
+        }
     }
 
     private fun initNameSpace(interpreter: Interpreter, entry: PluginEntry, bridge: ApiBridge) {
@@ -730,13 +759,20 @@ object PluginHost {
     fun callPluginMethod(pluginId: String, method: String, args: Array<Any?>): Any? {
         val loaded = plugins[pluginId] ?: return null
         val anyTypes: Array<Class<*>> = Array(args.size) { Any::class.java }
-        val first = invokeCallbackInternal(loaded, method, args, anyTypes)
+        val first = synchronized(loaded.dispatchLock) {
+            rawInvokeCallbackFull(loaded, method, args, anyTypes)
+        }
+        // 命中方法但执行失败:按约定返 null,不再拿真实类型试第二遍
+        // (可能命中另一个重载,把副作用再跑一次)
+        if (first === THREW) return null
         if (first !== NOT_FOUND) return first
         val realTypes: Array<Class<*>> =
             args.map { it?.javaClass ?: Any::class.java }.toTypedArray()
         if (realTypes.contentEquals(anyTypes)) return null
-        val second = invokeCallbackInternal(loaded, method, args, realTypes)
-        return if (second === NOT_FOUND) null else second
+        val second = synchronized(loaded.dispatchLock) {
+            rawInvokeCallbackFull(loaded, method, args, realTypes)
+        }
+        return if (second === NOT_FOUND || second === THREW) null else second
     }
 
     // ---- 聊天条目绑定回调分发(第七批聊天界面家族) ----
@@ -1157,6 +1193,9 @@ object PluginHost {
 
     private val NOT_FOUND = Any()
 
+    /** 方法存在但执行抛异常(三态区分用,见 rawInvokeCallbackFull)。 */
+    private val THREW = Any()
+
     /*
      * 回调锁模型(v11 修订,真机 ANR 实证驱动):
      *
@@ -1186,13 +1225,30 @@ object PluginHost {
         args: Array<Any?>,
         types: Array<Class<*>>
     ): Any? {
+        val r = rawInvokeCallbackFull(loaded, name, args, types)
+        return if (r === THREW) NOT_FOUND else r
+    }
+
+    /**
+     * 三态版:方法不存在返 NOT_FOUND、执行抛异常返 THREW、成功返结果。
+     * rawInvokeCallback 把 THREW 并回 NOT_FOUND,是给既有消费方的兼容
+     * 口径;但签名回退链(先带参、后无参)必须能区分这两者——否则带参
+     * 版一抛异常就被误判"未命中",无参版会被连带再执行一遍,副作用
+     * 跑两遍。回退链走 invokePluginMethodStrict / 本函数的直用点。
+     */
+    private fun rawInvokeCallbackFull(
+        loaded: LoadedPlugin,
+        name: String,
+        args: Array<Any?>,
+        types: Array<Class<*>>
+    ): Any? {
         return runCatching {
             val method = loaded.interpreter.nameSpace.getMethod(name, types)
                 ?: return NOT_FOUND
             method.invoke(args, loaded.interpreter)
         }.getOrElse {
             Logger.e("PluginHost: 插件 ${loaded.entry.id} 回调 $name 执行失败", it)
-            NOT_FOUND
+            THREW
         }
     }
 

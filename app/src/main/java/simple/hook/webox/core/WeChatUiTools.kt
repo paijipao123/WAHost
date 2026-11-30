@@ -50,13 +50,16 @@ object WeChatUiTools {
 
     // ===== 单位换算 =====
 
-    fun dp2px(v: Any?, dp: Double): Int = (dp * densityOf(view(v))).toInt()
+    // dp/sp 转 px 一律四舍五入:直接 toInt() 截断会让所有经 dp 设的
+    // 尺寸系统性偏小近 1px,且与 px2dp 反算不对称
+    fun dp2px(v: Any?, dp: Double): Int = Math.round(dp * densityOf(view(v))).toInt()
     fun px2dp(v: Any?, px: Int): Double = px / densityOf(view(v)).toDouble()
-    fun sp2px(v: Any?, sp: Double): Int = (sp * scaledDensityOf(view(v))).toInt()
+    fun sp2px(v: Any?, sp: Double): Int =
+        Math.round(sp * scaledDensityOf(view(v))).toInt()
     fun px2sp(v: Any?, px: Int): Double = px / scaledDensityOf(view(v)).toDouble()
 
     /** 全局口径(宿主 Application 的 density)。 */
-    fun dp2pxGlobal(dp: Double): Int = (dp * densityOf(null)).toInt()
+    fun dp2pxGlobal(dp: Double): Int = Math.round(dp * densityOf(null)).toInt()
     fun px2dpGlobal(px: Int): Double = px / densityOf(null).toDouble()
 
     // ===== 查找 =====
@@ -531,17 +534,26 @@ object WeChatUiTools {
 
     fun getTextColorValue(v: Any?): Int = textView(v)?.currentTextColor ?: 0
 
+    // setTypeface 的 style 是整值替换:只改自己那一位,别把另一个开关清掉
     fun setTextBold(v: Any?, bold: Boolean): Boolean {
         val tv = textView(v) ?: return false
         val cur = tv.typeface ?: Typeface.DEFAULT
-        tv.setTypeface(cur, if (bold) Typeface.BOLD else Typeface.NORMAL)
+        val style = cur.style
+        tv.setTypeface(
+            cur,
+            if (bold) style or Typeface.BOLD else style and Typeface.ITALIC
+        )
         return true
     }
 
     fun setTextItalic(v: Any?, italic: Boolean): Boolean {
         val tv = textView(v) ?: return false
         val cur = tv.typeface ?: Typeface.DEFAULT
-        tv.setTypeface(cur, if (italic) Typeface.ITALIC else Typeface.NORMAL)
+        val style = cur.style
+        tv.setTypeface(
+            cur,
+            if (italic) style or Typeface.ITALIC else style and Typeface.BOLD
+        )
         return true
     }
 
@@ -888,7 +900,9 @@ object WeChatUiTools {
     /** 把一个 View 画到位图存 PNG;View 没尺寸时先量一次。成功返 true。 */
     fun viewToImageFile(v: Any?, path: String): Boolean {
         val vw = view(v) ?: return false
-        return runCatching {
+        // bitmap 提到外层:draw/写盘抛异常时也要回收,不能只在成功路径 recycle
+        var bitmap: Bitmap? = null
+        val ok = runCatching {
             var w = vw.width
             var h = vw.height
             if (w <= 0 || h <= 0) {
@@ -901,20 +915,22 @@ object WeChatUiTools {
                 if (w <= 0 || h <= 0) return false
                 vw.layout(0, 0, w, h)
             }
-            val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bitmap)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            bitmap = bmp
+            val canvas = Canvas(bmp)
             vw.draw(canvas)
             val file = File(path)
             file.parentFile?.mkdirs()
             FileOutputStream(file).use { out ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, out)
             }
-            bitmap.recycle()
             true
         }.getOrElse {
             Logger.w("WeChatUiTools: viewToImageFile 失败: $it")
             false
         }
+        bitmap?.recycle()
+        return ok
     }
 
     fun activityToImageFile(activity: Any?, path: String): Boolean {

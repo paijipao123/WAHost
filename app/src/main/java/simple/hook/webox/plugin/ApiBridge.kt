@@ -138,11 +138,13 @@ class ApiBridge(
                 // 形参时点击静默没反应(2026-11-29 真机实证:跳转
                 // 按钮写的无参版,宿主按 View 签名找方法找不到,
                 // 点了跟没点一样,日志里还什么都不留)。
-                val ok = PluginHost.invokePluginMethod(
+                // 三态版:带参版存在但执行抛异常(2)时不能再试无参版,
+                // 否则插件同时定义两种签名时副作用会被执行两遍
+                val st = PluginHost.invokePluginMethodStrict(
                     pluginId, method, arrayOf(v), arrayOf(android.view.View::class.java)
                 )
-                if (!ok) {
-                    PluginHost.invokePluginMethod(
+                if (st == 0) {
+                    PluginHost.invokePluginMethodStrict(
                         pluginId, method, emptyArray(), emptyArray()
                     )
                 }
@@ -185,7 +187,9 @@ class ApiBridge(
     /** loadJava:相对路径以 pluginDir 为基准(同 生态文档)。源码同样过方言预处理器。 */
     fun loadJava(path: String) {
         val interp = interpreterProvider() ?: return
-        val file = if (File(path).isAbsolute) File(path) else File(pluginDir, path)
+        // 第十五批:统一走 pluginFile() 做 canonical 越界校验,只许加载
+        // 插件自己目录内的文件(旧实现绝对路径可指向任意位置)。
+        val file = pluginFile(path) ?: return
         if (!file.exists()) {
             Logger.w("[$pluginId] loadJava 文件不存在: ${file.absolutePath}")
             return
@@ -196,7 +200,7 @@ class ApiBridge(
     }
 
     fun loadJar(path: String) {
-        val file = if (File(path).isAbsolute) File(path) else File(pluginDir, path)
+        val file = pluginFile(path) ?: return
         runCatching {
             val loader = URLClassLoader(arrayOf(file.toURI().toURL()), hostLoader)
             onAddClassLoader(loader)
@@ -204,7 +208,7 @@ class ApiBridge(
     }
 
     fun loadDex(path: String) {
-        val file = if (File(path).isAbsolute) File(path) else File(pluginDir, path)
+        val file = pluginFile(path) ?: return
         runCatching {
             val loader = InMemoryDexClassLoader(ByteBuffer.wrap(file.readBytes()), hostLoader)
             onAddClassLoader(loader)
@@ -5765,10 +5769,12 @@ class ApiBridge(
         vararg attempts: Pair<Array<Any?>, Array<Class<*>>>
     ): Boolean {
         for ((args, types) in attempts) {
-            val ok = runCatching {
-                PluginHost.invokePluginMethod(pluginId, method, args, types)
-            }.getOrDefault(false)
-            if (ok) return true
+            // 三态:0=没这个签名才试下一个;1=已调用;2=签名存在但执行
+            // 抛异常——同样算"命中",不能再拿别的签名把副作用重跑一遍
+            val st = runCatching {
+                PluginHost.invokePluginMethodStrict(pluginId, method, args, types)
+            }.getOrDefault(0)
+            if (st != 0) return true
         }
         return false
     }
@@ -6371,6 +6377,23 @@ class ApiBridge(
 
     fun getActiveTaskCount(): Int = taskRegistry.size
 
+    /**
+     * 宿主内部(非插件 API,不进 PRELUDE):插件卸载时由
+     * PluginHost.doUnloadPlugin 在 onUnload 执行完后调用,统一回收
+     * 本桥登记的资源——全部延时/周期任务、全部进度对话框、全部
+     * 插件目录监听。三张登记表都是本桥实例字段,每插件一个桥实例,
+     * 天然按插件隔离,只清自己的,不影响其它插件。
+     */
+    internal fun cleanupOnUnload() {
+        runCatching { cancelAllTasks() }
+        runCatching {
+            progressDialogs.keys.toList().forEach { dismissProgressDialog(it) }
+        }
+        runCatching {
+            watchRegistry.keys.toList().forEach { unwatchPluginDir(it) }
+        }
+    }
+
     /** 把插件方法投递到主线程执行一次。 */
     fun runOnUiThreadMethod(method: String): Boolean {
         mainHandler.post {
@@ -6611,7 +6634,10 @@ class ApiBridge(
     ): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         try {
-            val t = normalizeTimeoutMs(timeoutMs).coerceIn(1_000L, 600_000L).toInt()
+            // 本函数的 timeoutMs 就是毫秒(第十四批新 API 的参数约定),
+            // 不能过 normalizeTimeoutMs:那是给旧 get/post 的"秒/毫秒
+            // 启发式"兜底,会把 500ms 放大成 500 秒
+            val t = timeoutMs.coerceIn(1_000L, 600_000L).toInt()
             conn.connectTimeout = t
             conn.readTimeout = t
             conn.instanceFollowRedirects = true

@@ -41,7 +41,7 @@ object WeChatSnsExt {
 
     private fun commentRows(snsId: Long, limit: Int): List<CommentRow> {
         if (snsId == 0L) return emptyList()
-        val n = limit.coerceIn(1, 1000)
+        val n = limit.coerceIn(1, 10000)
         val sql = "SELECT * FROM SnsComment WHERE snsID = ? ORDER BY rowid DESC LIMIT $n"
         return try {
             val cursor = DbCapture.snsRawQueryOrThrow(sql, arrayOf(snsId.toString()))
@@ -106,11 +106,11 @@ object WeChatSnsExt {
     // ===== 点赞 / 评论拆分 =====
 
     fun getSnsLikes(snsId: Long, limit: Int): List<Map<String, Any?>> =
-        commentRows(snsId, 1000).filter { it.type == TYPE_LIKE }
+        commentRows(snsId, 10000).filter { it.type == TYPE_LIKE }
             .take(limit.coerceIn(1, 1000)).map { rowMap(it) }
 
     fun getSnsCommentRows(snsId: Long, limit: Int): List<Map<String, Any?>> =
-        commentRows(snsId, 1000).filter { it.type == TYPE_COMMENT }
+        commentRows(snsId, 10000).filter { it.type == TYPE_COMMENT }
             .take(limit.coerceIn(1, 1000)).map { rowMap(it) }
 
     fun getSnsLikeCount(snsId: Long): Int {
@@ -141,18 +141,18 @@ object WeChatSnsExt {
     }
 
     fun getSnsLikeUsers(snsId: Long): List<String> =
-        commentRows(snsId, 1000).filter { it.type == TYPE_LIKE }
+        commentRows(snsId, 10000).filter { it.type == TYPE_LIKE }
             .map { it.userName }.filter { it.isNotEmpty() }.distinct()
 
     fun getSnsCommentUsers(snsId: Long): List<String> =
-        commentRows(snsId, 1000).filter { it.type == TYPE_COMMENT }
+        commentRows(snsId, 10000).filter { it.type == TYPE_COMMENT }
             .map { it.userName }.filter { it.isNotEmpty() }.distinct()
 
     fun getSnsInteractionUsers(snsId: Long): List<String> =
-        commentRows(snsId, 1000).map { it.userName }.filter { it.isNotEmpty() }.distinct()
+        commentRows(snsId, 10000).map { it.userName }.filter { it.isNotEmpty() }.distinct()
 
     fun getSnsCommentsByUser(snsId: Long, userName: String): List<Map<String, Any?>> =
-        commentRows(snsId, 1000)
+        commentRows(snsId, 10000)
             .filter { it.type == TYPE_COMMENT && it.userName == userName }
             .map { rowMap(it) }
 
@@ -500,15 +500,28 @@ object WeChatSnsExt {
             return null
         }
         if (count == 0) return null
-        val posts = runCatching { WeChatSnsQuery.getSnsListByUser(userName, 100) }
-            .getOrDefault(emptyList())
+        // totalMedia 必须与 postCount(全量 COUNT)同口径:此前只取最近
+        // 100 条帖求和,发帖过百的作者系统性少算。改为直接扫该作者
+        // 全部帖的 content 逐条解析求和。
         var media = 0
-        for (post in posts) {
-            val snsId = (post["snsId"] as? Number)?.toLong() ?: continue
-            val bytes = runCatching { WeChatSnsQuery.getSnsContentBytes(snsId) }.getOrNull()
-                ?: continue
-            val detail = WeChatSnsMedia.parseTimeline(bytes) ?: continue
-            media += (detail["mediaCount"] as? Number)?.toInt() ?: 0
+        try {
+            val cursor = DbCapture.snsRawQueryOrThrow(
+                "SELECT content FROM SnsInfo WHERE userName = ? AND snsId != 0",
+                arrayOf(userName)
+            )
+            cursor.use { c ->
+                val iContent = c.getColumnIndex("content")
+                while (c.moveToNext()) {
+                    val bytes = if (iContent >= 0) {
+                        runCatching { c.getBlob(iContent) }.getOrNull()
+                    } else null
+                    if (bytes == null) continue
+                    val detail = WeChatSnsMedia.parseTimeline(bytes) ?: continue
+                    media += (detail["mediaCount"] as? Number)?.toInt() ?: 0
+                }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatSnsExt: getSnsUserStats 媒体求和失败: ${DbCapture.describe(e)}")
         }
         return linkedMapOf<String, Any?>(
             "userName" to userName,
@@ -528,7 +541,7 @@ object WeChatSnsExt {
     // ===== 缓存侧统计(第十二批 WeChatSnsGuard 缓存) =====
 
     private fun cacheAll(): List<Map<String, Any?>> =
-        runCatching { WeChatSnsGuard.cachedSnsList(500) }.getOrDefault(emptyList())
+        runCatching { WeChatSnsGuard.cachedSnsList(2000) }.getOrDefault(emptyList())
 
     fun getCachedSnsDeletedCount(): Int = cacheAll().count { it["deleted"] == true }
 

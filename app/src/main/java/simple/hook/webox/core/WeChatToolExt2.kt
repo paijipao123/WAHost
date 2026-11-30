@@ -43,7 +43,25 @@ object WeChatToolExt2 {
     fun strLower(s: String): String = s.lowercase()
     fun strCapitalize(s: String): String =
         s.replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
-    fun strReverse(s: String): String = s.reversed()
+    private fun cpArray(s: String): IntArray = s.codePoints().toArray()
+
+    private fun cpTake(s: String, n: Int): String {
+        if (n <= 0) return ""
+        val cps = cpArray(s)
+        return if (cps.size <= n) s else String(cps, 0, n)
+    }
+
+    private fun cpTakeLast(s: String, n: Int): String {
+        if (n <= 0) return ""
+        val cps = cpArray(s)
+        return if (cps.size <= n) s else String(cps, cps.size - n, n)
+    }
+
+    fun strReverse(s: String): String {
+        // 按 code point 反转:Char 级反转会把 emoji 的代理对拆开互换成坏字符串
+        val cps = cpArray(s)
+        return String(cps.reversedArray(), 0, cps.size)
+    }
     fun strRepeat(s: String, count: Int): String =
         if (count <= 0) "" else s.repeat(count.coerceAtMost(10000))
     fun strReplace(s: String, old: String, new: String): String = s.replace(old, new)
@@ -108,22 +126,23 @@ object WeChatToolExt2 {
             Regex(regex).find(s)?.groupValues?.drop(1)
         }.getOrNull() ?: emptyList()
 
-    /** 超长截断并加省略号(总长不超过 maxLen)。 */
+    /** 超长截断并加省略号(总长不超过 maxLen,长度按 code point 计,不会切半 emoji)。 */
     fun strTruncate(s: String, maxLen: Int, ellipsis: String): String {
         if (maxLen <= 0) return ""
-        if (s.length <= maxLen) return s
-        if (maxLen <= ellipsis.length) return ellipsis.take(maxLen)
-        return s.take(maxLen - ellipsis.length) + ellipsis
+        if (s.codePointCount(0, s.length) <= maxLen) return s
+        val eLen = ellipsis.codePointCount(0, ellipsis.length)
+        if (maxLen <= eLen) return cpTake(ellipsis, maxLen)
+        return cpTake(s, maxLen - eLen) + ellipsis
     }
 
-    /** 中间省略(保头保尾,适合长 id/路径)。 */
+    /** 中间省略(保头保尾,适合长 id/路径;按 code point 计长)。 */
     fun strMiddleEllipsis(s: String, maxLen: Int): String {
-        if (maxLen <= 3) return s.take(maxLen)
-        if (s.length <= maxLen) return s
+        if (maxLen <= 3) return cpTake(s, maxLen)
+        if (s.codePointCount(0, s.length) <= maxLen) return s
         val keep = maxLen - 3
         val head = (keep + 1) / 2
         val tail = keep / 2
-        return s.take(head) + "..." + s.takeLast(tail)
+        return cpTake(s, head) + "..." + cpTakeLast(s, tail)
     }
 
     fun strWordCount(s: String): Int =
@@ -156,15 +175,20 @@ object WeChatToolExt2 {
 
     /** 中间打码:保留头 head 个、尾 tail 个字符,中间以 * 代替。 */
     fun strMaskMiddle(s: String, head: Int, tail: Int): String {
-        if (s.length <= head + tail) return s
-        return s.take(head) + "*".repeat(s.length - head - tail) + s.takeLast(tail)
+        // 负参数不夹紧会让 take(-1) 直接抛异常,违反本文件"不抛异常"约定
+        val h = head.coerceAtLeast(0)
+        val t = tail.coerceAtLeast(0)
+        if (s.length <= h + t) return s
+        return s.take(h) + "*".repeat(s.length - h - t) + s.takeLast(t)
     }
 
     fun strCamelToSnake(s: String): String {
         val sb = StringBuilder()
         for (ch in s) {
             if (ch.isUpperCase()) {
-                sb.append('_').append(ch.lowercaseChar())
+                // 首字母大写不加前导下划线("HelloWorld" -> "hello_world")
+                if (sb.isNotEmpty()) sb.append('_')
+                sb.append(ch.lowercaseChar())
             } else {
                 sb.append(ch)
             }
@@ -236,10 +260,13 @@ object WeChatToolExt2 {
 
     // ===== 数字 =====
 
-    fun numClampInt(value: Int, min: Int, max: Int): Int = value.coerceIn(min, max)
-    fun numClampLong(value: Long, min: Long, max: Long): Long = value.coerceIn(min, max)
+    // 上下界传反时 coerceIn 会抛 IllegalArgumentException:先归一化,兑现"不抛异常"约定
+    fun numClampInt(value: Int, min: Int, max: Int): Int =
+        value.coerceIn(minOf(min, max), maxOf(min, max))
+    fun numClampLong(value: Long, min: Long, max: Long): Long =
+        value.coerceIn(minOf(min, max), maxOf(min, max))
     fun numClampDouble(value: Double, min: Double, max: Double): Double =
-        value.coerceIn(min, max)
+        value.coerceIn(minOf(min, max), maxOf(min, max))
     fun numAbsInt(value: Int): Int = Math.abs(value)
     fun numAbsLong(value: Long): Long = Math.abs(value)
     fun numAbsDouble(value: Double): Double = Math.abs(value)
@@ -272,7 +299,9 @@ object WeChatToolExt2 {
         val abs = Math.abs(value)
         return when {
             abs < 10000 -> value.toString()
-            abs < 100000000 -> trimZero(value / 10000.0) + "万"
+            // 99999999 这类按万保留 1 位会四舍五入成 "10000万",应进位到亿
+            abs < 100000000 && Math.abs(numRound(value / 10000.0, 1)) < 10000.0 ->
+                trimZero(value / 10000.0) + "万"
             else -> trimZero(value / 100000000.0) + "亿"
         }
     }
@@ -325,11 +354,19 @@ object WeChatToolExt2 {
     fun numToOctal(value: Long): String = java.lang.Long.toOctalString(value)
     fun numRandomInt(min: Int, max: Int): Int {
         if (max <= min) return min
-        return min + (Math.random() * (max - min + 1)).toInt().coerceAtMost(max - min)
+        // 跨度在 Long 空间算:max-min+1 用 Int 算,大区间会溢出成负数、结果出界
+        val span = max.toLong() - min.toLong() + 1
+        return (min + (Math.random() * span).toLong().coerceAtMost(span - 1)).toInt()
     }
     fun numRandomLong(min: Long, max: Long): Long {
         if (max <= min) return min
-        return min + (Math.random() * (max - min + 1)).toLong().coerceAtMost(max - min)
+        // 同上:用 ThreadLocalRandom 的有界生成,绕开 max+1 / max-min+1 的溢出点
+        val tlr = java.util.concurrent.ThreadLocalRandom.current()
+        return when {
+            max < Long.MAX_VALUE -> tlr.nextLong(min, max + 1)
+            min > Long.MIN_VALUE -> tlr.nextLong(min - 1, max) + 1
+            else -> tlr.nextLong()
+        }
     }
     fun numRandomDouble(): Double = Math.random()
     fun numIsPrime(n: Long): Boolean {
@@ -355,9 +392,11 @@ object WeChatToolExt2 {
         return Math.abs(a / numGcd(a, b) * b)
     }
     fun numFactorial(n: Int): Long {
-        if (n < 0) return -1L
+        // 21! 起溢出 Long:按本文件约定返 -1。此前静默钳到 20,调用方
+        // 会拿到一个看似合法的错数(25 的阶乘返 20!)
+        if (n < 0 || n > 20) return -1L
         var result = 1L
-        for (i in 2..minOf(n, 20)) result *= i
+        for (i in 2..n) result *= i
         return result
     }
     fun numDigitSum(n: Long): Int {
@@ -397,9 +436,12 @@ object WeChatToolExt2 {
     fun dateNowSeconds(): Long = System.currentTimeMillis() / 1000
 
     fun dateParse(text: String, pattern: String): Long {
-        val fmt = SimpleDateFormat(pattern, Locale.getDefault())
-        fmt.isLenient = false
-        return runCatching { fmt.parse(text.trim())?.time }.getOrNull() ?: -1L
+        // 格式串构造本身也会抛(未闭合引号等),必须一并包进 runCatching
+        return runCatching {
+            val fmt = SimpleDateFormat(pattern, Locale.getDefault())
+            fmt.isLenient = false
+            fmt.parse(text.trim())?.time
+        }.getOrNull() ?: -1L
     }
 
     private fun addField(ms: Long, field: Int, amount: Int): Long {
@@ -425,7 +467,13 @@ object WeChatToolExt2 {
         val ca = Calendar.getInstance().apply { timeInMillis = a }
         val cb = Calendar.getInstance().apply { timeInMillis = b }
         var years = ca.get(Calendar.YEAR) - cb.get(Calendar.YEAR)
-        if (ca.get(Calendar.DAY_OF_YEAR) < cb.get(Calendar.DAY_OF_YEAR)) years--
+        // 是否已过周年按 (月, 日) 比:DAY_OF_YEAR 在闰年与非闰年同月日
+        // 差 1,闰年 3 月后出生的人在非闰年过了生日还会整年少算 1 岁
+        val ma = ca.get(Calendar.MONTH)
+        val mb = cb.get(Calendar.MONTH)
+        if (ma < mb || (ma == mb &&
+                ca.get(Calendar.DAY_OF_MONTH) < cb.get(Calendar.DAY_OF_MONTH))
+        ) years--
         return years
     }
 

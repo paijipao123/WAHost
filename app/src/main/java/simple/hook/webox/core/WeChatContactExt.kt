@@ -161,14 +161,19 @@ object WeChatContactExt {
         friendListWhere("getFriendsWithRemark", "r.conRemark != ''", emptyArray(), limit)
 
     fun getFriendsWithoutRemark(limit: Int): List<FriendInfo> =
-        friendListWhere("getFriendsWithoutRemark", "r.conRemark = ''", emptyArray(), limit)
+        // conRemark 为 NULL 的行既不满足 = '' 也不满足 != '',不加 IS NULL 会两边都漏
+        friendListWhere(
+            "getFriendsWithoutRemark", "(r.conRemark IS NULL OR r.conRemark = '')",
+            emptyArray(), limit
+        )
 
     fun countFriendsWithRemark(): Int =
         countWhere("countFriendsWithRemark", "$FRIEND_WHERE AND r.conRemark != ''", emptyArray())
 
     fun countFriendsWithoutRemark(): Int =
         countWhere(
-            "countFriendsWithoutRemark", "$FRIEND_WHERE AND r.conRemark = ''", emptyArray()
+            "countFriendsWithoutRemark",
+            "$FRIEND_WHERE AND (r.conRemark IS NULL OR r.conRemark = '')", emptyArray()
         )
 
     fun getFriendsByPyInitial(initial: String, limit: Int): List<FriendInfo> {
@@ -465,9 +470,26 @@ object WeChatContactExt {
         }
     }
 
+    /** 群总数(chatroom 全表行数,与 getGroupTotalMembers 的求和口径同表)。 */
+    private fun countChatrooms(): Int {
+        val sql = "SELECT COUNT(*) FROM chatroom"
+        return try {
+            timedQuery("countChatrooms", sql) {
+                val cursor = DbCapture.rawQueryOrThrow(sql, emptyArray())
+                cursor.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+            }
+        } catch (e: Throwable) {
+            Logger.w("WeChatContactExt: countChatrooms 失败: ${DbCapture.describe(e)}")
+            -1
+        }
+    }
+
     /** 群平均人数;无群返 -1。 */
     fun getAverageGroupSize(): Double {
-        val groups = runCatching { WeChatContacts.getGroupCount() }.getOrDefault(0)
+        // 分母必须与分子同口径:分子是对 chatroom 全表(含 @im.chatroom)
+        // 求和,旧分母 WeChatContacts.getGroupCount 只数 rcontact 的
+        // %@chatroom,有企业微信群时分母少计、平均被放大
+        val groups = countChatrooms()
         if (groups <= 0) return -1.0
         val total = getGroupTotalMembers()
         if (total < 0) return -1.0
@@ -490,7 +512,8 @@ object WeChatContactExt {
     }
 
     fun groupMemberNickname(roomId: String, wxid: String): String =
-        runCatching { WeChatContacts.getFriendName(wxid) }.getOrDefault("")
+        // 用双参版:群内显示名优先;单参版忽略 roomId,返的是备注/全局名
+        runCatching { WeChatContacts.getFriendName(wxid, roomId) }.getOrDefault("")
 
     fun groupMemberRemark(roomId: String, wxid: String): String =
         runCatching { WeChatContacts.getFriendRemarkName(wxid) }.getOrDefault("")
