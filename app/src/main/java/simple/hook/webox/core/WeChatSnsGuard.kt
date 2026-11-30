@@ -74,6 +74,33 @@ object WeChatSnsGuard {
     private const val SNAPSHOT_LIMIT = 200
     private const val FLUSH_DELAY_MS = 2500L
 
+    // ---- 诊断版开关(正式版置 false 一键关全部 SnsDiag 日志) ----
+    private const val DIAG = true
+
+    private val diagCounters = HashMap<String, Int>()
+
+    private fun diag(msg: String) {
+        if (DIAG) Logger.i("SnsDiag: $msg")
+    }
+
+    private fun diagW(msg: String) {
+        if (DIAG) Logger.w("SnsDiag: $msg")
+    }
+
+    /** 节流版:同 key 前 30 次直打,之后每满 100 次打一条累计汇总。 */
+    private fun diagT(key: String, msg: () -> String) {
+        if (!DIAG) return
+        val n = synchronized(diagCounters) {
+            val v = (diagCounters[key] ?: 0) + 1
+            diagCounters[key] = v
+            v
+        }
+        when {
+            n <= 30 -> Logger.i("SnsDiag: ${msg()}")
+            n % 100 == 0 -> Logger.i("SnsDiag: [$key] 已累计 $n 次(节流中,明细略)")
+        }
+    }
+
     private val hooked = java.util.concurrent.atomic.AtomicBoolean(false)
     private val snsInsertSqlLogged = java.util.concurrent.atomic.AtomicBoolean(false)
     private val commentInsertSqlLogged = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -153,7 +180,7 @@ object WeChatSnsGuard {
                             override fun afterHookedMethod(param: MethodHookParam) {
                                 runCatching { flushPending(param) }
                                     .onFailure { Logger.w("WeChatSnsGuard: update 后处理异常: ${DbCapture.describe(it)}") }
-                                runCatching { onUpdateAfter(param) }
+                                runCatching { onUpdateAfter(param, mn) }
                                     .onFailure { Logger.w("WeChatSnsGuard: update 后缓存异常: ${DbCapture.describe(it)}") }
                             }
                         })
@@ -170,46 +197,98 @@ object WeChatSnsGuard {
                     runCatching {
                         XposedBridge.hookAllMethods(clazz, mn, object : XC_MethodHook() {
                             override fun afterHookedMethod(param: MethodHookParam) {
-                                runCatching { onWriteAfter(param) }
+                                runCatching { onWriteAfter(param, mn) }
                                     .onFailure { Logger.w("WeChatSnsGuard: 写事件缓存异常: ${DbCapture.describe(it)}") }
                             }
                         })
                     }
                 }
+                // 诊断专用:预编译语句是 insert/delete/update/execSQL
+                // 之外可能漏掉的写/删路径,SQL 含朋友圈表名时只记
+                // 日志,不改任何行为
+                runCatching {
+                    XposedBridge.hookAllMethods(clazz, "compileStatement", object : XC_MethodHook() {
+                        override fun beforeHookedMethod(param: MethodHookParam) {
+                            runCatching {
+                                val sql = param.args.getOrNull(0) as? String
+                                if (sql != null && (sql.contains(TBL_SNS) || sql.contains(TBL_COMMENT))) {
+                                    diagT("compile") {
+                                        "compileStatement " +
+                                            sql.replace(Regex("\\s+"), " ").take(200)
+                                    }
+                                }
+                            }
+                        }
+                    })
+                }
                 Logger.i("WeChatSnsGuard: 已监听 $clsName (insert/replace/update/delete/execSQL)")
             }.onFailure { Logger.w("WeChatSnsGuard: hook $clsName 失败: $it") }
         }
+        // 诊断:缓存落点与启动加载量(排查"缓存到底写到哪/读到没")
+        runCatching {
+            val cf = cacheFile()
+            val state = synchronized(cacheLock) {
+                ensureLoadedLocked()
+                Triple(snsRecords.size, commentRecords.size, cacheEnabled)
+            }
+            diag(
+                "hook 安装完成 cacheFile=${cf.absolutePath} exists=${cf.exists()} " +
+                    "已加载 sns=${state.first} comments=${state.second} enabled=${state.third}"
+            )
+        }.onFailure { diagW("hook 缓存预加载异常: ${DbCapture.describe(it)}") }
     }
 
     // ================= 写事件 → 持续缓存 =================
 
     /** insert 家族(table, nullColumnHack, values[, conflict]):values 即整行。 */
-    private fun onWriteAfter(param: XC_MethodHook.MethodHookParam) {
+    private fun onWriteAfter(param: XC_MethodHook.MethodHookParam, src: String) {
         // insertOrThrow/replaceOrThrow 抛异常时 after 照样回调:不查
         // throwable 会把根本没写进库的行缓存成幻影记录
         if (param.throwable != null) return
         val table = param.args.getOrNull(0) as? String ?: return
         if (table != TBL_SNS && table != TBL_COMMENT) return
         DbCapture.noteSnsConnection(param.thisObject)
-        if (!isArchiveEnabled()) return
-        val values = param.args.getOrNull(2) as? ContentValues ?: return
-        upsertFromRow(table, valuesToRow(values), fromInsert = true)
+        if (!isArchiveEnabled()) {
+            diagT("write") { "onWriteAfter $src table=$table 被跳过: 缓存开关关闭" }
+            return
+        }
+        val values = param.args.getOrNull(2) as? ContentValues
+        if (values == null) {
+            diagT("write") { "onWriteAfter $src table=$table 被拒: args[2] 非 ContentValues" }
+            return
+        }
+        val row = valuesToRow(values)
+        diagT("write") {
+            "onWriteAfter $src table=$table keys=${row.keys}"
+        }
+        upsertFromRow(table, row, fromInsert = true)
     }
 
     /** update 家族(table, values, where, whereArgs[, conflict]):values 常为半行,键从 where 解。 */
-    private fun onUpdateAfter(param: XC_MethodHook.MethodHookParam) {
+    private fun onUpdateAfter(param: XC_MethodHook.MethodHookParam, src: String) {
         // 更新失败(抛异常)时 after 照样回调:别把没生效的半行合并进缓存
         if (param.throwable != null) return
         val table = param.args.getOrNull(0) as? String ?: return
         if (table != TBL_SNS && table != TBL_COMMENT) return
-        if (!isArchiveEnabled()) return
-        val values = param.args.getOrNull(1) as? ContentValues ?: return
+        if (!isArchiveEnabled()) {
+            diagT("update") { "onUpdateAfter $src table=$table 被跳过: 缓存开关关闭" }
+            return
+        }
+        val values = param.args.getOrNull(1) as? ContentValues
+        if (values == null) {
+            diagT("update") { "onUpdateAfter $src table=$table 被拒: args[1] 非 ContentValues" }
+            return
+        }
         val row = valuesToRow(values)
+        val where = param.args.getOrNull(2) as? String
         injectKeyFromWhere(
             table, row,
-            param.args.getOrNull(2) as? String,
+            where,
             normalizeArgs(param.args.getOrNull(3))
         )
+        diagT("update") {
+            "onUpdateAfter $src table=$table keys=${row.keys} where=$where"
+        }
         upsertFromRow(table, row)
     }
 
@@ -258,7 +337,12 @@ object WeChatSnsGuard {
         table: String, row: LinkedHashMap<String, Any?>, fromInsert: Boolean = false
     ) {
         val key = keyOf(table, row)
-        if (key == 0L) return
+        if (key == 0L) {
+            diagT("upsert") {
+                "upsert 被拒 table=$table 原因=缺主键(snsId/commentSvrID 解出为 0) rowKeys=${row.keys}"
+            }
+            return
+        }
         var isNew = false
         synchronized(cacheLock) {
             ensureLoadedLocked()
@@ -266,8 +350,18 @@ object WeChatSnsGuard {
             val existing = list.lastOrNull { keyOfRecord(table, it) == key }
             if (existing != null) {
                 mergeIntoRecord(table, existing, row)
+                diagT("upsert") { "upsert 更新 table=$table key=$key" }
             } else {
-                buildRecord(table, row)?.let { list.add(it); isNew = true } ?: return
+                val rec = buildRecord(table, row)
+                if (rec == null) {
+                    diagT("upsert") {
+                        "upsert 被拒 table=$table key=$key 原因=buildRecord 组装失败(记录主键为 0)"
+                    }
+                    return
+                }
+                list.add(rec)
+                isNew = true
+                diagT("upsert") { "upsert 新增 table=$table key=$key" }
             }
             trimLocked(table)
             markDirtyLocked()
@@ -306,6 +400,17 @@ object WeChatSnsGuard {
     /** execSQL("DELETE FROM SnsInfo WHERE snsId = ?"[, bindArgs]) 安全网;INSERT 只记一次日志。 */
     private fun onExecSqlBefore(param: XC_MethodHook.MethodHookParam) {
         val sql = param.args.getOrNull(0) as? String ?: return
+        // 诊断:凡 SQL 提到朋友圈两表(DELETE/INSERT/UPDATE/其它都算)
+        // 先全量记一条,看清删除/写入到底有没有走 execSQL 这条路
+        if (sql.contains(TBL_SNS, ignoreCase = true) ||
+            sql.contains(TBL_COMMENT, ignoreCase = true)
+        ) {
+            val bindCount = (param.args.getOrNull(1) as? Array<*>)?.size ?: 0
+            diagT("execSQL") {
+                "execSQL bindArgs=$bindCount sql=" +
+                    sql.replace(Regex("\\s+"), " ").take(200)
+            }
+        }
         insertSqlRe.find(sql)?.let { im ->
             // execSQL 直写拿不到 ContentValues,组装不出整行:不硬凑,
             // 每表只打一条日志说明这条路没缓存到(其余路径不受影响)
@@ -408,7 +513,19 @@ object WeChatSnsGuard {
             )
             emptyList()
         }
-        if (rows.isEmpty()) return
+        // 诊断:删除/软删感知第一步——快照抓到几行是重点嫌疑
+        // (0 行 = where/args 与库里对不上,后面的打标记无从谈起)
+        if (rows.isEmpty()) {
+            diagW(
+                "快照 0 行 table=$table where=$where args=${args.joinToString(",")}" +
+                    "(删除感知落空重点嫌疑)"
+            )
+            return
+        }
+        diag(
+            "快照命中 table=$table where=$where args=${args.joinToString(",")} " +
+                "抓到 ${rows.size} 行"
+        )
         val list = pending.get() ?: ArrayList<Pending>().also { pending.set(it) }
         list.add(Pending(table, rows))
     }
@@ -443,13 +560,27 @@ object WeChatSnsGuard {
         pending.remove()
         // 原方法抛异常 = 这次写/删没有成功(after 回调照样会被调):
         // 快照直接作废,不能据此打 deleted 标记、更不能分发删除回调
-        if (param.throwable != null) return
+        if (param.throwable != null) {
+            diag("flushPending: 原方法抛异常,${list.size} 组快照作废未打标记")
+            return
+        }
+        var marked = 0
+        var skipped = 0
+        val markedIds = ArrayList<Long>()
         for (pd in list) {
             for (row in pd.rows) {
-                val record = buildRecord(pd.table, row) ?: continue
-                val key = dedupeKey(pd.table, record) ?: continue
-                if (!markRecent(key)) continue
+                val record = buildRecord(pd.table, row)
+                val key = record?.let { dedupeKey(pd.table, it) }
+                if (record == null || key == null || !markRecent(key)) {
+                    skipped++
+                    continue
+                }
                 if (isArchiveEnabled()) markDeleted(pd.table, record)
+                marked++
+                markedIds.add(
+                    if (pd.table == TBL_SNS) record.optLong("snsId")
+                    else record.optLong("commentSvrID")
+                )
                 // 回调快照口径同第十一批:这是删除瞬间的行,带本次
                 // 删除的标记与时间(缓存关着没落盘时也一样)
                 val snap = recordToMap(pd.table, record)
@@ -470,6 +601,11 @@ object WeChatSnsGuard {
                 )
             }
         }
+        // 诊断:本批删除落地汇总(快照行数 vs 真正标上 deleted 的条数)
+        diag(
+            "flushPending: 快照 ${list.sumOf { it.rows.size }} 行,标 deleted $marked 条 " +
+                "ids=$markedIds,跳过 $skipped 条(组装失败/无键/5 秒去重)"
+        )
     }
 
     /** 删除落点:缓存里有对应条目就用删除瞬间快照刷新并打标记,没有就以 deleted 状态插入。 */
@@ -830,10 +966,12 @@ object WeChatSnsGuard {
     /** 立即落盘(防抖到期/清空/开关变更时调用):序列化在锁内,写文件在锁外。 */
     private fun flushNow() {
         synchronized(flushLock) {
+            var counts: Pair<Int, Int>? = null
             val text: String? = synchronized(cacheLock) {
                 ensureLoadedLocked()
                 if (cacheDirty) {
                     cacheDirty = false
+                    counts = snsRecords.size to commentRecords.size
                     serializeLocked()
                 } else {
                     null
@@ -842,8 +980,16 @@ object WeChatSnsGuard {
             if (text == null) return
             runCatching {
                 writeCacheText(text)
+                diag(
+                    "flushNow 落盘成功 path=${cacheFile().absolutePath} " +
+                        "sns=${counts?.first} comments=${counts?.second} bytes=${text.length}"
+                )
             }.onFailure {
                 synchronized(cacheLock) { cacheDirty = true }
+                diagW(
+                    "flushNow 落盘失败 path=${cacheFile().absolutePath} " +
+                        "sns=${counts?.first} comments=${counts?.second}: ${DbCapture.describe(it)}"
+                )
                 Logger.w("WeChatSnsGuard: 缓存保存失败: ${DbCapture.describe(it)}")
             }
         }
@@ -873,13 +1019,18 @@ object WeChatSnsGuard {
         // 上限对齐缓存容量:此前钳到 500,Ext/Combo 的缓存统计与搜索
         // 拿满也只能看到最新 500 条(缓存明明存了 2000 条)
         val n = limit.coerceIn(1, MAX_CACHE_SNS)
-        return synchronized(cacheLock) {
+        val out = synchronized(cacheLock) {
             ensureLoadedLocked()
             snsRecords
                 .sortedByDescending { sortKey(it) }
                 .take(n)
                 .map { cachedToMap(it) }
         }
+        diagT("readList") {
+            "cachedSnsList 返回 ${out.size} 条,其中 deleted " +
+                "${out.count { it["deleted"] == true }} 条"
+        }
+        return out
     }
 
     fun cachedSnsById(snsId: Long): Map<String, Any?>? {
@@ -892,9 +1043,15 @@ object WeChatSnsGuard {
     }
 
     /** 缓存帖子总数(只计动态,不含评论)。 */
-    fun cachedSnsCount(): Int = synchronized(cacheLock) {
-        ensureLoadedLocked()
-        snsRecords.size
+    fun cachedSnsCount(): Int {
+        val counts = synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.size to snsRecords.count { it.optBoolean("deleted") }
+        }
+        diagT("readCount") {
+            "cachedSnsCount 返回 ${counts.first},其中 deleted ${counts.second} 条"
+        }
+        return counts.first
     }
 
     /** 某条缓存记录的 content 原始字节 + 是否已删除(详情/媒体解析的缓存兜底)。 */
