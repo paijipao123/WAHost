@@ -38,6 +38,14 @@ import java.util.concurrent.TimeUnit
  *    存归档,而是给缓存里对应条目打 deleted 标记 + deletedAt
  *    (缓存里没有的以 deleted 状态直接插入,即第十一批的归档
  *    行为),再分发 onSnsDelete / onSnsCommentDelete 回调。
+ * 3. 对账兜底(帖子专用):真机诊断(LSPosed_37,微信 8.0.80)证
+ *    明删自己的帖时 delete/execSQL/compileStatement 在 Java
+ *    方法层全部零触发,第 2 条抓不到动作。改对账:SnsInfo 写
+ *    事件后节流(20 秒)拉一次 live 全表 (snsId, createTime)
+ *    与缓存比对,落在 live 时间窗内却不在 live 集合里的帖判
+ *    为已删(判定纯函数 reconcilePlan,窗外老帖是微信按龄淘
+ *    汰不算删,新帖给 60 秒宽限),同样打标记 + 分发回调;
+ *    已标删的帖若又出现在 live 里则撤销标记防误标永久化。
  *
  * 存储:宿主私有文件 files/WeBox/sns_cache.json(与插件目录
  * 同级),帖子与评论同存一份,每条带 deleted/deletedAt/
@@ -73,6 +81,10 @@ object WeChatSnsGuard {
     private const val MAX_CACHE_COMMENTS = 3000
     private const val SNAPSHOT_LIMIT = 200
     private const val FLUSH_DELAY_MS = 2500L
+    /** 对账节流:两次对账至少间隔 20 秒(SnsInfo 写事件很密,不能每次都全表拉)。 */
+    private const val RECONCILE_MIN_INTERVAL_MS = 20_000L
+    /** 对账宽限:发帖 60 秒内不在 live 里不判删(避开发布未落稳的竞态)。 */
+    private const val RECONCILE_GRACE_SEC = 60L
 
     // ---- 诊断版开关(正式版置 false 一键关全部 SnsDiag 日志) ----
     private const val DIAG = true
@@ -262,6 +274,7 @@ object WeChatSnsGuard {
             "onWriteAfter $src table=$table keys=${row.keys}"
         }
         upsertFromRow(table, row, fromInsert = true)
+        if (table == TBL_SNS) maybeReconcile()
     }
 
     /** update 家族(table, values, where, whereArgs[, conflict]):values 常为半行,键从 where 解。 */
@@ -290,6 +303,7 @@ object WeChatSnsGuard {
             "onUpdateAfter $src table=$table keys=${row.keys} where=$where"
         }
         upsertFromRow(table, row)
+        if (table == TBL_SNS) maybeReconcile()
     }
 
     private fun valuesToRow(values: ContentValues): LinkedHashMap<String, Any?> {
@@ -581,24 +595,7 @@ object WeChatSnsGuard {
                     if (pd.table == TBL_SNS) record.optLong("snsId")
                     else record.optLong("commentSvrID")
                 )
-                // 回调快照口径同第十一批:这是删除瞬间的行,带本次
-                // 删除的标记与时间(缓存关着没落盘时也一样)
-                val snap = recordToMap(pd.table, record)
-                snap["deleted"] = true
-                snap["deletedAt"] = System.currentTimeMillis()
-                runCatching {
-                    if (pd.table == TBL_SNS) {
-                        snsDeleteListener?.invoke(record.optLong("snsId"), snap)
-                    } else {
-                        snsCommentDeleteListener?.invoke(record.optLong("snsID"), snap)
-                    }
-                }.onFailure {
-                    Logger.w("WeChatSnsGuard: 删除回调分发异常: ${DbCapture.describe(it)}")
-                }
-                Logger.i(
-                    "WeChatSnsGuard: 删除已感知 table=${pd.table} key=$key" +
-                        "(缓存条目已打已删除标记)"
-                )
+                dispatchDeleteCallback(pd.table, record, key)
             }
         }
         // 诊断:本批删除落地汇总(快照行数 vs 真正标上 deleted 的条数)
@@ -606,6 +603,177 @@ object WeChatSnsGuard {
             "flushPending: 快照 ${list.sumOf { it.rows.size }} 行,标 deleted $marked 条 " +
                 "ids=$markedIds,跳过 $skipped 条(组装失败/无键/5 秒去重)"
         )
+    }
+
+    /**
+     * 删除回调分发(删除事件 flushPending 与对账标记共用一份,别复制):
+     * 回调快照口径同第十一批——这是删除瞬间的行,带本次删除的标记
+     * 与时间(缓存关着没落盘时也一样)。
+     */
+    private fun dispatchDeleteCallback(table: String, record: JSONObject, key: String) {
+        val snap = recordToMap(table, record)
+        snap["deleted"] = true
+        snap["deletedAt"] = System.currentTimeMillis()
+        runCatching {
+            if (table == TBL_SNS) {
+                snsDeleteListener?.invoke(record.optLong("snsId"), snap)
+            } else {
+                snsCommentDeleteListener?.invoke(record.optLong("snsID"), snap)
+            }
+        }.onFailure {
+            Logger.w("WeChatSnsGuard: 删除回调分发异常: ${DbCapture.describe(it)}")
+        }
+        Logger.i(
+            "WeChatSnsGuard: 删除已感知 table=$table key=$key" +
+                "(缓存条目已打已删除标记)"
+        )
+    }
+
+    // ================= 对账式删除标记(仅帖子) =================
+
+    private val lastReconcileAt = java.util.concurrent.atomic.AtomicLong(0L)
+    private val reconcileRunning = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** 对账判定输入:缓存帖子的 (snsId, createTime 秒, deleted) 投影。 */
+    data class SnsCacheEntry(val snsId: Long, val createTimeSec: Long, val deleted: Boolean)
+
+    /** 对账判定结果:要新标 deleted 的 snsId、要撤销 deleted 的 snsId。 */
+    data class ReconcilePlan(val toMarkDeleted: List<Long>, val toUnmarkDeleted: List<Long>)
+
+    /**
+     * 对账判定(纯函数,本地驱动单测覆盖):
+     * - live 为空不敢判(查不到 ≠ 全删了),整轮空转;
+     * - 未删帖不在 live 里、且 createTime 不早于 live 最旧一条
+     *   (落在微信仍保留的时间窗内,排除按龄淘汰)、且发帖已过
+     *   [RECONCILE_GRACE_SEC] 秒宽限(排除发布竞态)→ 判已删;
+     * - 已标删的帖又出现在 live 里 → 撤销(误标不永久化)。
+     */
+    fun reconcilePlan(
+        cached: List<SnsCacheEntry>,
+        live: List<Pair<Long, Long>>,
+        nowMs: Long
+    ): ReconcilePlan {
+        if (live.isEmpty()) return ReconcilePlan(emptyList(), emptyList())
+        val liveIds = HashSet<Long>(live.size)
+        var liveOldest = Long.MAX_VALUE
+        for ((id, ct) in live) {
+            liveIds.add(id)
+            if (ct < liveOldest) liveOldest = ct
+        }
+        val nowSec = nowMs / 1000L
+        val toMark = ArrayList<Long>()
+        val toUnmark = ArrayList<Long>()
+        for (e in cached) {
+            if (e.snsId == 0L) continue
+            val inLive = e.snsId in liveIds
+            if (e.deleted) {
+                if (inLive) toUnmark.add(e.snsId)
+            } else if (!inLive &&
+                e.createTimeSec >= liveOldest &&
+                nowSec - e.createTimeSec > RECONCILE_GRACE_SEC
+            ) {
+                toMark.add(e.snsId)
+            }
+        }
+        return ReconcilePlan(toMark, toUnmark)
+    }
+
+    /** SnsInfo 写事件后触发:20 秒节流 + 单飞,实际对账丢到 flushExecutor 守护线程,不堵写线程。 */
+    private fun maybeReconcile() {
+        // 开关关着时缓存既不长也不标,对账无从谈起(与 upsert 同口径)
+        if (!isArchiveEnabled()) return
+        val now = System.currentTimeMillis()
+        if (now - lastReconcileAt.get() < RECONCILE_MIN_INTERVAL_MS) return
+        if (!reconcileRunning.compareAndSet(false, true)) return
+        lastReconcileAt.set(now)
+        runCatching {
+            flushExecutor.execute {
+                try {
+                    reconcileOnce()
+                } finally {
+                    reconcileRunning.set(false)
+                }
+            }
+        }.onFailure {
+            reconcileRunning.set(false)
+            Logger.w("WeChatSnsGuard: 对账调度失败: ${DbCapture.describe(it)}")
+        }
+    }
+
+    /** 一次对账:拉 live 全表 → reconcilePlan 判定 → 锁内落标记 → 锁外分发 onSnsDelete。 */
+    private fun reconcileOnce() {
+        val db = DbCapture.snsDb()
+        if (db == null) {
+            diag("对账跳过: SNS 库连接未捕获(本进程还没写过 SnsInfo/SnsComment)")
+            return
+        }
+        val live = runCatching {
+            val out = ArrayList<Pair<Long, Long>>()
+            DbCapture.queryOn(db, "SELECT snsId, createTime FROM SnsInfo", emptyArray())
+                .use { c ->
+                    val iId = c.getColumnIndex("snsId")
+                    val iCt = c.getColumnIndex("createTime")
+                    while (c.moveToNext()) {
+                        out.add(c.getLong(iId) to c.getLong(iCt))
+                    }
+                }
+            out
+        }.getOrElse {
+            diagW("对账查询 SnsInfo 失败,本轮跳过: ${DbCapture.describe(it)}")
+            return
+        }
+        if (live.isEmpty()) {
+            diag("对账跳过: live 集合为空(表为空或查询异常,不敢据此判删)")
+            return
+        }
+        val now = System.currentTimeMillis()
+        val cached = synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.map {
+                SnsCacheEntry(
+                    it.optLong("snsId"), it.optLong("createTime"), it.optBoolean("deleted")
+                )
+            }
+        }
+        val plan = reconcilePlan(cached, live, now)
+        val liveOldest = live.minOf { it.second }
+        diag(
+            "对账完成: live=${live.size} liveOldest=$liveOldest " +
+                "新标 deleted=${plan.toMarkDeleted} 撤销 deleted=${plan.toUnmarkDeleted}"
+        )
+        if (plan.toMarkDeleted.isEmpty() && plan.toUnmarkDeleted.isEmpty()) return
+        // 锁内按当前状态二次核对再落标记(判定用的是锁外快照,期间
+        // 可能有真删除事件先标了、或撤销已生效),落盘走脏标记+防抖
+        val markedRecords = ArrayList<JSONObject>()
+        synchronized(cacheLock) {
+            ensureLoadedLocked()
+            var changed = false
+            for (id in plan.toMarkDeleted) {
+                val rec = snsRecords.lastOrNull {
+                    it.optLong("snsId") == id && !it.optBoolean("deleted")
+                } ?: continue
+                rec.put("deleted", true)
+                rec.put("deletedAt", now)
+                markedRecords.add(rec)
+                changed = true
+            }
+            for (id in plan.toUnmarkDeleted) {
+                val rec = snsRecords.lastOrNull {
+                    it.optLong("snsId") == id && it.optBoolean("deleted")
+                } ?: continue
+                rec.put("deleted", false)
+                rec.put("deletedAt", 0L)
+                diag("对账撤销误标: snsId=$id 又出现在 live 里,deleted 标记已撤销")
+                changed = true
+            }
+            if (changed) markDirtyLocked()
+        }
+        // 分发 onSnsDelete:与删除事件同一条分发函数,含 5 秒去重
+        for (rec in markedRecords) {
+            val key = dedupeKey(TBL_SNS, rec) ?: continue
+            if (!markRecent(key)) continue
+            dispatchDeleteCallback(TBL_SNS, rec, key)
+        }
     }
 
     /** 删除落点:缓存里有对应条目就用删除瞬间快照刷新并打标记,没有就以 deleted 状态插入。 */
