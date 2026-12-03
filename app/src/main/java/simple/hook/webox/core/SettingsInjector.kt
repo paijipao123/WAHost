@@ -305,12 +305,16 @@ object SettingsInjector {
     @Volatile
     private var settingsActivityRef: java.lang.ref.WeakReference<Activity>? = null
 
+    @Volatile
+    private var settingsRvRef: java.lang.ref.WeakReference<View>? = null
+
     /** 标记设置页 RecyclerView 的适配器并给它装计数/建行钩子。已标记则直接返回 true。 */
     private fun wrapRecyclerEntry(activity: Activity, rv: View): Boolean {
         val adapter = runCatching {
             rv.javaClass.getMethod("getAdapter").invoke(rv)
         }.getOrNull() ?: return false
         settingsActivityRef = java.lang.ref.WeakReference(activity)
+        settingsRvRef = java.lang.ref.WeakReference(rv)
         if (!wrappedRvAdapters.add(adapter)) return true
         // 诊断:把设置页整棵视图树和适配器继承链打出来,别再靠猜结构。
         runCatching {
@@ -345,9 +349,46 @@ object SettingsInjector {
             }
             else -> Logger.i("SettingsInjector: 数据模式不可用(getData 非可写列表),退尾插")
         }
-        runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
+        if (dataModeAdapters.contains(adapter)) {
+            notifyEntryInserted(adapter)
+        } else {
+            runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
+        }
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
+    }
+
+    /**
+     * 数据模式插入占位项后,用 notifyItemInserted(0) 而不是整表刷新:
+     * 已绑好的行内容不动、位置整体 +1,异步绑定的适配器也不会把新旧
+     * 数据快照混着绑(v34 首次点开时头几行丢失、尾行重复就是整表刷新
+     * 撞上异步绑定)。投递到 RV 的消息队列,避开布局计算中调用 notify。
+     */
+    private fun notifyEntryInserted(adapter: Any) {
+        val rv = settingsRvRef?.get()
+        val task = Runnable {
+            val ok = runCatching {
+                var cls: Class<*>? = adapter.javaClass
+                var done = false
+                while (cls != null && !done) {
+                    val c: Class<*> = cls
+                    val m = runCatching {
+                        c.getDeclaredMethod("notifyItemInserted", Int::class.java)
+                    }.getOrNull()
+                    if (m != null) {
+                        m.isAccessible = true
+                        m.invoke(adapter, 0)
+                        done = true
+                    }
+                    cls = c.superclass
+                }
+                done
+            }.getOrDefault(false)
+            if (!ok) {
+                runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
+            }
+        }
+        if (rv != null) rv.post(task) else task.run()
     }
 
     /**
@@ -498,7 +539,9 @@ object SettingsInjector {
                             pendingDataAdapters.remove(self)
                             val ok = runCatching { tryDataInsert(self) }.getOrDefault(false)
                             Logger.i("SettingsInjector: 待插适配器补插=${if (ok) "成功" else "失败,退尾插"}")
-                            if (!ok) {
+                            if (ok) {
+                                notifyEntryInserted(self)
+                            } else {
                                 armedRvAdapters.add(self)
                                 param.result = raw + 1
                             }
@@ -621,6 +664,7 @@ object SettingsInjector {
                 @Suppress("UNCHECKED_CAST")
                 (data as MutableList<Any?>).add(0, dummy)
                 Logger.i("SettingsInjector: 数据模式占位项已补插 size=${data.size}")
+                notifyEntryInserted(adapter)
             }
             data.size > expected -> expectedDataSizes[adapter] = data.size
             else -> expectedDataSizes[adapter] = data.size
