@@ -517,7 +517,10 @@ object SettingsInjector {
                             val raw = param.result as Int
                             diagFire("getItemCount", "raw=$raw")
                             if (raw > 0) armedRvAdapters.add(self)
-                            if (armedRvAdapters.contains(self)) param.result = raw + 1
+                            if (armedRvAdapters.contains(self)) {
+                                param.result = raw + 1
+                            }
+                            Unit
                         }
                         "onBindViewHolder" -> {
                             val r = bindRestore.get() ?: return
@@ -531,6 +534,7 @@ object SettingsInjector {
                                 )
                             }
                         }
+                        else -> Unit
                     }
                 }
             }
