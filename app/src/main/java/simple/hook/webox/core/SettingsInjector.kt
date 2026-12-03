@@ -279,13 +279,23 @@ object SettingsInjector {
     private val wrappedRvAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
-    /** v41 嫁接:每个适配器第 0 行(搜索)的 viewType,布局时被动记录。 */
-    private val searchViewTypes: MutableMap<Any, Int> =
-        java.util.Collections.synchronizedMap(java.util.WeakHashMap())
-
-    /** 已嫁接过的搜索行 holder(同一 holder 只包一层)。 */
-    private val wrappedSearchHolders: MutableSet<Any> =
+    /** 已见过真实数据的适配器:数据没到(raw=0)时不 +1,否则入口行会
+     * 顶掉第 0 行的位置,借 holder 时借到入口类型自己,无限递归爆栈
+     * (v29 真机 StackOverflow 实锤)。 */
+    private val armedRvAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+    /** 借建 holder 期间的重入闸:闸内 onCreateViewHolder 一律放行原实现。 */
+    private val buildingFakeHolder = ThreadLocal<Boolean>()
+
+    /** 移位调用原 getItemViewType/getItemId 期间的重入闸:闸内钩子放行。 */
+    private val shiftingCall = ThreadLocal<Boolean>()
+
+    /** onBindViewHolder 移位后待恢复的 holder 位置(holder -> [mPosition, mPreLayoutPosition])。 */
+    private val bindRestore = ThreadLocal<Pair<Any, IntArray>?>()
+
+    private const val ENTRY_POS = 1
+    private const val ENTRY_VIEW_TYPE = 0x5A5A21
 
 
 
@@ -328,7 +338,7 @@ object SettingsInjector {
             .onFailure { Logger.w("SettingsInjector: 探针 dump 失败: $it") }
         // v41 视图嫁接:不再碰数据/计数/绑定(数据模式 v33-v40 在异步
         // 绑定适配器上反复吞行/重行)。入口改挂在第 0 行(搜索)的 holder
-        // 里——见 installRvAdapterHooks 的 wrapSearchHolder。
+        // 里——见 installRvAdapterHooks(v42:计数+1 假行 + holder 位置移位)。
         scheduleRenderDump(adapter)
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
@@ -421,27 +431,104 @@ object SettingsInjector {
         if (rvHookedClass == adapterClass) return
         rvHookedClass = adapterClass
         val cb = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                runCatching {
+                    val self = param.thisObject ?: return
+                    if (!wrappedRvAdapters.contains(self)) return
+                    if (shiftingCall.get() == true) return
+                    when (param.method.name) {
+                        "getItemViewType" -> {
+                            val pos = param.args[0] as Int
+                            when {
+                                pos == ENTRY_POS -> param.result = ENTRY_VIEW_TYPE
+                                pos > ENTRY_POS -> {
+                                    shiftingCall.set(true)
+                                    try {
+                                        param.result = XposedHelpers.callMethod(
+                                            self, "getItemViewType", pos - 1
+                                        )
+                                    } finally {
+                                        shiftingCall.set(false)
+                                    }
+                                }
+                            }
+                        }
+                        "getItemId" -> {
+                            val pos = param.args[0] as Int
+                            when {
+                                pos == ENTRY_POS -> param.result = -0x5A5A21L
+                                pos > ENTRY_POS -> {
+                                    shiftingCall.set(true)
+                                    try {
+                                        param.result = XposedHelpers.callMethod(
+                                            self, "getItemId", pos - 1
+                                        )
+                                    } finally {
+                                        shiftingCall.set(false)
+                                    }
+                                }
+                            }
+                        }
+                        "onCreateViewHolder" -> {
+                            if (param.args[1] as Int == ENTRY_VIEW_TYPE &&
+                                buildingFakeHolder.get() != true
+                            ) {
+                                param.result = buildFakeHolder(param)
+                            }
+                        }
+                        "onBindViewHolder" -> {
+                            val pos = param.args[1] as Int
+                            if (pos == ENTRY_POS) {
+                                param.result = null // 入口行不绑定
+                            } else if (pos > ENTRY_POS) {
+                                // v31 只改参数翻车:适配器是按 holder 内部
+                                // 位置取数据的。参数和 holder 位置一起移位,
+                                // 绑完在 after 里原样恢复,RV 的账本不受影响。
+                                param.args[1] = pos - 1
+                                val holder = param.args[0]
+                                val mp = runCatching {
+                                    XposedHelpers.getIntField(holder, "mPosition")
+                                }.getOrNull()
+                                val mlp = runCatching {
+                                    XposedHelpers.getIntField(holder, "mPreLayoutPosition")
+                                }.getOrNull()
+                                if (mp != null && mlp != null) {
+                                    bindRestore.set(holder to intArrayOf(mp, mlp))
+                                    runCatching {
+                                        XposedHelpers.setIntField(holder, "mPosition", pos - 1)
+                                    }
+                                    runCatching {
+                                        XposedHelpers.setIntField(
+                                            holder, "mPreLayoutPosition", pos - 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             override fun afterHookedMethod(param: MethodHookParam) {
                 runCatching {
                     val self = param.thisObject ?: return
                     if (!wrappedRvAdapters.contains(self)) return
                     when (param.method.name) {
-                        // 被动观察:RV 布局时先问第 0 位类型再建 holder,
-                        // 在这里记下搜索行的 viewType,分毫不改返回值。
-                        "getItemViewType" -> {
-                            if ((param.args[0] as Int) == 0) {
-                                searchViewTypes[self] = param.result as Int
-                            }
+                        "getItemCount" -> {
+                            val raw = param.result as Int
+                            diagFire("getItemCount", "raw=$raw")
+                            if (raw > 0) armedRvAdapters.add(self)
+                            if (armedRvAdapters.contains(self)) param.result = raw + 1
                         }
-                        // 搜索行 holder 建好后,把它的 itemView 包一层:
-                        // 上面是原搜索视图(绑定照常写它缓存的子视图引用),
-                        // 下面加我们的入口行。第 0 行因此变成"搜索+入口"
-                        // 的组合行,数据/计数/其余行绑定全程零干预。
-                        "onCreateViewHolder" -> {
-                            val type = param.args[1] as Int
-                            val known = searchViewTypes[self]
-                            if (known != null && type == known) {
-                                param.result?.let { wrapSearchHolder(it) }
+                        "onBindViewHolder" -> {
+                            val r = bindRestore.get() ?: return
+                            bindRestore.remove()
+                            runCatching {
+                                XposedHelpers.setIntField(r.first, "mPosition", r.second[0])
+                            }
+                            runCatching {
+                                XposedHelpers.setIntField(
+                                    r.first, "mPreLayoutPosition", r.second[1]
+                                )
                             }
                         }
                     }
@@ -449,7 +536,7 @@ object SettingsInjector {
             }
         }
         // hookAllMethods 只挂本类声明的方法;沿继承链找声明类再挂(v28 教训)。
-        for (name in listOf("getItemViewType", "onCreateViewHolder")) {
+        for (name in listOf("getItemCount", "getItemViewType", "getItemId", "onCreateViewHolder", "onBindViewHolder")) {
             var hooked = 0
             var cls: Class<*>? = adapterClass
             while (cls != null && hooked == 0) {
@@ -468,44 +555,36 @@ object SettingsInjector {
     }
 
     /**
-     * 把搜索行 holder 的 itemView 换成竖排容器:原搜索视图在上(保持它
-     * 自己的 LayoutParams,绑定逻辑照常),入口行在下(56dp)。holder 的
-     * itemView 字段换名手法与旧 buildFakeHolder 同源(v30 真机验证过
-     * 换字段本身安全),区别是这次不跳过任何绑定。
+     * 给入口行造一个 ViewHolder:借原适配器按第 0 行的类型真建一个,
+     * 再把它的 itemView 换成我们的入口行(绑定被跳过,原行子视图引用用不上)。
      */
-    private fun wrapSearchHolder(holder: Any) {
-        if (!wrappedSearchHolders.add(holder)) return
-        val itemView = runCatching {
-            XposedHelpers.getObjectField(holder, "itemView") as? View
-        }.getOrNull() ?: return
-        val ctx = settingsActivityRef?.get() ?: (itemView.context as? Activity) ?: return
-        val wrapper = LinearLayout(ctx).apply {
-            orientation = LinearLayout.VERTICAL
+    private fun buildFakeHolder(param: XC_MethodHook.MethodHookParam): Any? {
+        buildingFakeHolder.set(true)
+        try {
+            return buildFakeHolderInner(param)
+        } finally {
+            buildingFakeHolder.set(false)
         }
-        val origLp = itemView.layoutParams
-        (itemView.parent as? ViewGroup)?.removeView(itemView)
-        wrapper.addView(itemView)
+    }
+
+    private fun buildFakeHolderInner(param: XC_MethodHook.MethodHookParam): Any? {
+        val self = param.thisObject ?: return null
+        val parent = param.args[0] as ViewGroup
+        val normalType = XposedHelpers.callMethod(self, "getItemViewType", 0) as Int
+        val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
+        if (holder == null) {
+            Logger.w("SettingsInjector: 假行 holder 借建失败(原适配器返回 null)")
+            return null
+        }
+        val ctx = settingsActivityRef?.get() ?: (parent.context as? Activity)
+        if (ctx == null) {
+            Logger.w("SettingsInjector: 假行 holder 没拿到 Activity 上下文")
+            return null
+        }
         val row = buildEntryRow(ctx)
-        wrapper.addView(
-            row,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 56)
-            )
+        row.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 56)
         )
-        wrapper.layoutParams = when (origLp) {
-            is ViewGroup.MarginLayoutParams ->
-                ViewGroup.MarginLayoutParams(origLp).apply {
-                    height = ViewGroup.LayoutParams.WRAP_CONTENT
-                }
-            is ViewGroup.LayoutParams ->
-                ViewGroup.LayoutParams(origLp).apply {
-                    height = ViewGroup.LayoutParams.WRAP_CONTENT
-                }
-            else -> ViewGroup.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            )
-        }
         var cls: Class<*>? = holder.javaClass
         var field: java.lang.reflect.Field? = null
         while (cls != null && field == null) {
@@ -513,13 +592,15 @@ object SettingsInjector {
             field = runCatching { c.getDeclaredField("itemView") }.getOrNull()
             if (field == null) cls = c.superclass
         }
-        val f = field ?: run {
-            Logger.w("SettingsInjector: 嫁接失败,holder 没找到 itemView 字段")
-            return
+        val f = field
+        if (f == null) {
+            Logger.w("SettingsInjector: 假行 holder 在 ${holder.javaClass.name} 继承链上没找到 itemView 字段")
+            return null
         }
         f.isAccessible = true
-        f.set(holder, wrapper)
-        Logger.i("SettingsInjector: 入口已嫁接进搜索行 holder=${holder.javaClass.name}")
+        f.set(holder, row)
+        diagFire("buildFakeHolder", "ok holder=${holder.javaClass.name}")
+        return holder
     }
 
     /** 反射调适配器的 getData()(WxRecyclerAdapter 声明,探针实锤)。 */
