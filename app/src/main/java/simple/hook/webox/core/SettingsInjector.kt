@@ -28,8 +28,10 @@ import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.view.ViewGroup
+import android.widget.AbsListView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ListView
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
@@ -129,16 +131,16 @@ object SettingsInjector {
                 }
             })
             // 兜底入口:部分机型/微信构建里设置页标题栏不渲染选项菜单的「⋯」,
-            // 菜单项加了也看不见。改在设置页内容区底部固定一条入口条,
-            // 不依赖菜单渲染,点开即管理弹窗。菜单钩子保留,两边谁能用谁用。
+            // 菜单项加了也看不见。改把入口做成设置列表里的一行(原生样式),
+            // 点开即管理弹窗。菜单钩子保留,两边谁能用谁用。
             XposedBridge.hookAllMethods(clsMMActivity, "onResume", object : XC_MethodHook() {
                 override fun afterHookedMethod(param: MethodHookParam) {
                     try {
                         val activity = param.thisObject as? Activity ?: return
                         if (activity.javaClass.name != CLS_MAIN_SETTINGS_UI) return
                         val decor = activity.window?.decorView ?: return
-                        decor.post { injectEntryBar(activity) }
-                        decor.postDelayed({ injectEntryBar(activity) }, 600)
+                        decor.post { injectSettingsEntry(activity) }
+                        decor.postDelayed({ injectSettingsEntry(activity) }, 600)
                     } catch (_: Throwable) {}
                 }
             })
@@ -149,46 +151,92 @@ object SettingsInjector {
 
     private const val ENTRY_TAG = "webox_settings_entry"
 
-    /** 在设置页内容区底部固定一条「WeBox 插件管理」入口条(点开管理弹窗)。重复调用只保留一条。 */
-    private fun injectEntryBar(activity: Activity) {
+    /**
+     * 入口做成设置页原生列表里的一行(跟「个人资料」同款:行底色、左标题、右 ›):
+     * 先找设置页的 ListView,找到就 addFooterView 拼进列表末尾,跟列表一起滚;
+     * 找不到(如 RecyclerView)退回内容区底部固定一条同款式的行。重复调用只保留一条。
+     */
+    private fun injectSettingsEntry(activity: Activity) {
         runCatching {
             val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
             if (content.findViewWithTag<View>(ENTRY_TAG) != null) return
-            val ctx = activity
-            val night = isNightMode(ctx)
-            // 悬浮药丸:液态玻璃填充 + 高光描边 + 大圆角,左右下留边距浮在列表上,
-            // 配色与管理弹窗的 UiPalette 一套(深 #26262B 半透 / 浅 #F7F7F7 半透)。
-            val fill = if (night) 0xD826262B.toInt() else 0xE6F7F7F7.toInt()
-            val stroke = if (night) 0x59FFFFFF.toInt() else 0x2E000000.toInt()
-            val bar = LinearLayout(ctx).apply {
+            val list = findListView(content)
+            if (list != null) {
+                val row = buildEntryRow(activity)
+                row.layoutParams = AbsListView.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 56))
+                list.addFooterView(row)
+                Logger.i("SettingsInjector: 入口行已拼入设置列表(footer)")
+                return
+            }
+            val night = isNightMode(activity)
+            val bar = LinearLayout(activity).apply {
                 tag = ENTRY_TAG
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                elevation = dp(ctx, 8).toFloat()
-                background = glassDrawable(ctx, fill, 26, stroke)
-                setPadding(dp(ctx, 20), 0, dp(ctx, 20), 0)
-                val label = TextView(ctx).apply {
-                    text = TITLE
-                    textSize = 16f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(if (night) 0xFFECECEC.toInt() else 0xFF191919.toInt())
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(if (night) Color.rgb(25, 25, 25) else Color.WHITE)
+                val divider = View(activity).apply {
+                    setBackgroundColor(if (night) Color.rgb(45, 45, 45) else Color.rgb(230, 230, 230))
                 }
-                addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-                val arrow = TextView(ctx).apply {
-                    text = "›"
-                    textSize = 22f
-                    setTextColor(if (night) 0xFF9A9A9A.toInt() else 0xFF888888.toInt())
-                }
-                addView(arrow, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
-                setOnClickListener { showPluginManager(activity) }
+                addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+                addView(buildEntryRow(activity), LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 55)))
             }
             val lp = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52), Gravity.BOTTOM)
-            lp.setMargins(dp(ctx, 16), 0, dp(ctx, 16), dp(ctx, 16))
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM)
             content.addView(bar, lp)
-            Logger.i("SettingsInjector: 入口条已注入(底部固定)")
-        }.onFailure { Logger.w("SettingsInjector: 入口条注入失败: $it") }
+            Logger.i("SettingsInjector: 入口行已注入(底部固定,${findViewTypes(content)})")
+        }.onFailure { Logger.w("SettingsInjector: 入口行注入失败: $it") }
+    }
+
+    /** 原生设置项样式的一行:行底色、左 16sp 标题、右侧灰色 ›,点击打开管理弹窗。 */
+    private fun buildEntryRow(activity: Activity): LinearLayout {
+        val ctx = activity
+        val night = isNightMode(ctx)
+        return LinearLayout(ctx).apply {
+            tag = ENTRY_TAG
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(if (night) Color.rgb(25, 25, 25) else Color.WHITE)
+            setPadding(dp(ctx, 16), 0, dp(ctx, 16), 0)
+            val label = TextView(ctx).apply {
+                text = TITLE
+                textSize = 16f
+                setTextColor(if (night) Color.rgb(235, 235, 235) else Color.rgb(25, 25, 25))
+            }
+            addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+            val arrow = TextView(ctx).apply {
+                text = "›"
+                textSize = 22f
+                setTextColor(if (night) Color.rgb(120, 120, 120) else Color.rgb(190, 190, 190))
+            }
+            addView(arrow, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            setOnClickListener { showPluginManager(activity) }
+        }
+    }
+
+    private fun findListView(root: View): ListView? {
+        if (root is ListView) return root
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findListView(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 诊断用:粗数页面里各有几个 ListView / RecyclerView,日志里看结构。 */
+    private fun findViewTypes(root: View): String {
+        var listViews = 0
+        var recyclers = 0
+        fun walk(v: View) {
+            if (v is ListView) listViews++
+            if (v.javaClass.name.contains("RecyclerView")) recyclers++
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(root)
+        return "ListView=$listViews RecyclerView=$recyclers"
     }
 
     /**
