@@ -274,34 +274,22 @@ object SettingsInjector {
     // (2026-12-03 真机日志 ClassCastException: pa4.g cannot be cast to Adapter)。
     // 改走全反射 hook:只认被标记的那个适配器实例,其余实例原样放行。
 
-    private const val ENTRY_VIEW_TYPE = 0x5A5A21
 
     /** 入口在数据列表里的位置:第 0 项是搜索框,入口紧贴它下面(用户定的)。 */
-    private const val ENTRY_POS = 1
-
     private val wrappedRvAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
-    /** 已见过真实数据的适配器:数据没到(raw=0)时不 +1,否则入口行会
-     * 顶掉第 0 行的位置,借 holder 时借到入口类型自己,无限递归爆栈
-     * (v29 真机 StackOverflow 实锤)。 */
-    private val armedRvAdapters: MutableSet<Any> =
+    /** v41 嫁接:每个适配器第 0 行(搜索)的 viewType,布局时被动记录。 */
+    private val searchViewTypes: MutableMap<Any, Int> =
+        java.util.Collections.synchronizedMap(java.util.WeakHashMap())
+
+    /** 已嫁接过的搜索行 holder(同一 holder 只包一层)。 */
+    private val wrappedSearchHolders: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
-    /** 借建 holder 期间的重入闸:闸内 onCreateViewHolder 一律放行原实现。 */
-    private val buildingFakeHolder = ThreadLocal<Boolean>()
 
-    /** 数据模式(v38):占位项已插进设置数据的共享存储。v33-v37 教训:
-     * getData() 背后是全进程共享的一份数据,每个设置页适配器都从它取数,
-     * 所以占位项只需插一次(靠"第 1 项与第 0 项全字段相同"认克隆),
-     * 绝不能逐适配器/逐计数反复补插,更不能用 notifyItemInserted——
-     * 异步绑定适配器撞上结构通知会绑出重复行甚至整表空白。 */
-    @Volatile
-    private var dataModeActive = false
 
-    /** 已挂钩但数据还没到(首次 getData 为空)的适配器:等计数变正时再插。 */
-    private val pendingDataAdapters: MutableSet<Any> =
-        java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
 
     @Volatile
     private var rvHookedClass: Class<*>? = null
@@ -338,45 +326,14 @@ object SettingsInjector {
         installRvAdapterHooks(adapter.javaClass)
         runCatching { dumpAdapterProbe(adapter) }
             .onFailure { Logger.w("SettingsInjector: 探针 dump 失败: $it") }
-        // v33/v34 数据模式:探针实锤 WxRecyclerAdapter 有 getData()——把
-        // 占位项直接插进数据列表第 0 位,入口就是真正的第一行;数据还没到
-        // 就登记待插(计数变正时补),列表不可写才退尾插。
-        val wasActive = dataModeActive
-        val data = runCatching { callGetData(adapter) }.getOrNull()
-        when {
-            data is MutableList<*> && data.isEmpty() -> {
-                pendingDataAdapters.add(adapter)
-                Logger.i("SettingsInjector: 数据模式待插(数据未到)")
-            }
-            data is MutableList<*> -> {
-                val ok = runCatching { ensureStoreDummy(adapter) }.getOrDefault(false)
-                Logger.i("SettingsInjector: 数据模式顶插=${if (ok) "已启用" else "不可用,退尾插"}")
-            }
-            else -> Logger.i("SettingsInjector: 数据模式不可用(getData 非可写列表),退尾插")
-        }
-        if (!dataModeActive) {
-            // 尾插模式:计数 +1 靠整表刷新生效(v30 已验证)
-            runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
-        } else if (!wasActive && (rv as? ViewGroup)?.childCount ?: 0 > 0) {
-            // 占位项刚插进已画出的页面:整表刷新一次让它显形
-            notifySettingsChanged(adapter)
-        }
+        // v41 视图嫁接:不再碰数据/计数/绑定(数据模式 v33-v40 在异步
+        // 绑定适配器上反复吞行/重行)。入口改挂在第 0 行(搜索)的 holder
+        // 里——见 installRvAdapterHooks 的 wrapSearchHolder。
+        scheduleRenderDump(adapter)
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
     }
 
-    /**
-     * 数据模式插入占位项后整表刷新一次(投递到 RV 队列,避开布局计算中
-     * 调用 notify)。只在列表已经画出来时才需要;还没布局的页面第一次
-     * 读到的就是带占位项的数据,不用通知也不会乱序。
-     */
-    private fun notifySettingsChanged(adapter: Any) {
-        val rv = settingsRvRef?.get()
-        val task = Runnable {
-            runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
-        }
-        if (rv != null) rv.post(task) else task.run()
-    }
 
     /**
      * 全量探针(用户提的"进去一次性获取"):把设置适配器的继承链方法表、
@@ -464,86 +421,35 @@ object SettingsInjector {
         if (rvHookedClass == adapterClass) return
         rvHookedClass = adapterClass
         val cb = object : XC_MethodHook() {
-            override fun beforeHookedMethod(param: MethodHookParam) {
-                runCatching {
-                    val self = param.thisObject ?: return
-                    if (!wrappedRvAdapters.contains(self)) return
-                    when (param.method.name) {
-                        "getItemViewType" -> {
-                            val pos = param.args[0] as Int
-                            if (dataModeActive) {
-                                // 数据模式:第 0 位是占位项,给它入口类型;
-                                // 其余位置原样放行——数据本身已对齐,不改参数。
-                                if (pos == ENTRY_POS) param.result = ENTRY_VIEW_TYPE
-                            } else {
-                                val hookedCount =
-                                    XposedHelpers.callMethod(self, "getItemCount") as Int
-                                diagFire("getItemViewType", "pos=$pos count=$hookedCount")
-                                if (pos == hookedCount - 1) param.result = ENTRY_VIEW_TYPE
-                            }
-                        }
-                        "getItemId" -> {
-                            if (dataModeActive &&
-                                (param.args[0] as Int) == ENTRY_POS) {
-                                param.result = -0x5A5A21L
-                            }
-                        }
-                        "onCreateViewHolder" -> {
-                            diagFire("onCreateViewHolder", "type=${param.args[1]}")
-                            if (param.args[1] as Int == ENTRY_VIEW_TYPE &&
-                                buildingFakeHolder.get() != true) {
-                                param.result = buildFakeHolder(param)
-                            }
-                        }
-                        "onBindViewHolder" -> {
-                            val pos = param.args[1] as Int
-                            if (dataModeActive) {
-                                if (pos == ENTRY_POS) param.result = null
-                            } else {
-                                val hookedCount =
-                                    XposedHelpers.callMethod(self, "getItemCount") as Int
-                                diagFire("onBindViewHolder", "pos=$pos count=$hookedCount")
-                                if (pos == hookedCount - 1) param.result = null
-                            }
-                        }
-                    }
-                }
-            }
             override fun afterHookedMethod(param: MethodHookParam) {
                 runCatching {
                     val self = param.thisObject ?: return
                     if (!wrappedRvAdapters.contains(self)) return
-                    if (param.method.name == "getItemCount") {
-                        val raw = param.result as Int
-                        diagFire("getItemCount", "raw=$raw")
-                        if (dataModeActive) {
-                            // 数据模式:计数已含占位项,不 +1,不做任何维护
-                            // (反复补插/结构通知就是 v33/v37 乱掉的根源)。
-                            Unit
-                        } else if (pendingDataAdapters.contains(self) && raw > 0) {
-                            // 数据到了:此刻补插顶插;成功就转数据模式,
-                            // 本次计数先按原样(下一轮布局自然含占位项)。
-                            pendingDataAdapters.remove(self)
-                            val ok = runCatching { ensureStoreDummy(self) }.getOrDefault(false)
-                            Logger.i("SettingsInjector: 待插适配器补插=${if (ok) "成功" else "失败,退尾插"}")
-                            if (ok) {
-                                notifySettingsChanged(self)
-                            } else {
-                                armedRvAdapters.add(self)
-                                param.result = raw + 1
+                    when (param.method.name) {
+                        // 被动观察:RV 布局时先问第 0 位类型再建 holder,
+                        // 在这里记下搜索行的 viewType,分毫不改返回值。
+                        "getItemViewType" -> {
+                            if ((param.args[0] as Int) == 0) {
+                                searchViewTypes[self] = param.result as Int
                             }
-                        } else {
-                            if (raw > 0) armedRvAdapters.add(self)
-                            if (armedRvAdapters.contains(self)) param.result = raw + 1
+                        }
+                        // 搜索行 holder 建好后,把它的 itemView 包一层:
+                        // 上面是原搜索视图(绑定照常写它缓存的子视图引用),
+                        // 下面加我们的入口行。第 0 行因此变成"搜索+入口"
+                        // 的组合行,数据/计数/其余行绑定全程零干预。
+                        "onCreateViewHolder" -> {
+                            val type = param.args[1] as Int
+                            val known = searchViewTypes[self]
+                            if (known != null && type == known) {
+                                param.result?.let { wrapSearchHolder(it) }
+                            }
                         }
                     }
                 }
             }
         }
-        // hookAllMethods 只挂本类声明的方法;微信的适配器常把 getItemCount 等
-        // 放在基类里,本类挂不到就是静默 0 个(v28 真机就是这么哑火的)。
-        // 沿继承链往上找声明类再挂,命中数打进日志,不再靠猜。
-        for (name in listOf("getItemCount", "getItemViewType", "getItemId", "onCreateViewHolder", "onBindViewHolder")) {
+        // hookAllMethods 只挂本类声明的方法;沿继承链找声明类再挂(v28 教训)。
+        for (name in listOf("getItemViewType", "onCreateViewHolder")) {
             var hooked = 0
             var cls: Class<*>? = adapterClass
             while (cls != null && hooked == 0) {
@@ -559,6 +465,61 @@ object SettingsInjector {
                 Logger.w("SettingsInjector: 钩子 $name 在 ${adapterClass.name} 继承链上没找到声明")
             }
         }
+    }
+
+    /**
+     * 把搜索行 holder 的 itemView 换成竖排容器:原搜索视图在上(保持它
+     * 自己的 LayoutParams,绑定逻辑照常),入口行在下(56dp)。holder 的
+     * itemView 字段换名手法与旧 buildFakeHolder 同源(v30 真机验证过
+     * 换字段本身安全),区别是这次不跳过任何绑定。
+     */
+    private fun wrapSearchHolder(holder: Any) {
+        if (!wrappedSearchHolders.add(holder)) return
+        val itemView = runCatching {
+            XposedHelpers.getObjectField(holder, "itemView") as? View
+        }.getOrNull() ?: return
+        val ctx = settingsActivityRef?.get() ?: (itemView.context as? Activity) ?: return
+        val wrapper = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val origLp = itemView.layoutParams
+        (itemView.parent as? ViewGroup)?.removeView(itemView)
+        wrapper.addView(itemView)
+        val row = buildEntryRow(ctx)
+        wrapper.addView(
+            row,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 56)
+            )
+        )
+        wrapper.layoutParams = when (origLp) {
+            is ViewGroup.MarginLayoutParams ->
+                ViewGroup.MarginLayoutParams(origLp).apply {
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                }
+            is ViewGroup.LayoutParams ->
+                ViewGroup.LayoutParams(origLp).apply {
+                    height = ViewGroup.LayoutParams.WRAP_CONTENT
+                }
+            else -> ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+        var cls: Class<*>? = holder.javaClass
+        var field: java.lang.reflect.Field? = null
+        while (cls != null && field == null) {
+            val c: Class<*> = cls
+            field = runCatching { c.getDeclaredField("itemView") }.getOrNull()
+            if (field == null) cls = c.superclass
+        }
+        val f = field ?: run {
+            Logger.w("SettingsInjector: 嫁接失败,holder 没找到 itemView 字段")
+            return
+        }
+        f.isAccessible = true
+        f.set(holder, wrapper)
+        Logger.i("SettingsInjector: 入口已嫁接进搜索行 holder=${holder.javaClass.name}")
     }
 
     /** 反射调适配器的 getData()(WxRecyclerAdapter 声明,探针实锤)。 */
@@ -577,85 +538,6 @@ object SettingsInjector {
             cls = c.superclass
         }
         return null
-    }
-
-    /** 无构造克隆一个数据项(Unsafe 分配 + 全字段浅拷贝),当占位项用。 */
-    private fun cloneItem(item: Any): Any? = runCatching {
-        val unsafeClass = Class.forName("sun.misc.Unsafe")
-        val f = unsafeClass.getDeclaredField("theUnsafe")
-        f.isAccessible = true
-        val unsafe = f.get(null)
-        val copy = unsafeClass.getMethod("allocateInstance", Class::class.java)
-            .invoke(unsafe, item.javaClass)
-        var cls: Class<*>? = item.javaClass
-        while (cls != null && cls.name != "java.lang.Object") {
-            val c: Class<*> = cls
-            for (field in c.declaredFields) {
-                if (java.lang.reflect.Modifier.isStatic(field.modifiers)) continue
-                field.isAccessible = true
-                field.set(copy, field.get(item))
-            }
-            cls = c.superclass
-        }
-        copy
-    }.getOrNull()
-
-    /** 两个数据项是否全字段相同(克隆的占位项与原件全等,天然项不会)。 */
-    private fun fieldsEqual(a: Any, b: Any): Boolean {
-        if (a.javaClass != b.javaClass) return false
-        var cls: Class<*>? = a.javaClass
-        while (cls != null && cls.name != "java.lang.Object") {
-            val c: Class<*> = cls
-            for (f in c.declaredFields) {
-                if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
-                val va = runCatching { f.isAccessible = true; f.get(a) }.getOrNull()
-                val vb = runCatching { f.isAccessible = true; f.get(b) }.getOrNull()
-                if (va != vb) return false
-            }
-            cls = c.superclass
-        }
-        return true
-    }
-
-    /**
-     * 数据模式顶插(v38):设置数据是全进程共享的一份,占位项只插一次。
-     * 第 ENTRY_POS 项若已与第 0 项全字段相同,说明占位项还在(克隆特征),
-     * 直接启用;不在才克隆第 0 项插进去。插完不发结构通知——页面若已
-     * 画出,外层只补一次整表刷新;没画出的页面生来就带着占位项绑。
-     */
-    private fun ensureStoreDummy(adapter: Any): Boolean {
-        val data = callGetData(adapter) ?: run {
-            Logger.w("SettingsInjector: getData() 拿不到")
-            return false
-        }
-        if (data !is MutableList<*>) {
-            Logger.w("SettingsInjector: getData() 不是可写列表: ${data.javaClass.name}")
-            return false
-        }
-        if (data.isEmpty()) {
-            Logger.w("SettingsInjector: getData() 是空的")
-            return false
-        }
-        if (data.size > ENTRY_POS) {
-            val first = data[0]
-            val atPos = data[ENTRY_POS]
-            if (first != null && atPos != null && fieldsEqual(first, atPos)) {
-                dataModeActive = true
-                Logger.i("SettingsInjector: 数据模式占位项已在(共享存储) size=${data.size}")
-                scheduleRenderDump(adapter)
-                return true
-            }
-        }
-        val dummy = cloneItem(data[0]!!) ?: run {
-            Logger.w("SettingsInjector: 占位项克隆失败")
-            return false
-        }
-        @Suppress("UNCHECKED_CAST")
-        (data as MutableList<Any?>).add(ENTRY_POS, dummy)
-        dataModeActive = true
-        Logger.i("SettingsInjector: 数据模式占位项已插入 size=${data.size}")
-        scheduleRenderDump(adapter)
-        return true
     }
 
     @Volatile
@@ -716,56 +598,6 @@ object SettingsInjector {
                 v.getChildAt(i)?.let { collectTexts(it, out, depth + 1) }
             }
         }
-    }
-
-    /**
-     * 给入口行造一个 ViewHolder:借原适配器按第 0 行的类型真建一个,
-     * 再把它的 itemView 换成我们的入口行(绑定被跳过,原行子视图引用用不上)。
-     */
-    private fun buildFakeHolder(param: XC_MethodHook.MethodHookParam): Any? {
-        buildingFakeHolder.set(true)
-        try {
-            return buildFakeHolderInner(param)
-        } finally {
-            buildingFakeHolder.set(false)
-        }
-    }
-
-    private fun buildFakeHolderInner(param: XC_MethodHook.MethodHookParam): Any? {
-        val self = param.thisObject ?: return null
-        val parent = param.args[0] as ViewGroup
-        // 数据模式下第 0 位的类型已被我们劫持成入口类型,借类型要问第 1 位
-        val borrowPos = 0
-        val normalType = XposedHelpers.callMethod(self, "getItemViewType", borrowPos) as Int
-        val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
-        if (holder == null) {
-            Logger.w("SettingsInjector: 假行 holder 借建失败(原适配器返回 null)")
-            return null
-        }
-        val ctx = settingsActivityRef?.get() ?: (parent.context as? Activity)
-        if (ctx == null) {
-            Logger.w("SettingsInjector: 假行 holder 没拿到 Activity 上下文")
-            return null
-        }
-        val row = buildEntryRow(ctx)
-        row.layoutParams = ViewGroup.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 56))
-        var cls: Class<*>? = holder.javaClass
-        var field: java.lang.reflect.Field? = null
-        while (cls != null && field == null) {
-            val c: Class<*> = cls
-            field = runCatching { c.getDeclaredField("itemView") }.getOrNull()
-            if (field == null) cls = c.superclass
-        }
-        val f = field
-        if (f == null) {
-            Logger.w("SettingsInjector: 假行 holder 在 ${holder.javaClass.name} 继承链上没找到 itemView 字段")
-            return null
-        }
-        f.isAccessible = true
-        f.set(holder, row)
-        diagFire("buildFakeHolder", "ok holder=${holder.javaClass.name}")
-        return holder
     }
 
     /** 诊断:递归打视图树(类名+子数,限深 6、限 220 个节点)。 */
