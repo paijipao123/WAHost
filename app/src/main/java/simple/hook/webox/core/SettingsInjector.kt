@@ -291,15 +291,13 @@ object SettingsInjector {
     /** 借建 holder 期间的重入闸:闸内 onCreateViewHolder 一律放行原实现。 */
     private val buildingFakeHolder = ThreadLocal<Boolean>()
 
-    /** 数据模式(v33):已把占位项插进适配器 getData() 列表第 0 位的实例。
-     * 位置与数据天然对齐,bind 用什么取数都不会错位(治 v31 顶插翻车)。 */
-    private val dataModeAdapters: MutableSet<Any> =
-        java.util.Collections.newSetFromMap(java.util.WeakHashMap())
-
-    /** 数据模式下每个适配器应有的数据条数(含占位项)。v33 教训:getData()
-     * 每次调用都重建数据项对象,靠身份认占位项永远认不出,ensureDummy
-     * 无限补插把列表撑爆——只能靠条数判断占位项还在不在。 */
-    private val expectedDataSizes = java.util.WeakHashMap<Any, Int>()
+    /** 数据模式(v38):占位项已插进设置数据的共享存储。v33-v37 教训:
+     * getData() 背后是全进程共享的一份数据,每个设置页适配器都从它取数,
+     * 所以占位项只需插一次(靠"第 1 项与第 0 项全字段相同"认克隆),
+     * 绝不能逐适配器/逐计数反复补插,更不能用 notifyItemInserted——
+     * 异步绑定适配器撞上结构通知会绑出重复行甚至整表空白。 */
+    @Volatile
+    private var dataModeActive = false
 
     /** 已挂钩但数据还没到(首次 getData 为空)的适配器:等计数变正时再插。 */
     private val pendingDataAdapters: MutableSet<Any> =
@@ -343,6 +341,7 @@ object SettingsInjector {
         // v33/v34 数据模式:探针实锤 WxRecyclerAdapter 有 getData()——把
         // 占位项直接插进数据列表第 0 位,入口就是真正的第一行;数据还没到
         // 就登记待插(计数变正时补),列表不可写才退尾插。
+        val wasActive = dataModeActive
         val data = runCatching { callGetData(adapter) }.getOrNull()
         when {
             data is MutableList<*> && data.isEmpty() -> {
@@ -350,49 +349,31 @@ object SettingsInjector {
                 Logger.i("SettingsInjector: 数据模式待插(数据未到)")
             }
             data is MutableList<*> -> {
-                val ok = runCatching { tryDataInsert(adapter) }.getOrDefault(false)
+                val ok = runCatching { ensureStoreDummy(adapter) }.getOrDefault(false)
                 Logger.i("SettingsInjector: 数据模式顶插=${if (ok) "已启用" else "不可用,退尾插"}")
             }
             else -> Logger.i("SettingsInjector: 数据模式不可用(getData 非可写列表),退尾插")
         }
-        if (dataModeAdapters.contains(adapter)) {
-            notifyEntryInserted(adapter)
-        } else {
+        if (!dataModeActive) {
+            // 尾插模式:计数 +1 靠整表刷新生效(v30 已验证)
             runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
+        } else if (!wasActive && rv.childCount > 0) {
+            // 占位项刚插进已画出的页面:整表刷新一次让它显形
+            notifySettingsChanged(adapter)
         }
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
     }
 
     /**
-     * 数据模式插入占位项后,用 notifyItemInserted(ENTRY_POS) 而不是整表刷新:
-     * 已绑好的行内容不动、位置整体 +1,异步绑定的适配器也不会把新旧
-     * 数据快照混着绑(v34 首次点开时头几行丢失、尾行重复就是整表刷新
-     * 撞上异步绑定)。投递到 RV 的消息队列,避开布局计算中调用 notify。
+     * 数据模式插入占位项后整表刷新一次(投递到 RV 队列,避开布局计算中
+     * 调用 notify)。只在列表已经画出来时才需要;还没布局的页面第一次
+     * 读到的就是带占位项的数据,不用通知也不会乱序。
      */
-    private fun notifyEntryInserted(adapter: Any) {
+    private fun notifySettingsChanged(adapter: Any) {
         val rv = settingsRvRef?.get()
         val task = Runnable {
-            val ok = runCatching {
-                var cls: Class<*>? = adapter.javaClass
-                var done = false
-                while (cls != null && !done) {
-                    val c: Class<*> = cls
-                    val m = runCatching {
-                        c.getDeclaredMethod("notifyItemInserted", Int::class.java)
-                    }.getOrNull()
-                    if (m != null) {
-                        m.isAccessible = true
-                        m.invoke(adapter, ENTRY_POS)
-                        done = true
-                    }
-                    cls = c.superclass
-                }
-                done
-            }.getOrDefault(false)
-            if (!ok) {
-                runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
-            }
+            runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
         }
         if (rv != null) rv.post(task) else task.run()
     }
@@ -490,7 +471,7 @@ object SettingsInjector {
                     when (param.method.name) {
                         "getItemViewType" -> {
                             val pos = param.args[0] as Int
-                            if (dataModeAdapters.contains(self)) {
+                            if (dataModeActive) {
                                 // 数据模式:第 0 位是占位项,给它入口类型;
                                 // 其余位置原样放行——数据本身已对齐,不改参数。
                                 if (pos == ENTRY_POS) param.result = ENTRY_VIEW_TYPE
@@ -502,7 +483,7 @@ object SettingsInjector {
                             }
                         }
                         "getItemId" -> {
-                            if (dataModeAdapters.contains(self) &&
+                            if (dataModeActive &&
                                 (param.args[0] as Int) == ENTRY_POS) {
                                 param.result = -0x5A5A21L
                             }
@@ -516,7 +497,7 @@ object SettingsInjector {
                         }
                         "onBindViewHolder" -> {
                             val pos = param.args[1] as Int
-                            if (dataModeAdapters.contains(self)) {
+                            if (dataModeActive) {
                                 if (pos == ENTRY_POS) param.result = null
                             } else {
                                 val hookedCount =
@@ -535,18 +516,18 @@ object SettingsInjector {
                     if (param.method.name == "getItemCount") {
                         val raw = param.result as Int
                         diagFire("getItemCount", "raw=$raw")
-                        if (dataModeAdapters.contains(self)) {
-                            // 数据模式:计数已含占位项,不 +1;只负责在
-                            // 适配器重建数据后把占位项补回去。
-                            ensureDummy(self)
+                        if (dataModeActive) {
+                            // 数据模式:计数已含占位项,不 +1,不做任何维护
+                            // (反复补插/结构通知就是 v33/v37 乱掉的根源)。
+                            Unit
                         } else if (pendingDataAdapters.contains(self) && raw > 0) {
                             // 数据到了:此刻补插顶插;成功就转数据模式,
                             // 本次计数先按原样(下一轮布局自然含占位项)。
                             pendingDataAdapters.remove(self)
-                            val ok = runCatching { tryDataInsert(self) }.getOrDefault(false)
+                            val ok = runCatching { ensureStoreDummy(self) }.getOrDefault(false)
                             Logger.i("SettingsInjector: 待插适配器补插=${if (ok) "成功" else "失败,退尾插"}")
                             if (ok) {
-                                notifyEntryInserted(self)
+                                notifySettingsChanged(self)
                             } else {
                                 armedRvAdapters.add(self)
                                 param.result = raw + 1
@@ -619,12 +600,30 @@ object SettingsInjector {
         copy
     }.getOrNull()
 
+    /** 两个数据项是否全字段相同(克隆的占位项与原件全等,天然项不会)。 */
+    private fun fieldsEqual(a: Any, b: Any): Boolean {
+        if (a.javaClass != b.javaClass) return false
+        var cls: Class<*>? = a.javaClass
+        while (cls != null && cls.name != "java.lang.Object") {
+            val c: Class<*> = cls
+            for (f in c.declaredFields) {
+                if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+                val va = runCatching { f.isAccessible = true; f.get(a) }.getOrNull()
+                val vb = runCatching { f.isAccessible = true; f.get(b) }.getOrNull()
+                if (va != vb) return false
+            }
+            cls = c.superclass
+        }
+        return true
+    }
+
     /**
-     * 数据模式顶插:克隆第 0 项当占位项插进 getData() 列表头部。
-     * 之后每个位置绑到的都是它本来的数据,入口借第 0 位的壳显示。
-     * 列表不可写/克隆失败就返回 false,外层退回 v30 尾插。
+     * 数据模式顶插(v38):设置数据是全进程共享的一份,占位项只插一次。
+     * 第 ENTRY_POS 项若已与第 0 项全字段相同,说明占位项还在(克隆特征),
+     * 直接启用;不在才克隆第 0 项插进去。插完不发结构通知——页面若已
+     * 画出,外层只补一次整表刷新;没画出的页面生来就带着占位项绑。
      */
-    private fun tryDataInsert(adapter: Any): Boolean {
+    private fun ensureStoreDummy(adapter: Any): Boolean {
         val data = callGetData(adapter) ?: run {
             Logger.w("SettingsInjector: getData() 拿不到")
             return false
@@ -637,10 +636,13 @@ object SettingsInjector {
             Logger.w("SettingsInjector: getData() 是空的")
             return false
         }
-        Logger.i("SettingsInjector: 探针-getData size=${data.size} item0=${data[0]?.javaClass?.name}")
-        data.take(25).forEachIndexed { idx, item ->
-            if (item != null) {
-                Logger.i("SettingsInjector: 探针-getData[$idx] ${item.javaClass.name} ${shallowFields(item)}")
+        if (data.size > ENTRY_POS) {
+            val first = data[0]
+            val atPos = data[ENTRY_POS]
+            if (first != null && atPos != null && fieldsEqual(first, atPos)) {
+                dataModeActive = true
+                Logger.i("SettingsInjector: 数据模式占位项已在(共享存储) size=${data.size}")
+                return true
             }
         }
         val dummy = cloneItem(data[0]!!) ?: run {
@@ -649,32 +651,9 @@ object SettingsInjector {
         }
         @Suppress("UNCHECKED_CAST")
         (data as MutableList<Any?>).add(ENTRY_POS, dummy)
-        dataModeAdapters.add(adapter)
-        expectedDataSizes[adapter] = data.size
+        dataModeActive = true
         Logger.i("SettingsInjector: 数据模式占位项已插入 size=${data.size}")
         return true
-    }
-
-    /**
-     * 数据被适配器重建后占位项会丢,getItemCount 时按条数补插:
-     * 条数比应有少 1 = 占位项丢了,补;多了 = 微信自己长了,更新基准。
-     * (v33 靠对象身份判断,因 getData 每次重建对象而无限补插,已废。)
-     */
-    private fun ensureDummy(adapter: Any) {
-        val expected = expectedDataSizes[adapter] ?: return
-        val data = callGetData(adapter) as? MutableList<*> ?: return
-        when {
-            data.size == expected -> Unit
-            data.size == expected - 1 && data.isNotEmpty() -> {
-                val dummy = cloneItem(data[0]!!) ?: return
-                @Suppress("UNCHECKED_CAST")
-                (data as MutableList<Any?>).add(ENTRY_POS, dummy)
-                Logger.i("SettingsInjector: 数据模式占位项已补插 size=${data.size}")
-                notifyEntryInserted(adapter)
-            }
-            data.size > expected -> expectedDataSizes[adapter] = data.size
-            else -> expectedDataSizes[adapter] = data.size
-        }
     }
 
     /**
