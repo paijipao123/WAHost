@@ -212,6 +212,9 @@ object SettingsInjector {
             val label = TextView(ctx).apply {
                 text = TITLE
                 textSize = 16f
+                // 文字必须自己垂直居中:TextView 高 MATCH_PARENT 时默认靠上
+                // 绘制,看着就跟原生行错位(用户实测吐槽"不是居中的很突兀")
+                gravity = Gravity.CENTER_VERTICAL
                 setTextColor(if (night) Color.rgb(235, 235, 235) else Color.rgb(25, 25, 25))
             }
             addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
