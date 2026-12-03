@@ -738,47 +738,43 @@ object SettingsInjector {
      */
     /** 当前的管理弹窗(打开插件整页时要先收起它,见 showPluginPage)。 */
     @Volatile
-    private var managerDialog: Dialog? = null
+    /** 当前打开的插件管理整页(同一时刻至多一个)。 */
+    @Volatile
+    private var managerPageRoot: View? = null
+
+    /** 收起插件管理整页(无动画,即时移除;插件整页打开前用)。 */
+    private fun closeManagerPage() {
+        val root = managerPageRoot ?: return
+        managerPageRoot = null
+        (root.parent as? ViewGroup)?.removeView(root)
+        PluginHost.setUiHostActivity(null)
+    }
 
     private fun showPluginManager(activity: Activity) {
+        if (managerPageRoot != null) return // 整页已开着,不叠开
         val ctx = activity
         // 把管理弹窗所在的 Activity 记为插件 UI 锚点:插件的设置
         // 面板经 getTopActivity() 取到的就是它,不会开错栏(平板双栏)。
         PluginHost.setUiHostActivity(activity)
         fun dp(v: Int): Int = (v * ctx.resources.displayMetrics.density).toInt()
         val pal = UiPalette(isNightMode(ctx))
-        var dialog: Dialog? = null
+        var closePage: (() -> Unit)? = null
 
         // 全自定义布局:不再用 AlertDialog 的标题/按钮区 —— 系统灰带与自定义内容
         // 三截颜色对不上、外壳直角内卡圆角,真机看着割裂。整窗一个圆角 14dp 底,
         // 标题、内容、底部按钮全部放进同一块布局,同底色一气呵成。
+        // 整页版(v39):内容根就是页面底(微信设置页同款灰),标题交给
+        // 外层标题栏,不再有弹窗的品牌条/内标题/底部关闭行。
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
-            background = glassDrawable(ctx, pal.dialogBg, 28, pal.glassStroke)
-            elevation = dp(8).toFloat()
+            setBackgroundColor(pal.bg)
         }
-        // 品牌点缀:标题上方一条微信绿小横条,克制地给整窗定个色
-        root.addView(View(ctx).apply {
-            background = roundedDrawable(GREEN, dp(2).toFloat())
-            layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply {
-                leftMargin = dp(20)
-                topMargin = dp(20)
-            }
-        })
-        // 标题(布局内):18sp 加粗
-        root.addView(TextView(ctx).apply {
-            text = TITLE
-            textSize = 20f
-            typeface = Typeface.DEFAULT_BOLD
-            setTextColor(pal.textPrimary)
-            setPadding(dp(20), dp(12), dp(20), 0)
-        })
-        // 一行简短说明(目录路径不在弹窗里显示)
+        // 一行简短说明(目录路径不在页里显示)
         root.addView(TextView(ctx).apply {
             text = "启停立即生效;「设置」打开插件自己的设置面板,「卸载」删除插件。"
             textSize = 13f
             setTextColor(pal.textSecondary)
-            setPadding(dp(20), dp(8), dp(20), dp(14))
+            setPadding(dp(20), dp(14), dp(20), dp(14))
         })
 
         // 中部可滚动区:导入行 + 插件列表卡片,左右边距统一 16dp
@@ -802,7 +798,7 @@ object SettingsInjector {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
             setOnClickListener {
-                dialog?.dismiss()
+                closePage?.invoke()
                 runCatching {
                     val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
@@ -957,7 +953,7 @@ object SettingsInjector {
                                 } else {
                                     Toast.makeText(ctx, "卸载未完成,请重启微信后重试", Toast.LENGTH_SHORT).show()
                                 }
-                                dialog?.dismiss()
+                                closePage?.invoke()
                                 showPluginManager(ctx)
                             }, 700)
                         }
@@ -979,57 +975,86 @@ object SettingsInjector {
         content.addView(pluginsCard)
         root.addView(ScrollView(ctx).apply { addView(content) })
 
-        // 底部:1px 分割线 + 纯文字按钮行(高约 48dp,与整体同底色)
-        root.addView(View(ctx).apply {
-            setBackgroundColor(pal.divider)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 1
-            )
-        })
-        val buttonRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            setPadding(dp(8), 0, dp(8), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(48)
-            )
+        // 整页呈现(v39,用户要求):挂到 Activity 内容根全屏覆盖,
+        // 标题栏(返回 + 标题)、右侧滑入、返回键关闭,与插件整页同款行为。
+        val shell = LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(pal.bg)
+            isClickable = true
+            isFocusable = true
+            isFocusableInTouchMode = true
         }
-        buttonRow.addView(TextView(ctx).apply {
-            text = "关闭"
-            textSize = 14f
-            setTextColor(pal.textSecondary)
+        val titleBar = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(10), dp(18), dp(10))
+        }
+        val backBtn = TextView(ctx).apply {
+            text = "←"
+            setTextColor(pal.textPrimary)
+            textSize = 20f
             gravity = Gravity.CENTER
             isClickable = true
             isFocusable = true
-            applyRippleBackground(ctx)
-            setPadding(dp(12), 0, dp(12), 0)
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT
-            )
-            setOnClickListener { dialog?.dismiss() }
-        })
-        root.addView(buttonRow)
-
-        val dlg = Dialog(ctx)
-        dlg.setContentView(root)
-        // 窗口背景透明,露出 root 自绘的圆角底(否则系统窗背景从四角漏出来)
-        dlg.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        dlg.show()
-        // 注意:本窗**不**开 blur-behind。两个模糊窗叠加时(管理窗 + 插件
-        // 设置面板),ColorOS 会把先开的那层模糊顶掉,面板一开背景模糊就
-        // 消失(2026-11-29 真机反馈)。管理窗只靠半透明玻璃面 + 压暗,
-        // 模糊留给最上层的插件面板独占。
-        dlg.window?.setDimAmount(0.25f)
-        dlg.window?.setLayout(
-            (ctx.resources.displayMetrics.widthPixels * 0.88f).toInt(),
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        dialog = dlg
-        managerDialog = dlg
-        dlg.setOnDismissListener {
-            if (managerDialog === dlg) managerDialog = null
-            PluginHost.setUiHostActivity(null)
+            layoutParams = LinearLayout.LayoutParams(dp(48), dp(48))
         }
+        titleBar.addView(backBtn)
+        titleBar.addView(TextView(ctx).apply {
+            text = TITLE
+            textSize = 18f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(pal.textPrimary)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f
+            )
+        })
+        shell.addView(titleBar)
+        shell.addView(
+            root,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+            )
+        )
+        val contentRoot = ctx.findViewById<ViewGroup>(android.R.id.content) ?: return
+        contentRoot.addView(
+            shell,
+            ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        managerPageRoot = shell
+
+        fun close() {
+            if (managerPageRoot !== shell) return
+            managerPageRoot = null
+            shell.animate()
+                .translationX(shell.width.toFloat())
+                .setDuration(180)
+                .withEndAction {
+                    (shell.parent as? ViewGroup)?.removeView(shell)
+                    PluginHost.setUiHostActivity(null)
+                }
+                .start()
+        }
+        closePage = { close() }
+        backBtn.setOnClickListener { close() }
+        shell.setOnKeyListener { _, keyCode, event ->
+            if (keyCode == android.view.KeyEvent.KEYCODE_BACK &&
+                event.action == android.view.KeyEvent.ACTION_UP
+            ) {
+                close()
+                true
+            } else {
+                false
+            }
+        }
+        shell.translationX = ctx.resources.displayMetrics.widthPixels.toFloat()
+        shell.animate().translationX(0f).setDuration(200).start()
+        shell.requestFocus()
+        Logger.i("SettingsInjector: 插件管理整页已打开")
     }
 
     /** 当前打开的插件整页(同一时刻至多一个)。 */
@@ -1060,7 +1085,7 @@ object SettingsInjector {
         // Activity 内容根会被它盖住。先收起管理弹窗(页面关闭时再
         // 重开),锚点被它的 dismiss 清掉后立刻补回,页面期间插件
         // getTopActivity() 仍指向本 Activity。
-        managerDialog?.dismiss()
+        closeManagerPage()
         PluginHost.setUiHostActivity(activity)
 
         val root = LinearLayout(ctx).apply {
