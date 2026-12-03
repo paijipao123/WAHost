@@ -642,6 +642,7 @@ object SettingsInjector {
             if (first != null && atPos != null && fieldsEqual(first, atPos)) {
                 dataModeActive = true
                 Logger.i("SettingsInjector: 数据模式占位项已在(共享存储) size=${data.size}")
+                scheduleRenderDump(adapter)
                 return true
             }
         }
@@ -653,7 +654,68 @@ object SettingsInjector {
         (data as MutableList<Any?>).add(ENTRY_POS, dummy)
         dataModeActive = true
         Logger.i("SettingsInjector: 数据模式占位项已插入 size=${data.size}")
+        scheduleRenderDump(adapter)
         return true
+    }
+
+    @Volatile
+    private var renderDumpDone = false
+
+    /**
+     * 一次性渲染对账(v40 诊断):数据模式激活 3 秒后,把 getData() 的
+     * 每一项(类名+浅层字段)与 RecyclerView 实际渲染出的每一行文字
+     * 并排打进日志,定位"数据里有、界面上没渲染"的那一行是谁。
+     */
+    private fun scheduleRenderDump(adapter: Any) {
+        if (renderDumpDone) return
+        renderDumpDone = true
+        Handler(Looper.getMainLooper()).postDelayed({
+            runCatching { dumpRenderedRows(adapter) }
+                .onFailure { Logger.w("SettingsInjector: 渲染对账失败 $it") }
+        }, 3000)
+    }
+
+    private fun dumpRenderedRows(adapter: Any) {
+        val data = callGetData(adapter) as? List<*>
+        if (data == null) {
+            Logger.i("SettingsInjector: 渲染对账 getData 拿不到")
+            return
+        }
+        Logger.i("SettingsInjector: 渲染对账 数据共 ${data.size} 项")
+        data.forEachIndexed { idx, item ->
+            if (item == null) {
+                Logger.i("SettingsInjector: 渲染对账 数据[$idx] null")
+            } else {
+                Logger.i(
+                    "SettingsInjector: 渲染对账 数据[$idx] " +
+                        "${item.javaClass.name} ${shallowFields(item)}"
+                )
+            }
+        }
+        val rv = settingsRvRef?.get() as? ViewGroup
+        if (rv == null) {
+            Logger.i("SettingsInjector: 渲染对账 RV 拿不到")
+            return
+        }
+        for (i in 0 until rv.childCount) {
+            val child = rv.getChildAt(i) ?: continue
+            val texts = ArrayList<String>()
+            collectTexts(child, texts, 0)
+            Logger.i("SettingsInjector: 渲染对账 渲染行[$i] ${texts.joinToString(" | ")}")
+        }
+    }
+
+    private fun collectTexts(v: View, out: ArrayList<String>, depth: Int) {
+        if (depth > 8) return
+        if (v is android.widget.TextView) {
+            val t = v.text?.toString()?.trim().orEmpty()
+            if (t.isNotEmpty()) out.add(t)
+        }
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) {
+                v.getChildAt(i)?.let { collectTexts(it, out, depth + 1) }
+            }
+        }
     }
 
     /**

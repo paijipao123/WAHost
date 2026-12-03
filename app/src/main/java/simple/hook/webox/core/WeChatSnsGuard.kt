@@ -265,9 +265,11 @@ object WeChatSnsGuard {
     }
 
     /**
-     * 存储层挂载(Targets 定位驱动,全部只感知不拦截):
-     * - SnsInfoStorage.delete(long):删帖主入口,before 标记+分发、
-     *   after 抛异常撤销(见 [onStorageDeleteBefore]);
+     * 存储层挂载(Targets 定位驱动):
+     * - SnsInfoStorage.delete(long):删帖主入口,v40 起拦截——缓存里
+     *   有的帖 before 标记+分发后吞掉删除保住本地行,after 仅在放行
+     *   且抛异常时撤销标记(见 [onStorageDeleteBefore]);
+     * - 其余两条仍只感知不拦截:
      * - 包装层 delete(String,String,String[]):快照→flushPending
      *   与 WCDB 版同款处理(快照走已捕获的 SNS 连接);
      * - 包装层 execSQL(标记串, SQL[, bind]):接进 execSQL 感知。
@@ -510,19 +512,23 @@ object WeChatSnsGuard {
         snapshotInto(db, table, where, args)
     }
 
-    // ================= 存储层 delete(long) 感知 =================
+    // ================= 存储层 delete(long) 感知 + 拦截(v40) =================
 
     /** 存储层 delete(long) 的 before/after 配对(after 抛异常要撤销 before 的标记)。 */
-    private class StoragePending(val snsId: Long, val marked: Boolean)
+    private class StoragePending(val snsId: Long, val marked: Boolean, val swallowed: Boolean = false)
 
     private val storagePending = ThreadLocal<StoragePending>()
 
     /**
-     * SnsInfoStorage.delete(long) before:只感知不拦截——先 diag
+     * SnsInfoStorage.delete(long) before(v40 起拦截,WA/WeKit 式保帖):先 diag
      * (含调用栈与来源猜测),再走既有标记通路:缓存里有该帖且未标
      * deleted 就标 deleted+deletedAt 落盘,并复用 dispatchDeleteCallback
-     * 分发 onSnsDelete(5 秒去重与其它路径共用)。原方法随后抛异常时
-     * 由 [onStorageDeleteAfter] 撤销标记(回调已分发,撤不回来,只修缓存)。
+     * 分发 onSnsDelete(5 秒去重与其它路径共用)。拦截判定:该帖在缓存里
+     * 且归档开着 → param.result = true 吞掉删除(原方法不执行,本地行
+     * 保留,朋友圈里照旧可见,只是缓存条目带 deleted 标记);不在缓存
+     * 里(没归档过的帖)则放行原方法真删。放行后原方法抛异常时由
+     * [onStorageDeleteAfter] 撤销标记(回调已分发,撤不回来,只修缓存);
+     * 已吞掉的删除原方法根本没跑,after 无需撤销。
      */
     private fun onStorageDeleteBefore(param: XC_MethodHook.MethodHookParam) {
         val snsId = (param.args.getOrNull(0) as? Number)?.toLong() ?: return
@@ -534,18 +540,30 @@ object WeChatSnsGuard {
         )
         var record: JSONObject? = null
         var marked = false
+        var swallowed = false
         synchronized(cacheLock) {
             ensureLoadedLocked()
             val rec = snsRecords.lastOrNull { it.optLong("snsId") == snsId }
             record = rec
-            if (rec != null && isArchiveEnabled() && !rec.optBoolean("deleted")) {
-                rec.put("deleted", true)
-                rec.put("deletedAt", System.currentTimeMillis())
-                markDirtyLocked()
-                marked = true
+            if (rec != null && isArchiveEnabled()) {
+                // 在缓存里 = 要保的帖:无论是否已标过 deleted,每次删除
+                // 尝试都吞掉(同步重试删同一帖时同理),不让本地行真没
+                swallowed = true
+                if (!rec.optBoolean("deleted")) {
+                    rec.put("deleted", true)
+                    rec.put("deletedAt", System.currentTimeMillis())
+                    markDirtyLocked()
+                    marked = true
+                }
             }
         }
-        storagePending.set(StoragePending(snsId, marked))
+        if (swallowed) {
+            // 伪造删除成功(boolean true):调用方(UI/同步)以为删成
+            // 了,不会报错重试;本地 SnsInfo 行原样保留
+            param.result = true
+            diag("存储层 delete(long) 已拦截 snsId=$snsId:本地行保留,伪造删除成功")
+        }
+        storagePending.set(StoragePending(snsId, marked, swallowed))
         val rec = record
         if (rec != null) {
             val key = dedupeKey(TBL_SNS, rec)
@@ -561,6 +579,8 @@ object WeChatSnsGuard {
     private fun onStorageDeleteAfter(param: XC_MethodHook.MethodHookParam) {
         val sp = storagePending.get() ?: return
         storagePending.remove()
+        // 已拦截的删除原方法没执行,标记就是最终状态,不存在撤销问题
+        if (sp.swallowed) return
         if (param.throwable == null || !sp.marked) return
         synchronized(cacheLock) {
             ensureLoadedLocked()
