@@ -736,8 +736,6 @@ object SettingsInjector {
      * 插件设置、导入插件。宿主不设总开关:模块加载即开启,不想用在
      * LSPosed 里关模块;脚本方言兼容常开,不在 UI 露出(用户拍板)。
      */
-    /** 当前的管理弹窗(打开插件整页时要先收起它,见 showPluginPage)。 */
-    @Volatile
     /** 当前打开的插件管理整页(同一时刻至多一个)。 */
     @Volatile
     private var managerPageRoot: View? = null
