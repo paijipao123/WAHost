@@ -128,8 +128,71 @@ object SettingsInjector {
                     } catch (_: Throwable) {}
                 }
             })
+            // 兜底入口:部分机型/微信构建里设置页标题栏不渲染选项菜单的「⋯」,
+            // 菜单项加了也看不见。改在设置页内容区底部固定一条入口条,
+            // 不依赖菜单渲染,点开即管理弹窗。菜单钩子保留,两边谁能用谁用。
+            XposedBridge.hookAllMethods(clsMMActivity, "onResume", object : XC_MethodHook() {
+                override fun afterHookedMethod(param: MethodHookParam) {
+                    try {
+                        val activity = param.thisObject as? Activity ?: return
+                        if (activity.javaClass.name != CLS_MAIN_SETTINGS_UI) return
+                        val decor = activity.window?.decorView ?: return
+                        decor.post { injectEntryBar(activity) }
+                        decor.postDelayed({ injectEntryBar(activity) }, 600)
+                    } catch (_: Throwable) {}
+                }
+            })
+
             Logger.i("SettingsInjector: 已挂载")
         }.onFailure { Logger.w("SettingsInjector: 挂载失败: $it") }
+    }
+
+    private const val ENTRY_TAG = "webox_settings_entry"
+
+    /** 在设置页内容区底部固定一条「WeBox 插件管理」入口条(点开管理弹窗)。重复调用只保留一条。 */
+    private fun injectEntryBar(activity: Activity) {
+        runCatching {
+            val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
+            if (content.findViewWithTag<View>(ENTRY_TAG) != null) return
+            val ctx = activity
+            val night = isNightMode(ctx)
+            val bar = LinearLayout(ctx).apply {
+                tag = ENTRY_TAG
+                orientation = LinearLayout.VERTICAL
+                elevation = dp(ctx, 8).toFloat()
+                setBackgroundColor(if (night) Color.rgb(28, 28, 30) else Color.WHITE)
+                val divider = View(ctx).apply {
+                    setBackgroundColor(if (night) Color.rgb(58, 58, 60) else Color.rgb(224, 224, 224))
+                }
+                addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+                val row = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(ctx, 20), 0, dp(ctx, 20), 0)
+                    val label = TextView(ctx).apply {
+                        text = TITLE
+                        textSize = 16f
+                        setTextColor(if (night) Color.WHITE else Color.rgb(25, 25, 25))
+                    }
+                    addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                    val arrow = TextView(ctx).apply {
+                        text = "›"
+                        textSize = 22f
+                        setTextColor(if (night) Color.rgb(152, 152, 157) else Color.rgb(180, 180, 180))
+                    }
+                    addView(arrow, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                }
+                addView(row, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52)))
+                setOnClickListener { showPluginManager(activity) }
+            }
+            val lp = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.BOTTOM)
+            content.addView(bar, lp)
+            Logger.i("SettingsInjector: 入口条已注入(底部固定)")
+        }.onFailure { Logger.w("SettingsInjector: 入口条注入失败: $it") }
     }
 
     /**
