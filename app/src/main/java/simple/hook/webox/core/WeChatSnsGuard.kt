@@ -236,6 +236,10 @@ object WeChatSnsGuard {
                 Logger.i("WeChatSnsGuard: 已监听 $clsName (insert/replace/update/delete/execSQL)")
             }.onFailure { Logger.w("WeChatSnsGuard: hook $clsName 失败: $it") }
         }
+        // 存储层删除感知(第二条腿):删帖走 SnsInfoStorage/包装层,
+        // 不经 WCDB;定位不到就少挂一条并打 W,对账兜底不受影响
+        runCatching { hookSnsStorageLayer() }
+            .onFailure { Logger.w("WeChatSnsGuard: 存储层挂载失败: $it") }
         // 诊断:缓存落点与启动加载量(排查"缓存到底写到哪/读到没")
         runCatching {
             val cf = cacheFile()
@@ -248,6 +252,79 @@ object WeChatSnsGuard {
                     "已加载 sns=${state.first} comments=${state.second} enabled=${state.third}"
             )
         }.onFailure { diagW("hook 缓存预加载异常: ${DbCapture.describe(it)}") }
+    }
+
+    /**
+     * 存储层挂载(Targets 定位驱动,全部只感知不拦截):
+     * - SnsInfoStorage.delete(long):删帖主入口,before 标记+分发、
+     *   after 抛异常撤销(见 [onStorageDeleteBefore]);
+     * - 包装层 delete(String,String,String[]):快照→flushPending
+     *   与 WCDB 版同款处理(快照走已捕获的 SNS 连接);
+     * - 包装层 execSQL(标记串, SQL[, bind]):接进 execSQL 感知。
+     * 任一目标未定位就少挂一条,静默降级(对账仍在)。
+     */
+    private fun hookSnsStorageLayer() {
+        val delLong = Targets.snsInfoStorageDeleteMethod
+        if (delLong != null) {
+            runCatching {
+                XposedBridge.hookMethod(delLong, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        runCatching { onStorageDeleteBefore(param) }
+                            .onFailure { Logger.w("WeChatSnsGuard: 存储层 delete 前处理异常: ${DbCapture.describe(it)}") }
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        runCatching { onStorageDeleteAfter(param) }
+                            .onFailure { Logger.w("WeChatSnsGuard: 存储层 delete 后处理异常: ${DbCapture.describe(it)}") }
+                    }
+                })
+                Logger.i(
+                    "WeChatSnsGuard: 已监听存储层 " +
+                        "${Targets.snsInfoStorageClass?.name}.${delLong.name}(long)"
+                )
+            }.onFailure { Logger.w("WeChatSnsGuard: 存储层 delete(long) 挂载失败: $it") }
+        } else {
+            Logger.w("WeChatSnsGuard: SnsInfoStorage.delete(long) 未定位,存储层删帖感知降级(对账仍在)")
+        }
+        val wrapperDel = Targets.snsDbWrapperDeleteMethod
+        if (wrapperDel != null) {
+            runCatching {
+                XposedBridge.hookMethod(wrapperDel, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        runCatching { onWrapperDeleteBefore(param) }
+                            .onFailure { Logger.w("WeChatSnsGuard: 包装层 delete 前处理异常: ${DbCapture.describe(it)}") }
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        runCatching { flushPending(param) }
+                            .onFailure { Logger.w("WeChatSnsGuard: 包装层 delete 后处理异常: ${DbCapture.describe(it)}") }
+                    }
+                })
+                Logger.i(
+                    "WeChatSnsGuard: 已监听包装层 " +
+                        "${Targets.snsDbWrapperClass?.name}.${wrapperDel.name}(String,String,String[])"
+                )
+            }.onFailure { Logger.w("WeChatSnsGuard: 包装层 delete 挂载失败: $it") }
+        }
+        Targets.snsDbWrapperExecSqlMethods.forEach { m ->
+            runCatching {
+                XposedBridge.hookMethod(m, object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        runCatching { onWrapperExecSqlBefore(param) }
+                            .onFailure { Logger.w("WeChatSnsGuard: 包装层 execSQL 前处理异常: ${DbCapture.describe(it)}") }
+                    }
+
+                    override fun afterHookedMethod(param: MethodHookParam) {
+                        runCatching { flushPending(param) }
+                            .onFailure { Logger.w("WeChatSnsGuard: 包装层 execSQL 后处理异常: ${DbCapture.describe(it)}") }
+                    }
+                })
+                Logger.i(
+                    "WeChatSnsGuard: 已监听包装层 " +
+                        "${Targets.snsDbWrapperClass?.name}.${m.name}(execSQL ${m.parameterCount} 参)"
+                )
+            }.onFailure { Logger.w("WeChatSnsGuard: 包装层 execSQL 挂载失败: $it") }
+        }
     }
 
     // ================= 写事件 → 持续缓存 =================
@@ -400,6 +477,135 @@ object WeChatSnsGuard {
         snapshotInto(param.thisObject, table, where, args)
     }
 
+    /**
+     * 存储层包装 delete(table, where, whereArgs) 入口:参数位置与 WCDB
+     * 版一致,但 thisObject 是 storage 实例而非库句柄,快照改走已捕获
+     * 的 SNS 连接;after 仍走 flushPending(只看 throwable 与 pending
+     * 队列,与连接来源无关)。若包装 delete 内部又落到 WCDB delete,
+     * 两路都会抓快照,靠 flushPending 的 5 秒去重只分发一次。
+     */
+    private fun onWrapperDeleteBefore(param: XC_MethodHook.MethodHookParam) {
+        val table = param.args.getOrNull(0) as? String ?: return
+        if (table != TBL_SNS && table != TBL_COMMENT) return
+        diagT("wrapperDelete") {
+            "存储层包装 delete table=$table where=${param.args.getOrNull(1)}"
+        }
+        val db = DbCapture.snsDb()
+        if (db == null) {
+            diagW("存储层包装 delete: SNS 连接未捕获,快照跳过 table=$table")
+            return
+        }
+        val where = param.args.getOrNull(1) as? String
+        val args = normalizeArgs(param.args.getOrNull(2))
+        snapshotInto(db, table, where, args)
+    }
+
+    // ================= 存储层 delete(long) 感知 =================
+
+    /** 存储层 delete(long) 的 before/after 配对(after 抛异常要撤销 before 的标记)。 */
+    private class StoragePending(val snsId: Long, val marked: Boolean)
+
+    private val storagePending = ThreadLocal<StoragePending>()
+
+    /**
+     * SnsInfoStorage.delete(long) before:只感知不拦截——先 diag
+     * (含调用栈与来源猜测),再走既有标记通路:缓存里有该帖且未标
+     * deleted 就标 deleted+deletedAt 落盘,并复用 dispatchDeleteCallback
+     * 分发 onSnsDelete(5 秒去重与其它路径共用)。原方法随后抛异常时
+     * 由 [onStorageDeleteAfter] 撤销标记(回调已分发,撤不回来,只修缓存)。
+     */
+    private fun onStorageDeleteBefore(param: XC_MethodHook.MethodHookParam) {
+        val snsId = (param.args.getOrNull(0) as? Number)?.toLong() ?: return
+        val frames = callerFrames()
+        val guess = guessDeleteSource(snsId, frames)
+        diag(
+            "存储层 delete(long) snsId=$snsId source=$guess stack=" +
+                frames.joinToString(" < ") { it.substringAfterLast('.') }
+        )
+        var record: JSONObject? = null
+        var marked = false
+        synchronized(cacheLock) {
+            ensureLoadedLocked()
+            val rec = snsRecords.lastOrNull { it.optLong("snsId") == snsId }
+            record = rec
+            if (rec != null && isArchiveEnabled() && !rec.optBoolean("deleted")) {
+                rec.put("deleted", true)
+                rec.put("deletedAt", System.currentTimeMillis())
+                markDirtyLocked()
+                marked = true
+            }
+        }
+        storagePending.set(StoragePending(snsId, marked))
+        val rec = record
+        if (rec != null) {
+            val key = dedupeKey(TBL_SNS, rec)
+            if (key != null && markRecent(key)) {
+                dispatchDeleteCallback(TBL_SNS, rec, key)
+            }
+        } else {
+            diag("存储层 delete(long) snsId=$snsId 不在缓存中,无快照可分发")
+        }
+    }
+
+    /** SnsInfoStorage.delete(long) after:原方法抛异常 = 删除没成,撤销 before 打的标记。 */
+    private fun onStorageDeleteAfter(param: XC_MethodHook.MethodHookParam) {
+        val sp = storagePending.get() ?: return
+        storagePending.remove()
+        if (param.throwable == null || !sp.marked) return
+        synchronized(cacheLock) {
+            ensureLoadedLocked()
+            val rec = snsRecords.lastOrNull { it.optLong("snsId") == sp.snsId }
+            if (rec != null && rec.optBoolean("deleted")) {
+                rec.put("deleted", false)
+                rec.put("deletedAt", 0L)
+                markDirtyLocked()
+            }
+        }
+        diag(
+            "存储层 delete(long) 原方法抛异常,撤销 deleted 标记 snsId=${sp.snsId}" +
+                "(回调已在 before 分发,无法撤回)"
+        )
+    }
+
+    /** hook 回调里取调用方类名(全名,跳过 Xposed/宿主自身帧),供来源判别与日志。 */
+    private fun callerFrames(limit: Int = 6): List<String> {
+        val out = ArrayList<String>()
+        for (e in Throwable().stackTrace) {
+            val cn = e.className
+            if (cn.startsWith("de.robv.") || cn.startsWith("simple.hook.webox.") ||
+                cn.startsWith("java.lang.") || cn.contains("XC_MethodHook")
+            ) {
+                continue
+            }
+            out.add(cn)
+            if (out.size >= limit) break
+        }
+        return out
+    }
+
+    /**
+     * 删除来源轻量判别(只记日志,本轮不改回调签名):调用栈含朋友圈
+     * UI 类名片段,或该帖作者是自己 → "ui/self";否则多半是同步/
+     * 系统侧删除 → "sync"。
+     */
+    private fun guessDeleteSource(snsId: Long, frames: List<String>): String {
+        val uiHit = frames.any {
+            it.contains("SnsUploadUI") || it.contains("SnsGalleryUI") ||
+                it.contains("Timeline")
+        }
+        if (uiHit) return "ui/self"
+        val self = runCatching { SelfInfo.wxId }.getOrDefault("")
+        if (self.isNotEmpty()) {
+            val author = synchronized(cacheLock) {
+                ensureLoadedLocked()
+                snsRecords.lastOrNull { it.optLong("snsId") == snsId }
+                    ?.optString("userName")
+            }
+            if (author == self) return "ui/self"
+        }
+        return "sync"
+    }
+
     private val deleteSqlRe = Regex(
         """^\s*delete\s+from\s+(SnsInfo|SnsComment)\b""", RegexOption.IGNORE_CASE
     )
@@ -414,12 +620,37 @@ object WeChatSnsGuard {
     /** execSQL("DELETE FROM SnsInfo WHERE snsId = ?"[, bindArgs]) 安全网;INSERT 只记一次日志。 */
     private fun onExecSqlBefore(param: XC_MethodHook.MethodHookParam) {
         val sql = param.args.getOrNull(0) as? String ?: return
+        execSqlSense(sql, param.args.getOrNull(1) as? Array<*>, param.thisObject, noteConn = true)
+    }
+
+    /**
+     * 存储层包装 execSQL(标记串, SQL[, bindArgs]) 入口:签名与 WCDB 版
+     * 不同,SQL 在 args[1]、bind 在 args[2];快照走已捕获的 SNS 连接
+     * (thisObject 是 storage 实例,不是库句柄,不能拿来查快照)。
+     */
+    private fun onWrapperExecSqlBefore(param: XC_MethodHook.MethodHookParam) {
+        val sql = param.args.getOrNull(1) as? String ?: return
+        execSqlSense(sql, param.args.getOrNull(2) as? Array<*>, DbCapture.snsDb(), noteConn = false)
+    }
+
+    /**
+     * execSQL 删除感知共用体(WCDB 版与存储层包装版只差 SQL/bind 的
+     * 参数位置与快照连接来源,判定与快照逻辑共用一份)。
+     * @param dbObj 快照查询用的连接(WCDB 版 = thisObject;包装版 = 已捕获的 SNS 连接,可为 null)
+     * @param noteConn 是否把 dbObj 记为 SNS 连接(WCDB 版顺手捕获;包装版的 thisObject 不是连接,不记)
+     */
+    private fun execSqlSense(
+        sql: String,
+        bindArr: Array<*>?,
+        dbObj: Any?,
+        noteConn: Boolean
+    ) {
         // 诊断:凡 SQL 提到朋友圈两表(DELETE/INSERT/UPDATE/其它都算)
         // 先全量记一条,看清删除/写入到底有没有走 execSQL 这条路
         if (sql.contains(TBL_SNS, ignoreCase = true) ||
             sql.contains(TBL_COMMENT, ignoreCase = true)
         ) {
-            val bindCount = (param.args.getOrNull(1) as? Array<*>)?.size ?: 0
+            val bindCount = bindArr?.size ?: 0
             diagT("execSQL") {
                 "execSQL bindArgs=$bindCount sql=" +
                     sql.replace(Regex("\\s+"), " ").take(200)
@@ -445,9 +676,9 @@ object WeChatSnsGuard {
         } else {
             TBL_COMMENT
         }
-        DbCapture.noteSnsConnection(param.thisObject)
+        if (noteConn && dbObj != null) DbCapture.noteSnsConnection(dbObj)
         // ? 占位符按绑定参数顺序替换成字面值,再统一用正则解 id
-        val bind = (param.args.getOrNull(1) as? Array<*>)?.map { it?.toString() ?: "" }
+        val bind = bindArr?.map { it?.toString() ?: "" }
             ?: emptyList()
         var bi = 0
         val resolved = StringBuilder()
@@ -467,9 +698,16 @@ object WeChatSnsGuard {
                 snsId = hit.groupValues[2]
             }
         }
+        fun snap(tbl: String, where: String, args: Array<String>) {
+            if (dbObj != null) {
+                snapshotInto(dbObj, tbl, where, args)
+            } else {
+                diagW("execSQL 删除感知: 无可用 SNS 连接,快照跳过 table=$tbl where=$where")
+            }
+        }
         when {
             table == TBL_SNS && snsId != null ->
-                snapshotInto(param.thisObject, table, "snsId = ?", arrayOf(snsId!!))
+                snap(table, "snsId = ?", arrayOf(snsId!!))
             table == TBL_COMMENT && commentSvrId != null -> {
                 val where = if (snsId != null) {
                     "snsID = ? AND commentSvrID = ?"
@@ -481,10 +719,10 @@ object WeChatSnsGuard {
                 } else {
                     arrayOf(commentSvrId!!)
                 }
-                snapshotInto(param.thisObject, table, where, args)
+                snap(table, where, args)
             }
             table == TBL_COMMENT && snsId != null ->
-                snapshotInto(param.thisObject, table, "snsID = ?", arrayOf(snsId!!))
+                snap(table, "snsID = ?", arrayOf(snsId!!))
             else -> Logger.w(
                 "WeChatSnsGuard: execSQL 删除未解出 id,未归档 | SQL: " +
                     sql.replace(Regex("\\s+"), " ").take(160)

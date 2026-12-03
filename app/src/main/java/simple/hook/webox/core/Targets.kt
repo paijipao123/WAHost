@@ -213,6 +213,27 @@ object Targets {
     var snsMediaObjClass: Class<*>? = null
         private set
 
+    // 朋友圈存储层删除感知(依据:WXEntry 开源内核源码实证 —— 8.0.80
+    // 删帖不走 WCDB SQLiteDatabase,走 SnsInfoStorage.delete(long) 与其
+    // 父类链上的 SnsSqliteDB 包装层;WXEntry 记的 storage 类名/实例入口
+    // 都是混淆名、会漂移,只作日志对照,定位一律签名+结构,见 resolveAll
+    // 末尾「朋友圈存储层」定位块)
+    /** SnsInfoStorage 类(声明 delete(long)->boolean 的那个)。 */
+    var snsInfoStorageClass: Class<*>? = null
+        private set
+    /** SnsInfoStorage 的删帖入口:delete(long snsId)->boolean。 */
+    var snsInfoStorageDeleteMethod: Method? = null
+        private set
+    /** SnsSqliteDB 包装层的声明类(在 storage 父类链上,指纹校验命中处)。 */
+    var snsDbWrapperClass: Class<*>? = null
+        private set
+    /** 包装层 delete(String,String,String[])->int(签名与 WCDB 版不同)。 */
+    var snsDbWrapperDeleteMethod: Method? = null
+        private set
+    /** 包装层 execSQL(String,String)->boolean 与 execSQL(String,String,Object[])->boolean。 */
+    var snsDbWrapperExecSqlMethods: List<Method> = emptyList()
+        private set
+
     // 收款消息分发方法(onRecvPayMsg,同 WeKit JavaScriptingHook.methodPayMsg)
     var payMsgMethod: Method? = null
         private set
@@ -1744,5 +1765,139 @@ object Targets {
             }
             Logger.i("Targets: 红包领取页类=$name")
         }.onFailure { Logger.w("Targets: 红包领取页类定位失败: $it") }
+
+        // ---- 朋友圈存储层(SnsInfoStorage + SnsSqliteDB 包装层) ----
+        // 依据:WXEntry 开源内核源码实证(专攻 8.0.80)——删自己的帖
+        //   不走 WCDB SQLiteDatabase 的 delete/execSQL/compileStatement
+        //   (真机诊断 LSPosed_37 三路全零触发),走存储层:
+        //   SnsInfoStorage.delete(long snsId)->boolean;其父类链上的
+        //   SnsSqliteDB 包装层声明 delete(String,String,String[])->int、
+        //   execSQL(String,String)->boolean、
+        //   execSQL(String,String,Object[])->boolean(签名与 WCDB 版不同)。
+        //   WXEntry 记的 storage 类名与实例入口都是混淆名、会漂移,
+        //   绝不写死,只在日志里作对照;定位走签名+结构:
+        //   ① DexKit 枚举 com.tencent.mm.plugin.sns.storage 包全部类,
+        //      按「声明 (long)->boolean 方法」筛候选(MethodData 形状);
+        //   ② 候选逐个 loadClass 反射复核,并沿父类链验包装层指纹
+        //      (同一祖先类同时声明包装 delete 与包装 execSQL)——
+        //      带指纹者优先,全无指纹取第一个候选;
+        //   ③ ① 无候选时回退:包内类名全集逐个 loadClass 做同样的
+        //      反射形状判定(数据源不同,判据不变)。
+        //   全灭只打 W 降级:WeChatSnsGuard 少挂存储层这条腿,
+        //   对账兜底仍在,不影响其余功能。
+        runCatching {
+            val pkg = "com.tencent.mm.plugin.sns.storage"
+            val longBoolShape = { pt: List<String>, rt: String ->
+                pt == listOf("long") && rt == "boolean"
+            }
+            // 候选类名 → delete(long) 方法名(MethodData 路)
+            val shapeCandidates = LinkedHashMap<String, String>()
+            resolver.findClassDataList(onlyPackages = listOf(pkg)).forEach { cd ->
+                cd.methods.firstOrNull { md ->
+                    longBoolShape(md.paramTypeNames, md.returnTypeName)
+                }?.let { shapeCandidates[cd.name] = it.name }
+            }
+            if (shapeCandidates.isEmpty()) {
+                // 回退:类名全集 + 反射形状判定
+                resolver.findClassNames(strings = emptySet(), onlyPackages = listOf(pkg))
+                    .forEach { name ->
+                        val cls = runCatching { loader.loadClass(name) }.getOrNull()
+                            ?: return@forEach
+                        cls.declaredMethods.firstOrNull { m ->
+                            m.parameterTypes.map { it.name } == listOf("long") &&
+                                m.returnType.name == "boolean"
+                        }?.let { shapeCandidates[name] = it.name }
+                    }
+            }
+
+            val strArr = Array<String>::class.java
+            val objArr = Array<Any>::class.java
+            fun isWrapperDelete(m: Method): Boolean {
+                val p = m.parameterTypes
+                return p.size == 3 && p[0] == String::class.java &&
+                    p[1] == String::class.java && p[2] == strArr &&
+                    m.returnType == Int::class.javaPrimitiveType
+            }
+            fun isWrapperExecSql(m: Method): Boolean {
+                val p = m.parameterTypes
+                if (m.returnType != Boolean::class.javaPrimitiveType) return false
+                return (p.size == 2 && p[0] == String::class.java &&
+                    p[1] == String::class.java) ||
+                    (p.size == 3 && p[0] == String::class.java &&
+                        p[1] == String::class.java && p[2] == objArr)
+            }
+
+            var pickedFingerprint = false
+            for ((clsName, _) in shapeCandidates) {
+                val cls = runCatching { loader.loadClass(clsName) }.getOrNull()
+                    ?: continue
+                val del = cls.declaredMethods.firstOrNull { m ->
+                    m.parameterTypes.size == 1 &&
+                        m.parameterTypes[0] == Long::class.javaPrimitiveType &&
+                        m.returnType == Boolean::class.javaPrimitiveType
+                } ?: continue
+                // 沿父类链找包装层:同一祖先类同时声明包装 delete 与
+                // 包装 execSQL = 指纹命中;否则记下途中先遇到的散件
+                var wrapperCls: Class<*>? = null
+                var wrapperDel: Method? = null
+                var wrapperSql: List<Method> = emptyList()
+                var fingerprinted = false
+                var c: Class<*>? = cls
+                while (c != null && c != Any::class.java) {
+                    val cur: Class<*> = c
+                    val dms = runCatching { cur.declaredMethods.toList() }
+                        .getOrDefault(emptyList())
+                    val d = dms.firstOrNull { isWrapperDelete(it) }
+                    val es = dms.filter { isWrapperExecSql(it) }
+                    if (d != null && es.isNotEmpty()) {
+                        wrapperCls = cur; wrapperDel = d; wrapperSql = es
+                        fingerprinted = true
+                        break
+                    }
+                    if (wrapperDel == null && d != null) {
+                        wrapperDel = d; wrapperCls = cur
+                    }
+                    if (wrapperSql.isEmpty() && es.isNotEmpty()) {
+                        wrapperSql = es; if (wrapperCls == null) wrapperCls = cur
+                    }
+                    c = runCatching { cur.superclass }.getOrNull()
+                }
+                val better = snsInfoStorageClass == null ||
+                    (fingerprinted && !pickedFingerprint)
+                if (better) {
+                    snsInfoStorageClass = cls
+                    snsInfoStorageDeleteMethod = del.apply { isAccessible = true }
+                    snsDbWrapperClass = wrapperCls
+                    snsDbWrapperDeleteMethod = wrapperDel?.apply { isAccessible = true }
+                    snsDbWrapperExecSqlMethods = wrapperSql.onEach { it.isAccessible = true }
+                    pickedFingerprint = fingerprinted
+                }
+                if (fingerprinted) break
+            }
+            Logger.i(
+                "Targets: SnsInfoStorage 类=${snsInfoStorageClass?.name} " +
+                    "delete(long)=$snsInfoStorageDeleteMethod " +
+                    "包装层=${snsDbWrapperClass?.name} delete=$snsDbWrapperDeleteMethod " +
+                    "execSQL=$snsDbWrapperExecSqlMethods " +
+                    "指纹=$pickedFingerprint 候选=${shapeCandidates.size}"
+            )
+            // 实例入口对照(WXEntry 记 model 包某类有静态无参方法返回
+            // storage 实例):只验证「存在返回本 storage 类的静态无参
+            // 方法」,类名/方法名随版本漂移,打出来与 WXEntry 记法对照
+            if (snsInfoStorageClass != null) {
+                val accessor = runCatching {
+                    resolver.findClassDataList(
+                        onlyPackages = listOf("com.tencent.mm.plugin.sns.model")
+                    ).firstNotNullOfOrNull { cd ->
+                        cd.methods.firstOrNull { md ->
+                            Modifier.isStatic(md.modifiers) &&
+                                md.paramTypeNames.isEmpty() &&
+                                md.returnTypeName == snsInfoStorageClass?.name
+                        }?.let { cd.name + "." + it.name }
+                    }
+                }.getOrNull()
+                Logger.i("Targets: SnsInfoStorage 实例入口对照=$accessor")
+            }
+        }.onFailure { Logger.w("Targets: SnsInfoStorage 定位失败(存储层删除感知降级): $it") }
     }
 }
