@@ -266,7 +266,7 @@ object SettingsInjector {
         return null
     }
 
-    // ---- RecyclerView 设置页:hook 适配器计数/建行,把入口塞成真正的第一行 ----
+    // ---- RecyclerView 设置页:hook 适配器计数/建行,把入口塞成真正的最后一行 ----
     // 不能用类型化包装适配器:模块与微信各有一份 androidx 类,强转必崩
     // (2026-12-03 真机日志 ClassCastException: pa4.g cannot be cast to Adapter)。
     // 改走全反射 hook:只认被标记的那个适配器实例,其余实例原样放行。
@@ -314,9 +314,85 @@ object SettingsInjector {
             Logger.i("SettingsInjector: 设置页视图树\n$tree")
         }
         installRvAdapterHooks(adapter.javaClass)
+        runCatching { dumpAdapterProbe(adapter) }
+            .onFailure { Logger.w("SettingsInjector: 探针 dump 失败: $it") }
         runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
+    }
+
+    /**
+     * 全量探针(用户提的"进去一次性获取"):把设置适配器的继承链方法表、
+     * 数据列表(字段名/大小/每项的类与浅层字段)一次 dump 全。顶插翻车后
+     * 靠它摸清 bind 到底按什么取数据,不再逐版猜。
+     */
+    private fun dumpAdapterProbe(adapter: Any) {
+        val sb = StringBuilder("SettingsInjector: 探针-适配器结构\n")
+        var cls: Class<*>? = adapter.javaClass
+        while (cls != null && cls.name != "java.lang.Object") {
+            val c: Class<*> = cls
+            val methods = c.declaredMethods.joinToString(",") { it.name }
+            sb.append("类 ").append(c.name).append(" 方法: ")
+                .append(methods.take(600)).append("\n")
+            cls = c.superclass
+        }
+        Logger.i(sb.toString())
+        dumpListFields(adapter, "适配器", 0)
+    }
+
+    private fun dumpListFields(obj: Any, label: String, depth: Int) {
+        var cls: Class<*>? = obj.javaClass
+        while (cls != null && cls.name != "java.lang.Object") {
+            val c: Class<*> = cls
+            for (f in c.declaredFields) {
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(obj)
+                }.getOrNull() ?: continue
+                if (v is List<*> && v.size in 1..300) {
+                    Logger.i("SettingsInjector: 探针-$label 数据字段 ${c.simpleName}.${f.name} size=${v.size}")
+                    v.take(30).forEachIndexed { idx, item ->
+                        if (item == null) {
+                            Logger.i("SettingsInjector: 探针-数据[$idx] null")
+                        } else {
+                            Logger.i("SettingsInjector: 探针-数据[$idx] ${item.javaClass.name} ${shallowFields(item)}")
+                        }
+                    }
+                } else if (depth == 0 && v !== obj &&
+                    (v.javaClass.name.contains("dapter") || v.javaClass.name.contains("ecycler"))) {
+                    Logger.i("SettingsInjector: 探针-$label 内嵌对象 ${c.simpleName}.${f.name} = ${v.javaClass.name}")
+                    dumpListFields(v, "内嵌", 1)
+                }
+            }
+            cls = c.superclass
+        }
+    }
+
+    /** 浅层字段摘要:只打 String/数值/布尔,字符串截 40 字。 */
+    private fun shallowFields(item: Any): String {
+        val parts = ArrayList<String>()
+        var cls: Class<*>? = item.javaClass
+        var budget = 14
+        while (cls != null && cls.name != "java.lang.Object" && budget > 0) {
+            val c: Class<*> = cls
+            for (f in c.declaredFields) {
+                if (budget <= 0) break
+                val v = runCatching {
+                    f.isAccessible = true
+                    f.get(item)
+                }.getOrNull() ?: continue
+                when (v) {
+                    is String -> if (v.isNotEmpty()) {
+                        parts.add("${f.name}=${v.take(40)}"); budget--
+                    }
+                    is Number, is Boolean -> {
+                        parts.add("${f.name}=$v"); budget--
+                    }
+                }
+            }
+            cls = c.superclass
+        }
+        return parts.joinToString(" ")
     }
 
     /** 诊断:每个钩子名在被标记实例上首次命中时打一行,之后闭嘴。 */
@@ -336,18 +412,16 @@ object SettingsInjector {
                     val self = param.thisObject ?: return
                     if (!wrappedRvAdapters.contains(self)) return
                     when (param.method.name) {
-                        // 入口占第 0 位(设置页最上面,个人资料之上):其余位置
-                        // 一律 -1 还给原适配器,数据才不会整体错位。
+                        // v31 顶插版真机翻车:改了 bind 的 position 参数,数据
+                        // 还是整体错位——这个适配器绑数据不看参数(疑似读
+                        // holder 自己的 position)。先退回 v30 尾插(已验证),
+                        // 同时上全量探针把它的数据结构摸清再打顶插。
                         "getItemViewType" -> {
                             val pos = param.args[0] as Int
-                            diagFire("getItemViewType", "pos=$pos")
-                            if (pos == 0) param.result = ENTRY_VIEW_TYPE
-                            else param.args[0] = pos - 1
-                        }
-                        "getItemId" -> {
-                            val pos = param.args[0] as Int
-                            if (pos == 0) param.result = -0x5A5A21L
-                            else param.args[0] = pos - 1
+                            val hookedCount =
+                                XposedHelpers.callMethod(self, "getItemCount") as Int
+                            diagFire("getItemViewType", "pos=$pos count=$hookedCount")
+                            if (pos == hookedCount - 1) param.result = ENTRY_VIEW_TYPE
                         }
                         "onCreateViewHolder" -> {
                             diagFire("onCreateViewHolder", "type=${param.args[1]}")
@@ -358,9 +432,10 @@ object SettingsInjector {
                         }
                         "onBindViewHolder" -> {
                             val pos = param.args[1] as Int
-                            diagFire("onBindViewHolder", "pos=$pos")
-                            if (pos == 0) param.result = null
-                            else param.args[1] = pos - 1
+                            val hookedCount =
+                                XposedHelpers.callMethod(self, "getItemCount") as Int
+                            diagFire("onBindViewHolder", "pos=$pos count=$hookedCount")
+                            if (pos == hookedCount - 1) param.result = null
                         }
                     }
                 }
@@ -381,7 +456,7 @@ object SettingsInjector {
         // hookAllMethods 只挂本类声明的方法;微信的适配器常把 getItemCount 等
         // 放在基类里,本类挂不到就是静默 0 个(v28 真机就是这么哑火的)。
         // 沿继承链往上找声明类再挂,命中数打进日志,不再靠猜。
-        for (name in listOf("getItemCount", "getItemViewType", "getItemId", "onCreateViewHolder", "onBindViewHolder")) {
+        for (name in listOf("getItemCount", "getItemViewType", "onCreateViewHolder", "onBindViewHolder")) {
             var hooked = 0
             var cls: Class<*>? = adapterClass
             while (cls != null && hooked == 0) {
@@ -415,8 +490,7 @@ object SettingsInjector {
     private fun buildFakeHolderInner(param: XC_MethodHook.MethodHookParam): Any? {
         val self = param.thisObject ?: return null
         val parent = param.args[0] as ViewGroup
-        // 入口占了第 0 位,借类型要问第 1 位(经钩子 -1 后即原第 0 行的类型)
-        val normalType = XposedHelpers.callMethod(self, "getItemViewType", 1) as Int
+        val normalType = XposedHelpers.callMethod(self, "getItemViewType", 0) as Int
         val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
         if (holder == null) {
             Logger.w("SettingsInjector: 假行 holder 借建失败(原适配器返回 null)")
