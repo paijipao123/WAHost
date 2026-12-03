@@ -30,7 +30,6 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.FrameLayout
-import androidx.recyclerview.widget.RecyclerView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -246,24 +245,104 @@ object SettingsInjector {
         return null
     }
 
-    /** 把设置页 RecyclerView 的适配器换成 SettingsEntryAdapter 包装层。已包装则跳过。 */
+    // ---- RecyclerView 设置页:hook 适配器计数/建行,把入口塞成真正的最后一行 ----
+    // 不能用类型化包装适配器:模块与微信各有一份 androidx 类,强转必崩
+    // (2026-12-03 真机日志 ClassCastException: pa4.g cannot be cast to Adapter)。
+    // 改走全反射 hook:只认被标记的那个适配器实例,其余实例原样放行。
+
+    private const val ENTRY_VIEW_TYPE = 0x5A5A21
+
+    private val wrappedRvAdapters: MutableSet<Any> =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+    @Volatile
+    private var rvHookedClass: Class<*>? = null
+
+    @Volatile
+    private var settingsActivityRef: java.lang.ref.WeakReference<Activity>? = null
+
+    /** 标记设置页 RecyclerView 的适配器并给它装计数/建行钩子。已标记则直接返回 true。 */
     private fun wrapRecyclerEntry(activity: Activity, rv: View): Boolean {
-        return runCatching {
-            val getAdapter = rv.javaClass.getMethod("getAdapter")
-            val current = getAdapter.invoke(rv) ?: return false
-            if (current.javaClass.name == SettingsEntryAdapter::class.java.name) return true
-            @Suppress("UNCHECKED_CAST")
-            val delegate = current as RecyclerView.Adapter<RecyclerView.ViewHolder>
-            val wrapper = SettingsEntryAdapter(delegate) { buildEntryRow(activity) }
-            rv.javaClass.getMethod("setAdapter",
-                androidx.recyclerview.widget.RecyclerView.Adapter::class.java)
-                .invoke(rv, wrapper)
-            Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 包装 ${delegate.javaClass.name})")
-            true
-        }.getOrElse {
-            Logger.w("SettingsInjector: RecyclerView 入口挂入失败: $it")
-            false
+        val adapter = runCatching {
+            rv.javaClass.getMethod("getAdapter").invoke(rv)
+        }.getOrNull() ?: return false
+        settingsActivityRef = java.lang.ref.WeakReference(activity)
+        if (!wrappedRvAdapters.add(adapter)) return true
+        installRvAdapterHooks(adapter.javaClass)
+        runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
+        Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
+        return true
+    }
+
+    private fun installRvAdapterHooks(adapterClass: Class<*>) {
+        if (rvHookedClass == adapterClass) return
+        rvHookedClass = adapterClass
+        val cb = object : XC_MethodHook() {
+            override fun beforeHookedMethod(param: MethodHookParam) {
+                runCatching {
+                    val self = param.thisObject ?: return
+                    if (!wrappedRvAdapters.contains(self)) return
+                    when (param.method.name) {
+                        "getItemViewType" -> {
+                            val pos = param.args[0] as Int
+                            val hookedCount =
+                                XposedHelpers.callMethod(self, "getItemCount") as Int
+                            if (pos == hookedCount - 1) param.result = ENTRY_VIEW_TYPE
+                        }
+                        "onCreateViewHolder" -> {
+                            if (param.args[1] as Int == ENTRY_VIEW_TYPE) {
+                                param.result = buildFakeHolder(param)
+                            }
+                        }
+                        "onBindViewHolder" -> {
+                            val pos = param.args[1] as Int
+                            val hookedCount =
+                                XposedHelpers.callMethod(self, "getItemCount") as Int
+                            if (pos == hookedCount - 1) param.result = null
+                        }
+                    }
+                }
+            }
+            override fun afterHookedMethod(param: MethodHookParam) {
+                runCatching {
+                    val self = param.thisObject ?: return
+                    if (!wrappedRvAdapters.contains(self)) return
+                    if (param.method.name == "getItemCount") {
+                        param.result = (param.result as Int) + 1
+                    }
+                }
+            }
         }
+        for (name in listOf("getItemCount", "getItemViewType", "onCreateViewHolder", "onBindViewHolder")) {
+            runCatching { XposedBridge.hookAllMethods(adapterClass, name, cb) }
+                .onFailure { Logger.w("SettingsInjector: 适配器钩子 $name 失败: $it") }
+        }
+    }
+
+    /**
+     * 给入口行造一个 ViewHolder:借原适配器按第 0 行的类型真建一个,
+     * 再把它的 itemView 换成我们的入口行(绑定被跳过,原行子视图引用用不上)。
+     */
+    private fun buildFakeHolder(param: XC_MethodHook.MethodHookParam): Any? {
+        val self = param.thisObject ?: return null
+        val parent = param.args[0] as ViewGroup
+        val normalType = XposedHelpers.callMethod(self, "getItemViewType", 0) as Int
+        val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
+            ?: return null
+        val ctx = settingsActivityRef?.get() ?: (parent.context as? Activity) ?: return null
+        val row = buildEntryRow(ctx)
+        row.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 56))
+        var cls: Class<*>? = holder.javaClass
+        var field: java.lang.reflect.Field? = null
+        while (cls != null && field == null) {
+            field = runCatching { cls.getDeclaredField("itemView") }.getOrNull()
+            if (field == null) cls = cls.superclass
+        }
+        val f = field ?: return null
+        f.isAccessible = true
+        f.set(holder, row)
+        return holder
     }
 
     /** 诊断用:粗数页面里各有几个 ListView / RecyclerView,日志里看结构。 */
