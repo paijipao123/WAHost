@@ -290,8 +290,13 @@ object SettingsInjector {
     private val dataModeAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
-    /** 我们插进去的占位项本体(克隆自原第 0 项),靠身份认它还在不在。 */
-    private val dummyItems: MutableSet<Any> =
+    /** 数据模式下每个适配器应有的数据条数(含占位项)。v33 教训:getData()
+     * 每次调用都重建数据项对象,靠身份认占位项永远认不出,ensureDummy
+     * 无限补插把列表撑爆——只能靠条数判断占位项还在不在。 */
+    private val expectedDataSizes = java.util.WeakHashMap<Any, Int>()
+
+    /** 已挂钩但数据还没到(首次 getData 为空)的适配器:等计数变正时再插。 */
+    private val pendingDataAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
     @Volatile
@@ -325,10 +330,21 @@ object SettingsInjector {
         installRvAdapterHooks(adapter.javaClass)
         runCatching { dumpAdapterProbe(adapter) }
             .onFailure { Logger.w("SettingsInjector: 探针 dump 失败: $it") }
-        // v33 数据模式:探针实锤 WxRecyclerAdapter 有 getData()——把占位项
-        // 直接插进数据列表第 0 位,入口就是真正的第一行;插不进才退尾插。
-        val dataMode = runCatching { tryDataInsert(adapter) }.getOrDefault(false)
-        Logger.i("SettingsInjector: 数据模式顶插=${if (dataMode) "已启用" else "不可用,退尾插"}")
+        // v33/v34 数据模式:探针实锤 WxRecyclerAdapter 有 getData()——把
+        // 占位项直接插进数据列表第 0 位,入口就是真正的第一行;数据还没到
+        // 就登记待插(计数变正时补),列表不可写才退尾插。
+        val data = runCatching { callGetData(adapter) }.getOrNull()
+        when {
+            data is MutableList<*> && data.isEmpty() -> {
+                pendingDataAdapters.add(adapter)
+                Logger.i("SettingsInjector: 数据模式待插(数据未到)")
+            }
+            data is MutableList<*> -> {
+                val ok = runCatching { tryDataInsert(adapter) }.getOrDefault(false)
+                Logger.i("SettingsInjector: 数据模式顶插=${if (ok) "已启用" else "不可用,退尾插"}")
+            }
+            else -> Logger.i("SettingsInjector: 数据模式不可用(getData 非可写列表),退尾插")
+        }
         runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
@@ -476,6 +492,16 @@ object SettingsInjector {
                             // 数据模式:计数已含占位项,不 +1;只负责在
                             // 适配器重建数据后把占位项补回去。
                             ensureDummy(self)
+                        } else if (pendingDataAdapters.contains(self) && raw > 0) {
+                            // 数据到了:此刻补插顶插;成功就转数据模式,
+                            // 本次计数先按原样(下一轮布局自然含占位项)。
+                            pendingDataAdapters.remove(self)
+                            val ok = runCatching { tryDataInsert(self) }.getOrDefault(false)
+                            Logger.i("SettingsInjector: 待插适配器补插=${if (ok) "成功" else "失败,退尾插"}")
+                            if (!ok) {
+                                armedRvAdapters.add(self)
+                                param.result = raw + 1
+                            }
                         } else {
                             if (raw > 0) armedRvAdapters.add(self)
                             if (armedRvAdapters.contains(self)) param.result = raw + 1
@@ -574,22 +600,31 @@ object SettingsInjector {
         }
         @Suppress("UNCHECKED_CAST")
         (data as MutableList<Any?>).add(0, dummy)
-        dummyItems.add(dummy)
         dataModeAdapters.add(adapter)
+        expectedDataSizes[adapter] = data.size
         Logger.i("SettingsInjector: 数据模式占位项已插入 size=${data.size}")
         return true
     }
 
-    /** 数据被适配器重建后占位项会丢,getItemCount 时顺手补插。 */
+    /**
+     * 数据被适配器重建后占位项会丢,getItemCount 时按条数补插:
+     * 条数比应有少 1 = 占位项丢了,补;多了 = 微信自己长了,更新基准。
+     * (v33 靠对象身份判断,因 getData 每次重建对象而无限补插,已废。)
+     */
     private fun ensureDummy(adapter: Any) {
+        val expected = expectedDataSizes[adapter] ?: return
         val data = callGetData(adapter) as? MutableList<*> ?: return
-        if (data.isEmpty()) return
-        if (dummyItems.any { d -> data.any { it === d } }) return
-        val dummy = cloneItem(data[0]!!) ?: return
-        @Suppress("UNCHECKED_CAST")
-        (data as MutableList<Any?>).add(0, dummy)
-        dummyItems.add(dummy)
-        Logger.i("SettingsInjector: 数据模式占位项已补插 size=${data.size}")
+        when {
+            data.size == expected -> Unit
+            data.size == expected - 1 && data.isNotEmpty() -> {
+                val dummy = cloneItem(data[0]!!) ?: return
+                @Suppress("UNCHECKED_CAST")
+                (data as MutableList<Any?>).add(0, dummy)
+                Logger.i("SettingsInjector: 数据模式占位项已补插 size=${data.size}")
+            }
+            data.size > expected -> expectedDataSizes[adapter] = data.size
+            else -> expectedDataSizes[adapter] = data.size
+        }
     }
 
     /**
