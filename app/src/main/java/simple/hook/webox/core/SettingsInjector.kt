@@ -336,8 +336,9 @@ object SettingsInjector {
         var cls: Class<*>? = holder.javaClass
         var field: java.lang.reflect.Field? = null
         while (cls != null && field == null) {
-            field = runCatching { cls.getDeclaredField("itemView") }.getOrNull()
-            if (field == null) cls = cls.superclass
+            val c: Class<*> = cls
+            field = runCatching { c.getDeclaredField("itemView") }.getOrNull()
+            if (field == null) cls = c.superclass
         }
         val f = field ?: return null
         f.isAccessible = true
