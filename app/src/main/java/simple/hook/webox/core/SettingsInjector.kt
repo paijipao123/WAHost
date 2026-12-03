@@ -156,40 +156,36 @@ object SettingsInjector {
             if (content.findViewWithTag<View>(ENTRY_TAG) != null) return
             val ctx = activity
             val night = isNightMode(ctx)
+            // 悬浮药丸:液态玻璃填充 + 高光描边 + 大圆角,左右下留边距浮在列表上,
+            // 配色与管理弹窗的 UiPalette 一套(深 #26262B 半透 / 浅 #F7F7F7 半透)。
+            val fill = if (night) 0xD826262B.toInt() else 0xE6F7F7F7.toInt()
+            val stroke = if (night) 0x59FFFFFF.toInt() else 0x2E000000.toInt()
             val bar = LinearLayout(ctx).apply {
                 tag = ENTRY_TAG
-                orientation = LinearLayout.VERTICAL
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
                 elevation = dp(ctx, 8).toFloat()
-                setBackgroundColor(if (night) Color.rgb(28, 28, 30) else Color.WHITE)
-                val divider = View(ctx).apply {
-                    setBackgroundColor(if (night) Color.rgb(58, 58, 60) else Color.rgb(224, 224, 224))
+                background = glassDrawable(ctx, fill, 26, stroke)
+                setPadding(dp(ctx, 20), 0, dp(ctx, 20), 0)
+                val label = TextView(ctx).apply {
+                    text = TITLE
+                    textSize = 16f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (night) 0xFFECECEC.toInt() else 0xFF191919.toInt())
                 }
-                addView(divider, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
-                val row = LinearLayout(ctx).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(ctx, 20), 0, dp(ctx, 20), 0)
-                    val label = TextView(ctx).apply {
-                        text = TITLE
-                        textSize = 16f
-                        setTextColor(if (night) Color.WHITE else Color.rgb(25, 25, 25))
-                    }
-                    addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-                    val arrow = TextView(ctx).apply {
-                        text = "›"
-                        textSize = 22f
-                        setTextColor(if (night) Color.rgb(152, 152, 157) else Color.rgb(180, 180, 180))
-                    }
-                    addView(arrow, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
+                val arrow = TextView(ctx).apply {
+                    text = "›"
+                    textSize = 22f
+                    setTextColor(if (night) 0xFF9A9A9A.toInt() else 0xFF888888.toInt())
                 }
-                addView(row, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52)))
+                addView(arrow, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 setOnClickListener { showPluginManager(activity) }
             }
             val lp = FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT,
-                Gravity.BOTTOM)
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 52), Gravity.BOTTOM)
+            lp.setMargins(dp(ctx, 16), 0, dp(ctx, 16), dp(ctx, 16))
             content.addView(bar, lp)
             Logger.i("SettingsInjector: 入口条已注入(底部固定)")
         }.onFailure { Logger.w("SettingsInjector: 入口条注入失败: $it") }
