@@ -159,10 +159,13 @@ object SettingsInjector {
     private fun injectSettingsEntry(activity: Activity) {
         runCatching {
             val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
-            // RecyclerView 路线优先:先前版本先查 tag,兜底条一旦先挂上,
-            // 第二次调用就被 tag 挡住,永远轮不到 RV 路线。
-            val rvFirst = findRecyclerView(content)
-            if (rvFirst != null && wrapRecyclerEntry(activity, rvFirst)) {
+            // 现代设置框架路线优先(ModernSettingsEntry,WeKit 同款注册制):
+            // 已安装生效时,入口由微信设置组件框架按 SettingLocation 链原生
+            // 渲染在搜索行正下方,本方法无事可做(顺手清掉兜底条残留);
+            // 未生效(定位失败/旧版微信)才走下面的 ListView footer /
+            // 底部固定条兜底。v30–v42 的 RecyclerView 适配器路线已停用:
+            // wrapRecyclerEntry 不再被调用(代码保留在文件内,勿删)。
+            if (ModernSettingsEntry.isActive()) {
                 content.findViewWithTag<View>(ENTRY_TAG)?.let { v ->
                     if (v.parent == content) content.removeView(v)
                 }
@@ -725,6 +728,11 @@ object SettingsInjector {
         managerPageRoot = null
         (root.parent as? ViewGroup)?.removeView(root)
         PluginHost.setUiHostActivity(null)
+    }
+
+    /** 现代设置入口(ModernSettingsEntry)的项点击回调:打开插件管理整页。 */
+    fun openPluginManager(activity: Activity) {
+        showPluginManager(activity)
     }
 
     private fun showPluginManager(activity: Activity) {

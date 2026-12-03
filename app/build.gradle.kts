@@ -75,4 +75,9 @@ dependencies {
     // dalvik-dx:dex 桥在运行时把 bsh 生成的 JVM 字节码转成 dex 的现成件
     // (Byte Buddy Android 同款管线),供 plugin/DexClassBridge 使用。
     implementation(libs.dalvikdx)
+
+    // dexmaker:现代设置入口用 ProxyBuilder 在运行时生成微信
+    // BaseSettingItem 的子类(见 core/ModernSettingsEntry,WeKit 同款路线)。
+    // 其 POM 的 runtime 依赖 dalvik-dx 9.0.0_r3 会被上面的 16.0.1 胜出。
+    implementation(libs.dexmaker)
 }

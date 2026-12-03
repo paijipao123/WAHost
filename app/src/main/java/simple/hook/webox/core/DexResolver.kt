@@ -1,6 +1,7 @@
 package simple.hook.webox.core
 
 import org.luckypray.dexkit.DexKitBridge
+import org.luckypray.dexkit.query.matchers.ClassMatcher
 import org.luckypray.dexkit.result.ClassData
 import org.luckypray.dexkit.result.MethodData
 import java.io.File
@@ -344,6 +345,29 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         methodEqStrings: Set<String>? = null,
         methodParamCount: Int? = null
     ): String? = findClassNames(strings, onlyPackages, eqStrings, methodStrings, methodEqStrings, methodParamCount).firstOrNull()
+
+    /**
+     * 自定义 ClassMatcher 定位:结构条件超出 [findClassNames] 参数面
+     * (父类特征串 / 接口名前缀 / 类内构造器形态)的目标用 —— 现代设置
+     * 框架的 SettingItemClassesProvider / BaseSettingItem 即属此类,
+     * matcher 块按 WeKit WeSettingsInjector 的 dexClass 查询原文写
+     * (见 core/ModernSettingsEntry)。[signature] 由调用方给唯一串,
+     * 走与 findClassNames 相同的宿主 prefs 缓存(命中直接返回类名表)。
+     */
+    fun findClassNamesCustom(
+        signature: String,
+        matcherBlock: ClassMatcher.() -> Unit
+    ): List<String> {
+        cacheGet("cls", signature)?.let {
+            return it.split("\n").filter { s -> s.isNotEmpty() }
+        }
+        val result = runCatching {
+            bridge.findClass { matcher(matcherBlock) }
+                .mapNotNull { runCatching { it.name }.getOrNull() }
+        }.getOrElse { emptyList() }
+        if (result.isNotEmpty()) cachePut("cls", signature, result.joinToString("\n"))
+        return result
+    }
 
     /**
      * 按「字段类型组合」找类(WeKit WeHomeScreenPopupMenuApi 的 classMenuItemData /

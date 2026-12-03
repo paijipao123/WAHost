@@ -7,6 +7,9 @@ dexkit = "2.2.0"
 material = "1.11.0"
 appcompat = "1.6.1"
 dalvikdx = "16.0.1"
+# 现代设置入口(ModernSettingsEntry)运行时生成 BaseSettingItem 子类用,
+# 与 WeKit 当前版本对齐(2.28.6,Maven Central 最新 release,JAR 形式发布)
+dexmaker = "2.28.6"
 
 [libraries]
 xposed = { group = "de.robv.android.xposed", name = "api", version.ref = "xposed" }
@@ -15,6 +18,7 @@ material = { group = "com.google.android.material", name = "material", version.r
 appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 # dex 桥的字节码->dex 转换件(BeanShell 本体改用 app/libs 下的补丁 jar)
 dalvikdx = { group = "com.jakewharton.android.repackaged", name = "dalvik-dx", version.ref = "dalvikdx" }
+dexmaker = { group = "com.linkedin.dexmaker", name = "dexmaker", version.ref = "dexmaker" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

@@ -9,6 +9,7 @@ import simple.hook.webox.core.CurrentConversation
 import simple.hook.webox.core.DbCapture
 import simple.hook.webox.core.DexResolver
 import simple.hook.webox.core.Logger
+import simple.hook.webox.core.ModernSettingsEntry
 import simple.hook.webox.core.MsgInfoModel
 import simple.hook.webox.core.Prefs
 import simple.hook.webox.core.SettingsInjector
@@ -236,6 +237,12 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         // 设置页注入(插件管理入口)
         runCatching { SettingsInjector.hook(realLoader) }
             .onFailure { Logger.e("HookEntry: 设置页注入失败", it) }
+
+        // 现代设置入口(WeKit 注册制路线,本方法在后台初始化线程内):
+        // 定位 + 安装成功后 SettingsInjector.injectSettingsEntry 自动让路,
+        // 入口由微信框架原生渲染在搜索行下方;失败则保持旧兜底路线。
+        runCatching { ModernSettingsEntry.install(realLoader, resolver) }
+            .onFailure { Logger.e("HookEntry: 现代设置入口安装失败", it) }
 
         // 加载插件:模块被 LSPosed 加载即全开,不设总开关门控(用户拍板:
         // 不想用的人会在 LSPosed 里停用模块,不会跑来点关闭)。
