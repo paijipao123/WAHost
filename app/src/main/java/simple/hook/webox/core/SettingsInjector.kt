@@ -215,13 +215,28 @@ object SettingsInjector {
                 setTextColor(if (night) Color.rgb(235, 235, 235) else Color.rgb(25, 25, 25))
             }
             addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
-            val arrow = TextView(ctx).apply {
-                text = "›"
-                textSize = 22f
-                setTextColor(if (night) Color.rgb(120, 120, 120) else Color.rgb(190, 190, 190))
+            // 箭头自己画:文字字符「›」的字形跟微信原生箭头对不上,是违和感的大头
+            val arrow = object : View(ctx) {
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    val paint = android.graphics.Paint(
+                        android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = if (night) Color.rgb(110, 110, 110)
+                            else Color.rgb(185, 185, 185)
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeWidth = dp(ctx, 2).toFloat()
+                        strokeCap = android.graphics.Paint.Cap.ROUND
+                    }
+                    val w = width.toFloat()
+                    val h = height.toFloat()
+                    val path = android.graphics.Path().apply {
+                        moveTo(w * 0.32f, h * 0.30f)
+                        lineTo(w * 0.64f, h * 0.50f)
+                        lineTo(w * 0.32f, h * 0.70f)
+                    }
+                    canvas.drawPath(path, paint)
+                }
             }
-            addView(arrow, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            addView(arrow, LinearLayout.LayoutParams(dp(ctx, 12), dp(ctx, 20)))
             setOnClickListener { showPluginManager(activity) }
         }
     }
@@ -251,7 +266,7 @@ object SettingsInjector {
         return null
     }
 
-    // ---- RecyclerView 设置页:hook 适配器计数/建行,把入口塞成真正的最后一行 ----
+    // ---- RecyclerView 设置页:hook 适配器计数/建行,把入口塞成真正的第一行 ----
     // 不能用类型化包装适配器:模块与微信各有一份 androidx 类,强转必崩
     // (2026-12-03 真机日志 ClassCastException: pa4.g cannot be cast to Adapter)。
     // 改走全反射 hook:只认被标记的那个适配器实例,其余实例原样放行。
@@ -321,12 +336,18 @@ object SettingsInjector {
                     val self = param.thisObject ?: return
                     if (!wrappedRvAdapters.contains(self)) return
                     when (param.method.name) {
+                        // 入口占第 0 位(设置页最上面,个人资料之上):其余位置
+                        // 一律 -1 还给原适配器,数据才不会整体错位。
                         "getItemViewType" -> {
                             val pos = param.args[0] as Int
-                            val hookedCount =
-                                XposedHelpers.callMethod(self, "getItemCount") as Int
-                            diagFire("getItemViewType", "pos=$pos count=$hookedCount")
-                            if (pos == hookedCount - 1) param.result = ENTRY_VIEW_TYPE
+                            diagFire("getItemViewType", "pos=$pos")
+                            if (pos == 0) param.result = ENTRY_VIEW_TYPE
+                            else param.args[0] = pos - 1
+                        }
+                        "getItemId" -> {
+                            val pos = param.args[0] as Int
+                            if (pos == 0) param.result = -0x5A5A21L
+                            else param.args[0] = pos - 1
                         }
                         "onCreateViewHolder" -> {
                             diagFire("onCreateViewHolder", "type=${param.args[1]}")
@@ -337,10 +358,9 @@ object SettingsInjector {
                         }
                         "onBindViewHolder" -> {
                             val pos = param.args[1] as Int
-                            val hookedCount =
-                                XposedHelpers.callMethod(self, "getItemCount") as Int
-                            diagFire("onBindViewHolder", "pos=$pos count=$hookedCount")
-                            if (pos == hookedCount - 1) param.result = null
+                            diagFire("onBindViewHolder", "pos=$pos")
+                            if (pos == 0) param.result = null
+                            else param.args[1] = pos - 1
                         }
                     }
                 }
@@ -361,7 +381,7 @@ object SettingsInjector {
         // hookAllMethods 只挂本类声明的方法;微信的适配器常把 getItemCount 等
         // 放在基类里,本类挂不到就是静默 0 个(v28 真机就是这么哑火的)。
         // 沿继承链往上找声明类再挂,命中数打进日志,不再靠猜。
-        for (name in listOf("getItemCount", "getItemViewType", "onCreateViewHolder", "onBindViewHolder")) {
+        for (name in listOf("getItemCount", "getItemViewType", "getItemId", "onCreateViewHolder", "onBindViewHolder")) {
             var hooked = 0
             var cls: Class<*>? = adapterClass
             while (cls != null && hooked == 0) {
@@ -395,7 +415,8 @@ object SettingsInjector {
     private fun buildFakeHolderInner(param: XC_MethodHook.MethodHookParam): Any? {
         val self = param.thisObject ?: return null
         val parent = param.args[0] as ViewGroup
-        val normalType = XposedHelpers.callMethod(self, "getItemViewType", 0) as Int
+        // 入口占了第 0 位,借类型要问第 1 位(经钩子 -1 后即原第 0 行的类型)
+        val normalType = XposedHelpers.callMethod(self, "getItemViewType", 1) as Int
         val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
         if (holder == null) {
             Logger.w("SettingsInjector: 假行 holder 借建失败(原适配器返回 null)")
