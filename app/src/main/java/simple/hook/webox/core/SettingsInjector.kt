@@ -261,6 +261,15 @@ object SettingsInjector {
     private val wrappedRvAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
+    /** 已见过真实数据的适配器:数据没到(raw=0)时不 +1,否则入口行会
+     * 顶掉第 0 行的位置,借 holder 时借到入口类型自己,无限递归爆栈
+     * (v29 真机 StackOverflow 实锤)。 */
+    private val armedRvAdapters: MutableSet<Any> =
+        java.util.Collections.newSetFromMap(java.util.WeakHashMap())
+
+    /** 借建 holder 期间的重入闸:闸内 onCreateViewHolder 一律放行原实现。 */
+    private val buildingFakeHolder = ThreadLocal<Boolean>()
+
     @Volatile
     private var rvHookedClass: Class<*>? = null
 
@@ -321,7 +330,8 @@ object SettingsInjector {
                         }
                         "onCreateViewHolder" -> {
                             diagFire("onCreateViewHolder", "type=${param.args[1]}")
-                            if (param.args[1] as Int == ENTRY_VIEW_TYPE) {
+                            if (param.args[1] as Int == ENTRY_VIEW_TYPE &&
+                                buildingFakeHolder.get() != true) {
                                 param.result = buildFakeHolder(param)
                             }
                         }
@@ -340,8 +350,10 @@ object SettingsInjector {
                     val self = param.thisObject ?: return
                     if (!wrappedRvAdapters.contains(self)) return
                     if (param.method.name == "getItemCount") {
-                        diagFire("getItemCount", "raw=${param.result}")
-                        param.result = (param.result as Int) + 1
+                        val raw = param.result as Int
+                        diagFire("getItemCount", "raw=$raw")
+                        if (raw > 0) armedRvAdapters.add(self)
+                        if (armedRvAdapters.contains(self)) param.result = raw + 1
                     }
                 }
             }
@@ -372,6 +384,15 @@ object SettingsInjector {
      * 再把它的 itemView 换成我们的入口行(绑定被跳过,原行子视图引用用不上)。
      */
     private fun buildFakeHolder(param: XC_MethodHook.MethodHookParam): Any? {
+        buildingFakeHolder.set(true)
+        try {
+            return buildFakeHolderInner(param)
+        } finally {
+            buildingFakeHolder.set(false)
+        }
+    }
+
+    private fun buildFakeHolderInner(param: XC_MethodHook.MethodHookParam): Any? {
         val self = param.thisObject ?: return null
         val parent = param.args[0] as ViewGroup
         val normalType = XposedHelpers.callMethod(self, "getItemViewType", 0) as Int
