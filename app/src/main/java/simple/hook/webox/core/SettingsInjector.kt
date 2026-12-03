@@ -30,6 +30,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.AbsListView
 import android.widget.FrameLayout
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.ScrollView
@@ -169,6 +170,10 @@ object SettingsInjector {
                 Logger.i("SettingsInjector: 入口行已拼入设置列表(footer)")
                 return
             }
+            // 8.0.80 设置页是 RecyclerView(无 ListView):给它的适配器包一层,
+            // 入口作为真正的最后一行拼进去,跟列表一起滚,而不是粘在底部。
+            val rv = findRecyclerView(content)
+            if (rv != null && wrapRecyclerEntry(activity, rv)) return
             val night = isNightMode(activity)
             val bar = LinearLayout(activity).apply {
                 tag = ENTRY_TAG
@@ -224,6 +229,41 @@ object SettingsInjector {
             }
         }
         return null
+    }
+
+    /** 按类名/父类名找 RecyclerView(不直接引用类,免得跟微信自带的那份撞类)。 */
+    private fun findRecyclerView(root: View): View? {
+        var cls: Class<*>? = root.javaClass
+        while (cls != null) {
+            if (cls.name == "androidx.recyclerview.widget.RecyclerView") return root
+            cls = cls.superclass
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                findRecyclerView(root.getChildAt(i))?.let { return it }
+            }
+        }
+        return null
+    }
+
+    /** 把设置页 RecyclerView 的适配器换成 SettingsEntryAdapter 包装层。已包装则跳过。 */
+    private fun wrapRecyclerEntry(activity: Activity, rv: View): Boolean {
+        return runCatching {
+            val getAdapter = rv.javaClass.getMethod("getAdapter")
+            val current = getAdapter.invoke(rv) ?: return false
+            if (current.javaClass.name == SettingsEntryAdapter::class.java.name) return true
+            @Suppress("UNCHECKED_CAST")
+            val delegate = current as RecyclerView.Adapter<RecyclerView.ViewHolder>
+            val wrapper = SettingsEntryAdapter(delegate) { buildEntryRow(activity) }
+            rv.javaClass.getMethod("setAdapter",
+                androidx.recyclerview.widget.RecyclerView.Adapter::class.java)
+                .invoke(rv, wrapper)
+            Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 包装 ${delegate.javaClass.name})")
+            true
+        }.getOrElse {
+            Logger.w("SettingsInjector: RecyclerView 入口挂入失败: $it")
+            false
+        }
     }
 
     /** 诊断用:粗数页面里各有几个 ListView / RecyclerView,日志里看结构。 */
