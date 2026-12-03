@@ -159,9 +159,18 @@ object SettingsInjector {
     private fun injectSettingsEntry(activity: Activity) {
         runCatching {
             val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
-            if (content.findViewWithTag<View>(ENTRY_TAG) != null) return
+            // RecyclerView 路线优先:先前版本先查 tag,兜底条一旦先挂上,
+            // 第二次调用就被 tag 挡住,永远轮不到 RV 路线。
+            val rvFirst = findRecyclerView(content)
+            if (rvFirst != null && wrapRecyclerEntry(activity, rvFirst)) {
+                content.findViewWithTag<View>(ENTRY_TAG)?.let { v ->
+                    if (v.parent == content) content.removeView(v)
+                }
+                return
+            }
             val list = findListView(content)
             if (list != null) {
+                if (list.findViewWithTag<View>(ENTRY_TAG) != null) return
                 val row = buildEntryRow(activity)
                 row.layoutParams = AbsListView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(activity, 56))
@@ -169,10 +178,7 @@ object SettingsInjector {
                 Logger.i("SettingsInjector: 入口行已拼入设置列表(footer)")
                 return
             }
-            // 8.0.80 设置页是 RecyclerView(无 ListView):给它的适配器包一层,
-            // 入口作为真正的最后一行拼进去,跟列表一起滚,而不是粘在底部。
-            val rv = findRecyclerView(content)
-            if (rv != null && wrapRecyclerEntry(activity, rv)) return
+            if (content.findViewWithTag<View>(ENTRY_TAG) != null) return
             val night = isNightMode(activity)
             val bar = LinearLayout(activity).apply {
                 tag = ENTRY_TAG
@@ -268,10 +274,33 @@ object SettingsInjector {
         }.getOrNull() ?: return false
         settingsActivityRef = java.lang.ref.WeakReference(activity)
         if (!wrappedRvAdapters.add(adapter)) return true
+        // 诊断:把设置页整棵视图树和适配器继承链打出来,别再靠猜结构。
+        runCatching {
+            val chain = StringBuilder()
+            var cc: Class<*>? = adapter.javaClass
+            while (cc != null && chain.length < 300) {
+                if (chain.isNotEmpty()) chain.append(" <- ")
+                chain.append(cc.name)
+                cc = cc.superclass
+            }
+            Logger.i("SettingsInjector: 适配器继承链 $chain")
+            val tree = StringBuilder()
+            val root = activity.findViewById<ViewGroup>(android.R.id.content)
+            if (root != null) dumpViewTree(root, 0, tree, intArrayOf(0))
+            Logger.i("SettingsInjector: 设置页视图树\n$tree")
+        }
         installRvAdapterHooks(adapter.javaClass)
         runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
         Logger.i("SettingsInjector: 入口行已挂入设置列表(RecyclerView 钩子 ${adapter.javaClass.name})")
         return true
+    }
+
+    /** 诊断:每个钩子名在被标记实例上首次命中时打一行,之后闭嘴。 */
+    private val diagFired: MutableSet<String> =
+        java.util.Collections.synchronizedSet(HashSet())
+
+    private fun diagFire(name: String, detail: String) {
+        if (diagFired.add(name)) Logger.i("SettingsInjector: 钩子命中 $name $detail")
     }
 
     private fun installRvAdapterHooks(adapterClass: Class<*>) {
@@ -287,9 +316,11 @@ object SettingsInjector {
                             val pos = param.args[0] as Int
                             val hookedCount =
                                 XposedHelpers.callMethod(self, "getItemCount") as Int
+                            diagFire("getItemViewType", "pos=$pos count=$hookedCount")
                             if (pos == hookedCount - 1) param.result = ENTRY_VIEW_TYPE
                         }
                         "onCreateViewHolder" -> {
+                            diagFire("onCreateViewHolder", "type=${param.args[1]}")
                             if (param.args[1] as Int == ENTRY_VIEW_TYPE) {
                                 param.result = buildFakeHolder(param)
                             }
@@ -298,6 +329,7 @@ object SettingsInjector {
                             val pos = param.args[1] as Int
                             val hookedCount =
                                 XposedHelpers.callMethod(self, "getItemCount") as Int
+                            diagFire("onBindViewHolder", "pos=$pos count=$hookedCount")
                             if (pos == hookedCount - 1) param.result = null
                         }
                     }
@@ -308,14 +340,30 @@ object SettingsInjector {
                     val self = param.thisObject ?: return
                     if (!wrappedRvAdapters.contains(self)) return
                     if (param.method.name == "getItemCount") {
+                        diagFire("getItemCount", "raw=${param.result}")
                         param.result = (param.result as Int) + 1
                     }
                 }
             }
         }
+        // hookAllMethods 只挂本类声明的方法;微信的适配器常把 getItemCount 等
+        // 放在基类里,本类挂不到就是静默 0 个(v28 真机就是这么哑火的)。
+        // 沿继承链往上找声明类再挂,命中数打进日志,不再靠猜。
         for (name in listOf("getItemCount", "getItemViewType", "onCreateViewHolder", "onBindViewHolder")) {
-            runCatching { XposedBridge.hookAllMethods(adapterClass, name, cb) }
-                .onFailure { Logger.w("SettingsInjector: 适配器钩子 $name 失败: $it") }
+            var hooked = 0
+            var cls: Class<*>? = adapterClass
+            while (cls != null && hooked == 0) {
+                val c: Class<*> = cls
+                hooked = runCatching { XposedBridge.hookAllMethods(c, name, cb).size }
+                    .getOrDefault(0)
+                if (hooked > 0) {
+                    Logger.i("SettingsInjector: 钩子 $name 挂在 ${c.name} x$hooked")
+                }
+                cls = c.superclass
+            }
+            if (hooked == 0) {
+                Logger.w("SettingsInjector: 钩子 $name 在 ${adapterClass.name} 继承链上没找到声明")
+            }
         }
     }
 
@@ -328,8 +376,15 @@ object SettingsInjector {
         val parent = param.args[0] as ViewGroup
         val normalType = XposedHelpers.callMethod(self, "getItemViewType", 0) as Int
         val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
-            ?: return null
-        val ctx = settingsActivityRef?.get() ?: (parent.context as? Activity) ?: return null
+        if (holder == null) {
+            Logger.w("SettingsInjector: 假行 holder 借建失败(原适配器返回 null)")
+            return null
+        }
+        val ctx = settingsActivityRef?.get() ?: (parent.context as? Activity)
+        if (ctx == null) {
+            Logger.w("SettingsInjector: 假行 holder 没拿到 Activity 上下文")
+            return null
+        }
         val row = buildEntryRow(ctx)
         row.layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 56))
@@ -340,10 +395,27 @@ object SettingsInjector {
             field = runCatching { c.getDeclaredField("itemView") }.getOrNull()
             if (field == null) cls = c.superclass
         }
-        val f = field ?: return null
+        val f = field
+        if (f == null) {
+            Logger.w("SettingsInjector: 假行 holder 在 ${holder.javaClass.name} 继承链上没找到 itemView 字段")
+            return null
+        }
         f.isAccessible = true
         f.set(holder, row)
+        diagFire("buildFakeHolder", "ok holder=${holder.javaClass.name}")
         return holder
+    }
+
+    /** 诊断:递归打视图树(类名+子数,限深 6、限 220 个节点)。 */
+    private fun dumpViewTree(v: View, depth: Int, sb: StringBuilder, counter: IntArray) {
+        if (counter[0]++ > 220 || depth > 6) return
+        repeat(depth) { sb.append("  ") }
+        sb.append(v.javaClass.name)
+        if (v is ViewGroup) sb.append(" [").append(v.childCount).append("]")
+        sb.append("\n")
+        if (v is ViewGroup) {
+            for (i in 0 until v.childCount) dumpViewTree(v.getChildAt(i), depth + 1, sb, counter)
+        }
     }
 
     /** 诊断用:粗数页面里各有几个 ListView / RecyclerView,日志里看结构。 */
