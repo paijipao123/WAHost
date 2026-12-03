@@ -357,7 +357,7 @@ object SettingsInjector {
         if (!dataModeActive) {
             // 尾插模式:计数 +1 靠整表刷新生效(v30 已验证)
             runCatching { adapter.javaClass.getMethod("notifyDataSetChanged").invoke(adapter) }
-        } else if (!wasActive && rv.childCount > 0) {
+        } else if (!wasActive && (rv as? ViewGroup)?.childCount ?: 0 > 0) {
             // 占位项刚插进已画出的页面:整表刷新一次让它显形
             notifySettingsChanged(adapter)
         }
