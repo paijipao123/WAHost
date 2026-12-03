@@ -29,7 +29,10 @@ import java.util.concurrent.TimeUnit
  *    ContentValues 常不带主键,键从 where/whereArgs 里解
  *    (snsId/commentSvrID),解不出键就跳过。execSQL 形式的
  *    INSERT 拿不到 ContentValues,不硬凑:只打一条日志(每表
- *    一次),其余路径不受影响。
+ *    一次),其余路径不受影响。另有启动回填(backfillOnce):首
+ *    次启动 30 秒后 + 每次 SnsInfo 写事件时,把 SnsInfo 现有行
+ *    一次性收进缓存(装模块前已刷过的老帖也进缓存),成功一次
+ *    即止;只补缓存里没有的 id,不发 onSnsNewPost。
  * 2. 删除感知(第十一批路线不变):动态是真 DELETE(旧 WeChatKit
  *    按 8.0.71 dex 核实),评论有存储层硬删(最终落到 WCDB
  *    delete 或 SnsSqliteDB 的 execSQL DELETE)与 commentflag
@@ -116,6 +119,8 @@ object WeChatSnsGuard {
     private val hooked = java.util.concurrent.atomic.AtomicBoolean(false)
     private val snsInsertSqlLogged = java.util.concurrent.atomic.AtomicBoolean(false)
     private val commentInsertSqlLogged = java.util.concurrent.atomic.AtomicBoolean(false)
+    /** 启动回填只做一次(成功即置位;库连接未捕获时留待下次写事件再试)。 */
+    private val backfillDone = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /** 待处理删除(before 抓快照存这里,after 打标记+分发;同 DbCapture 的 chatroom 前后配对)。 */
     private class Pending(val table: String, val rows: List<LinkedHashMap<String, Any?>>)
@@ -252,6 +257,11 @@ object WeChatSnsGuard {
                     "已加载 sns=${state.first} comments=${state.second} enabled=${state.third}"
             )
         }.onFailure { diagW("hook 缓存预加载异常: ${DbCapture.describe(it)}") }
+        // 启动回填首次尝试(30 秒后,等微信把 SnsMicroMsg.db 的连接建好;
+        // 没成也不急,之后每次 SnsInfo 写事件都会再试,直到成功一次)
+        runCatching {
+            flushExecutor.schedule({ maybeBackfill() }, 30, TimeUnit.SECONDS)
+        }.onFailure { Logger.w("WeChatSnsGuard: 回填首试调度失败: $it") }
     }
 
     /**
@@ -936,6 +946,8 @@ object WeChatSnsGuard {
             reconcileRunning.set(false)
             Logger.w("WeChatSnsGuard: 对账调度失败: ${DbCapture.describe(it)}")
         }
+        // 同一趟顺带试回填(没成功过才排队,库连接未捕获时留待下次)
+        maybeBackfill()
     }
 
     /** 一次对账:拉 live 全表 → reconcilePlan 判定 → 锁内落标记 → 锁外分发 onSnsDelete。 */
@@ -1012,6 +1024,75 @@ object WeChatSnsGuard {
             if (!markRecent(key)) continue
             dispatchDeleteCallback(TBL_SNS, rec, key)
         }
+    }
+
+    /**
+     * 启动回填:把微信本地 SnsInfo 里已有的帖子一次性收进缓存。
+     * 只补"钩子没见过写入"的老帖——装模块之前刷过的朋友圈都在
+     * 库里躺着,光靠写事件永远等不到它们;回填后删了也能标出来。
+     * 触发点:hook 后 30 秒首次尝试 + 每次 SnsInfo 写事件后重试,
+     * 直到成功一次为止。只读不写微信的库,走 upsertFromRow 的
+     * 既有转换(不发 onSnsNewPost),已在缓存里的行直接跳过。
+     */
+    private fun maybeBackfill() {
+        if (backfillDone.get() || !isArchiveEnabled()) return
+        runCatching {
+            flushExecutor.execute {
+                try {
+                    backfillOnce()
+                } catch (t: Throwable) {
+                    Logger.w("WeChatSnsGuard: 回填异常: ${DbCapture.describe(t)}")
+                }
+            }
+        }.onFailure {
+            Logger.w("WeChatSnsGuard: 回填调度失败: ${DbCapture.describe(it)}")
+        }
+    }
+
+    private fun backfillOnce() {
+        if (backfillDone.get()) return
+        val db = DbCapture.snsDb() ?: return
+        val cachedIds = synchronized(cacheLock) {
+            ensureLoadedLocked()
+            snsRecords.mapTo(HashSet()) { it.optLong("snsId") }
+        }
+        var seen = 0
+        var added = 0
+        runCatching {
+            DbCapture.queryOn(
+                db, "SELECT * FROM SnsInfo ORDER BY createTime DESC LIMIT $MAX_CACHE_SNS",
+                emptyArray()
+            ).use { c ->
+                val cols = c.columnCount
+                while (c.moveToNext()) {
+                    val row = LinkedHashMap<String, Any?>()
+                    for (i in 0 until cols) {
+                        val name = runCatching { c.getColumnName(i) }.getOrNull() ?: "col$i"
+                        row[name] = runCatching {
+                            when (c.getType(i)) {
+                                Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                                Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+                                Cursor.FIELD_TYPE_BLOB -> c.getBlob(i)
+                                Cursor.FIELD_TYPE_NULL -> null
+                                else -> c.getString(i)
+                            }
+                        }.getOrNull()
+                    }
+                    seen++
+                    val id = numOf(row, "snsId")
+                    if (id == 0L || cachedIds.contains(id)) continue
+                    upsertFromRow(TBL_SNS, row)
+                    cachedIds.add(id)
+                    added++
+                }
+            }
+        }.onFailure {
+            diagW("回填查询 SnsInfo 失败,下次写事件再试: ${DbCapture.describe(it)}")
+            return
+        }
+        backfillDone.set(true)
+        val total = synchronized(cacheLock) { snsRecords.size }
+        diag("回填完成: live 表扫到 $seen 行, 新增 $added 条, 缓存现共 $total 条")
     }
 
     /** 删除落点:缓存里有对应条目就用删除瞬间快照刷新并打标记,没有就以 deleted 状态插入。 */
