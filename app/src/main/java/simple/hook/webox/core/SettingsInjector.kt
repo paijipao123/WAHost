@@ -273,6 +273,9 @@ object SettingsInjector {
 
     private const val ENTRY_VIEW_TYPE = 0x5A5A21
 
+    /** 入口在数据列表里的位置:第 0 项是搜索框,入口紧贴它下面(用户定的)。 */
+    private const val ENTRY_POS = 1
+
     private val wrappedRvAdapters: MutableSet<Any> =
         java.util.Collections.newSetFromMap(java.util.WeakHashMap())
 
@@ -359,7 +362,7 @@ object SettingsInjector {
     }
 
     /**
-     * 数据模式插入占位项后,用 notifyItemInserted(0) 而不是整表刷新:
+     * 数据模式插入占位项后,用 notifyItemInserted(ENTRY_POS) 而不是整表刷新:
      * 已绑好的行内容不动、位置整体 +1,异步绑定的适配器也不会把新旧
      * 数据快照混着绑(v34 首次点开时头几行丢失、尾行重复就是整表刷新
      * 撞上异步绑定)。投递到 RV 的消息队列,避开布局计算中调用 notify。
@@ -377,7 +380,7 @@ object SettingsInjector {
                     }.getOrNull()
                     if (m != null) {
                         m.isAccessible = true
-                        m.invoke(adapter, 0)
+                        m.invoke(adapter, ENTRY_POS)
                         done = true
                     }
                     cls = c.superclass
@@ -487,7 +490,7 @@ object SettingsInjector {
                             if (dataModeAdapters.contains(self)) {
                                 // 数据模式:第 0 位是占位项,给它入口类型;
                                 // 其余位置原样放行——数据本身已对齐,不改参数。
-                                if (pos == 0) param.result = ENTRY_VIEW_TYPE
+                                if (pos == ENTRY_POS) param.result = ENTRY_VIEW_TYPE
                             } else {
                                 val hookedCount =
                                     XposedHelpers.callMethod(self, "getItemCount") as Int
@@ -497,7 +500,7 @@ object SettingsInjector {
                         }
                         "getItemId" -> {
                             if (dataModeAdapters.contains(self) &&
-                                (param.args[0] as Int) == 0) {
+                                (param.args[0] as Int) == ENTRY_POS) {
                                 param.result = -0x5A5A21L
                             }
                         }
@@ -511,7 +514,7 @@ object SettingsInjector {
                         "onBindViewHolder" -> {
                             val pos = param.args[1] as Int
                             if (dataModeAdapters.contains(self)) {
-                                if (pos == 0) param.result = null
+                                if (pos == ENTRY_POS) param.result = null
                             } else {
                                 val hookedCount =
                                     XposedHelpers.callMethod(self, "getItemCount") as Int
@@ -642,7 +645,7 @@ object SettingsInjector {
             return false
         }
         @Suppress("UNCHECKED_CAST")
-        (data as MutableList<Any?>).add(0, dummy)
+        (data as MutableList<Any?>).add(ENTRY_POS, dummy)
         dataModeAdapters.add(adapter)
         expectedDataSizes[adapter] = data.size
         Logger.i("SettingsInjector: 数据模式占位项已插入 size=${data.size}")
@@ -662,7 +665,7 @@ object SettingsInjector {
             data.size == expected - 1 && data.isNotEmpty() -> {
                 val dummy = cloneItem(data[0]!!) ?: return
                 @Suppress("UNCHECKED_CAST")
-                (data as MutableList<Any?>).add(0, dummy)
+                (data as MutableList<Any?>).add(ENTRY_POS, dummy)
                 Logger.i("SettingsInjector: 数据模式占位项已补插 size=${data.size}")
                 notifyEntryInserted(adapter)
             }
@@ -688,7 +691,7 @@ object SettingsInjector {
         val self = param.thisObject ?: return null
         val parent = param.args[0] as ViewGroup
         // 数据模式下第 0 位的类型已被我们劫持成入口类型,借类型要问第 1 位
-        val borrowPos = if (dataModeAdapters.contains(self)) 1 else 0
+        val borrowPos = 0
         val normalType = XposedHelpers.callMethod(self, "getItemViewType", borrowPos) as Int
         val holder = XposedHelpers.callMethod(self, "onCreateViewHolder", parent, normalType)
         if (holder == null) {
