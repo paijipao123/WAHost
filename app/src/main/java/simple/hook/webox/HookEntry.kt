@@ -244,6 +244,11 @@ class HookEntry : IXposedHookLoadPackage, IXposedHookZygoteInit {
         runCatching { ModernSettingsEntry.install(realLoader, resolver) }
             .onFailure { Logger.e("HookEntry: 现代设置入口安装失败", it) }
 
+        // DuoDock P0 一次性诊断探针(临时文件 core/WeChatDockProbe.kt,
+        // 真机验证完即删):只记日志不改任何微信行为,跑一次自关。
+        runCatching { WeChatDockProbe.install(realLoader, resolver) }
+            .onFailure { Logger.e("HookEntry: DuoDock 探针安装失败", it) }
+
         // 加载插件:模块被 LSPosed 加载即全开,不设总开关门控(用户拍板:
         // 不想用的人会在 LSPosed 里停用模块,不会跑来点关闭)。
         PluginHost.init(realLoader, resolver)

@@ -24,14 +24,17 @@ import java.util.zip.ZipFile
  *   8.0.65–8.0.78(见 WeKit AGENTS.md「Desktop DexKit Validation」),8.0.79/8.0.80
  *   超出其验证范围,本项目的 8.0.80 定位属按其最新实现外推,未经真机验证;
  * - 用宿主 APK 的 sourceDir 建桥(只用 classLoader 建桥会漏扫主 APK dex);
- * - 解析结果按「宿主 versionName+versionCode + 查询签名」缓存到宿主自己的
- *   SharedPreferences,下次启动直接命中缓存,不再全量扫描(同 WeKit 的
- *   method-hash 缓存理念,简化为字符串键);宿主升级后缓存自动失效、重新全量定位。
+ * - 解析结果全部经 [DexCache] 缓存到宿主自己的 SharedPreferences:键是
+ *   「查询种类 + 定位签名」(签名含该查询的全部参数,参数一变自动失效),
+ *   全局再有一道宿主指纹门(versionName+versionCode+APK 路径/大小/mtime+
+ *   lastUpdateTime),宿主升级或同版本换包后整表失效、重新全量定位——
+ *   即 WeKit DexCacheManager 的版本门 + method-hash 模型在 WeBox 的等价
+ *   实现,细节见 DexCache 类注释。命中缓存时类名直接返回、方法/构造器
+ *   反射重建、MethodData/ClassData 按描述符经 bridge 重取,不再全量扫描。
  */
 class DexResolver private constructor(private val bridge: DexKitBridge) {
 
     companion object {
-        private const val CACHE_PREFS = "webox_dex_cache"
         private val nativeLoaded = AtomicBoolean(false)
 
         /** 加载 libdexkit.so:先试系统路径,失败则从模块 APK 提取到宿主 cacheDir。 */
@@ -262,30 +265,13 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
             }
         }
 
-        // ---- 结果缓存(宿主 prefs) ----
+        // ---- 结果缓存:统一走 DexCache(宿主指纹门 + 定位签名键) ----
 
-        private fun cacheKey(kind: String, signature: String): String {
-            // 按宿主版本隔离缓存:versionName(如 8.0.80)+ versionCode 双键,
-            // 同一 versionCode 的灰度包若改了代码也不会误用旧定位结果。
-            val ver = runCatching {
-                val app = hostApp()
-                val pi = app?.packageManager?.getPackageInfo("com.tencent.mm", 0)
-                "${pi?.versionName ?: "?"}#${pi?.versionCode ?: 0}"
-            }.getOrNull() ?: "?"
-            return "$kind:$ver:$signature"
-        }
+        fun cacheGet(kind: String, signature: String): String? =
+            DexCache.get(kind, signature)
 
-        fun cacheGet(kind: String, signature: String): String? = runCatching {
-            hostApp()?.getSharedPreferences(CACHE_PREFS, android.content.Context.MODE_PRIVATE)
-                ?.getString(cacheKey(kind, signature), null)
-        }.getOrNull()
-
-        fun cachePut(kind: String, signature: String, value: String) {
-            runCatching {
-                hostApp()?.getSharedPreferences(CACHE_PREFS, android.content.Context.MODE_PRIVATE)
-                    ?.edit()?.putString(cacheKey(kind, signature), value)?.apply()
-            }
-        }
+        fun cachePut(kind: String, signature: String, value: String) =
+            DexCache.put(kind, signature, value)
     }
 
     fun close() {
@@ -310,7 +296,10 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         methodEqStrings: Set<String>? = null,
         methodParamCount: Int? = null
     ): List<String> {
-        val signature = "cls2|" + strings.sorted().joinToString(",") + "|" +
+        // 签名含全部查询参数(含包范围):任一参数不同就是另一条定位,
+        // 不能共用缓存条目(旧版签名漏了 onlyPackages,有串扰风险)。
+        val signature = "cls3|" + (onlyPackages?.joinToString(",") ?: "") + "|" +
+            strings.sorted().joinToString(",") + "|" +
             (eqStrings?.sorted()?.joinToString(",") ?: "") + "|" +
             (methodStrings?.sorted()?.joinToString(",") ?: "") + "|" +
             (methodEqStrings?.sorted()?.joinToString(",") ?: "") + "|" + (methodParamCount ?: "")
@@ -459,9 +448,17 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         eqStrings: Set<String>? = null,
         usingNumbers: Set<Int>? = null
     ): List<Method> {
-        val signature = "mtd2|" + (declaredClassName ?: "*") + "|" + strings.sorted().joinToString(",") +
+        // 签名含全部 matcher 参数与反射过滤参数:旧版只含特征串,同串不同
+        // 过滤(name/paramCount/参数类型/返回类型/包范围)的两次调用会串扰
+        // 到同一条缓存(第二条会拿到第一条过滤后的首个方法),一并修正。
+        val signature = "mtd3|" + (declaredClassName ?: "*") + "|" +
+            (onlyPackages?.joinToString(",") ?: "") + "|" +
+            strings.sorted().joinToString(",") +
             "|" + (eqStrings?.sorted()?.joinToString(",") ?: "") +
-            "|" + (usingNumbers?.sorted()?.joinToString(",") ?: "")
+            "|" + (usingNumbers?.sorted()?.joinToString(",") ?: "") +
+            "|" + (name ?: "") + "|" + (paramCount ?: "") +
+            "|" + (paramTypeNames?.joinToString(",") ?: "") +
+            "|" + (returnTypeName ?: "")
         // 缓存:类名|方法名|参数类型(逗号分隔),命中后直接反射重建
         cacheGet("mtd", signature)?.let { cached ->
             val parts = cached.split("|")
@@ -510,7 +507,9 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
      * (invokes / usingFields)的结构推导场景使用 —— 引用消息发送的 compose
      * 方法分析(见 Targets 的引用发送目标组)。结构过滤在 MethodData 字段上做
      * (returnTypeName / paramTypeNames / modifiers),与 findMethods 的口径一致。
-     * 这类查询只在 resolveAll 里跑一次,不走结果缓存。
+     * 走结果缓存:存 MethodData.descriptor 列表,命中后经
+     * bridge.getMethodData(描述符) 逐条重取(索引查询,非全量扫描);
+     * 任一条重取失败整条作废、回退扫描。
      */
     fun findMethodDataList(
         strings: Set<String> = emptySet(),
@@ -520,6 +519,23 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         usingNumbers: Set<Int>? = null,
         returnTypeName: String? = null
     ): List<MethodData> {
+        val signature = "mdata1|" + (declaredClassName ?: "*") + "|" +
+            (onlyPackages?.joinToString(",") ?: "") + "|" +
+            strings.sorted().joinToString(",") +
+            "|" + (eqStrings?.sorted()?.joinToString(",") ?: "") +
+            "|" + (usingNumbers?.sorted()?.joinToString(",") ?: "") +
+            "|" + (returnTypeName ?: "")
+        cacheGet("mdata", signature)?.let { cached ->
+            val descriptors = cached.split("\n").filter { s -> s.isNotEmpty() }
+            if (descriptors.isNotEmpty()) {
+                val rebuilt = descriptors.map { desc ->
+                    runCatching { bridge.getMethodData(desc) }.getOrNull()
+                }
+                if (rebuilt.all { it != null }) {
+                    return rebuilt.filterNotNull()
+                }
+            }
+        }
         val found = runCatching {
             bridge.findMethod {
                 if (onlyPackages != null) searchPackages(onlyPackages)
@@ -533,9 +549,13 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }
         }.getOrElse { emptyList() }
-        return found.filter { md ->
+        val filtered = found.filter { md ->
             returnTypeName == null || md.returnTypeName == returnTypeName
         }
+        if (filtered.isNotEmpty()) {
+            cachePut("mdata", signature, filtered.joinToString("\n") { it.descriptor })
+        }
+        return filtered
     }
 
     /**
@@ -549,7 +569,24 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         eqStrings: Set<String>? = null,
         classNameEq: String? = null
     ): List<ClassData> {
-        return runCatching {
+        // 走结果缓存:存类名列表,命中后经 bridge.getClassData(类名) 逐条
+        // 重取(索引查询,非全量扫描);任一条重取失败整条作废、回退扫描。
+        val signature = "cdata1|" + (classNameEq ?: "") + "|" +
+            (onlyPackages?.joinToString(",") ?: "") + "|" +
+            strings.sorted().joinToString(",") +
+            "|" + (eqStrings?.sorted()?.joinToString(",") ?: "")
+        cacheGet("cdata", signature)?.let { cached ->
+            val names = cached.split("\n").filter { s -> s.isNotEmpty() }
+            if (names.isNotEmpty()) {
+                val rebuilt = names.map { name ->
+                    runCatching { bridge.getClassData(name) }.getOrNull()
+                }
+                if (rebuilt.all { it != null }) {
+                    return rebuilt.filterNotNull()
+                }
+            }
+        }
+        val result = runCatching {
             bridge.findClass {
                 if (onlyPackages != null) searchPackages(onlyPackages)
                 matcher {
@@ -559,6 +596,10 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }
         }.getOrElse { emptyList() }
+        if (result.isNotEmpty()) {
+            cachePut("cdata", signature, result.joinToString("\n") { it.name })
+        }
+        return result
     }
 
     /**
@@ -566,10 +607,23 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
      * 特征、没有可用特征串的目标做候选枚举 —— 如 ImportMultiVideo 在新版里
      * 特征串失配时,按 (Context, List, ?, String, int, ?, Boolean) 的构造器
      * 形态在候选里挑(见 Targets)。调用方用 MethodData 的 paramTypeNames /
-     * declaredClassName 自行过滤。这类查询不走结果缓存。
+     * declaredClassName 自行过滤。走结果缓存(同 findMethodDataList 的
+     * 描述符重取路线)。
      */
     fun findInitMethodData(paramCount: Int): List<MethodData> {
-        return runCatching {
+        val signature = "init1|$paramCount"
+        cacheGet("mdata", signature)?.let { cached ->
+            val descriptors = cached.split("\n").filter { s -> s.isNotEmpty() }
+            if (descriptors.isNotEmpty()) {
+                val rebuilt = descriptors.map { desc ->
+                    runCatching { bridge.getMethodData(desc) }.getOrNull()
+                }
+                if (rebuilt.all { it != null }) {
+                    return rebuilt.filterNotNull()
+                }
+            }
+        }
+        val result = runCatching {
             bridge.findMethod {
                 matcher {
                     name("<init>")
@@ -577,6 +631,10 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }
         }.getOrElse { emptyList() }
+        if (result.isNotEmpty()) {
+            cachePut("mdata", signature, result.joinToString("\n") { it.descriptor })
+        }
+        return result
     }
 
     /**
@@ -585,8 +643,8 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
      * (及可选的 public static 要求)。供 WeKit classPathUtil 这类只有方法
      * 形态特征、没有稳定特征串的目标使用。新 DSL 用法(MethodMatcher 的
      * paramTypes(Collection) / returnType(String) / modifiers(int))已用
-     * javap 对真 DexKit 2.2.0 AAR 的 classes.jar 核过签名。这类查询候选
-     * 可能不止一个,不走结果缓存,取第一个返回,调用方在日志里留痕。
+     * javap 对真 DexKit 2.2.0 AAR 的 classes.jar 核过签名。候选可能不止
+     * 一个,取第一个返回,调用方在日志里留痕;结果(单个类名)走结果缓存。
      */
     fun findClassNameByMethodShape(
         onlyPackages: List<String>,
@@ -594,7 +652,10 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         returnTypeName: String,
         staticRequired: Boolean = false
     ): String? {
-        return runCatching {
+        val signature = "clss1|" + onlyPackages.joinToString(",") + "|" +
+            paramTypeNames.joinToString(",") + "|" + returnTypeName + "|" + staticRequired
+        cacheGet("cls", signature)?.let { return it }
+        val result = runCatching {
             bridge.findClass {
                 searchPackages(onlyPackages)
                 matcher {
@@ -610,6 +671,8 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }.firstOrNull()?.name
         }.getOrNull()
+        if (result != null) cachePut("cls", signature, result)
+        return result
     }
 
     /**
@@ -617,13 +680,35 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
      * 「只有签名、没有稳定字符串锚点」的目标使用 —— WeKit 的 dexMethod 匹配器
      * 也只有 paramTypes 一项。DexKit 2.2.0 的 MethodMatcher.paramTypes(
      * Collection<String>) 已用 javap 对真 AAR 核过签名。命中可能不止一个,
-     * 调用方按静态/声明类等结构条件再挑;不走结果缓存。
+     * 调用方按静态/声明类等结构条件再挑。走结果缓存:存过滤后的方法表
+     * (声明类|方法名|参数类型,同 findMethods 的值格式),命中后逐条反射
+     * 重建,条数对不上整条作废、回退扫描。
      */
     fun findMethodsByParamTypes(
         classLoader: ClassLoader,
         paramTypeNames: List<String>,
         returnTypeName: String? = null
     ): List<Method> {
+        val signature = "mtdp1|" + paramTypeNames.joinToString(",") +
+            "|" + (returnTypeName ?: "")
+        cacheGet("mtd", signature)?.let { cached ->
+            val lines = cached.split("\n").filter { s -> s.isNotEmpty() }
+            if (lines.isNotEmpty()) {
+                val rebuilt = lines.map { line ->
+                    val parts = line.split("|")
+                    if (parts.size < 3) null else runCatching {
+                        val cls = classLoader.loadClass(parts[0])
+                        cls.declaredMethods.firstOrNull {
+                            it.name == parts[1] &&
+                                it.parameterTypes.joinToString(",") { t -> t.name } == parts[2]
+                        }
+                    }.getOrNull()
+                }
+                if (rebuilt.all { it != null }) {
+                    return rebuilt.filterNotNull().onEach { it.isAccessible = true }
+                }
+            }
+        }
         val found = runCatching {
             bridge.findMethod {
                 matcher {
@@ -631,12 +716,27 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }.mapNotNull { md -> runCatching { md.getMethodInstance(classLoader) }.getOrNull() }
         }.getOrElse { emptyList() }
-        return found.filter { m ->
+        val filtered = found.filter { m ->
             returnTypeName == null || m.returnType.name == returnTypeName
-        }.onEach { it.isAccessible = true }
+        }
+        if (filtered.isNotEmpty()) {
+            cachePut(
+                "mtd", signature,
+                filtered.joinToString("\n") { m ->
+                    m.declaringClass.name + "|" + m.name + "|" +
+                        m.parameterTypes.joinToString(",") { it.name }
+                }
+            )
+        }
+        return filtered.onEach { it.isAccessible = true }
     }
 
-    /** 按特征字符串找构造器并实例化,再用反射过滤参数签名。 */
+    /**
+     * 按特征字符串找构造器并实例化,再用反射过滤参数签名。
+     * 走结果缓存:存过滤后的构造器表(声明类|参数类型),命中后按参数
+     * 类型在声明类里逐条反射重建(同类构造器靠参数类型唯一区分);
+     * 一条都重建不出来才回退扫描。
+     */
     fun findConstructors(
         classLoader: ClassLoader,
         declaredClassName: String,
@@ -645,6 +745,26 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
         paramTypeNames: List<String>? = null,
         eqStrings: Set<String>? = null
     ): List<Constructor<*>> {
+        val signature = "ctor1|" + declaredClassName + "|" +
+            strings.sorted().joinToString(",") +
+            "|" + (eqStrings?.sorted()?.joinToString(",") ?: "") +
+            "|" + (paramCount ?: "") +
+            "|" + (paramTypeNames?.joinToString(",") ?: "")
+        cacheGet("ctor", signature)?.let { cached ->
+            val lines = cached.split("\n").filter { s -> s.isNotEmpty() }
+            val rebuilt = lines.mapNotNull { line ->
+                val parts = line.split("|")
+                if (parts.size < 2) null else runCatching {
+                    val cls = classLoader.loadClass(parts[0])
+                    cls.declaredConstructors.firstOrNull {
+                        it.parameterTypes.joinToString(",") { t -> t.name } == parts[1]
+                    }
+                }.getOrNull()
+            }
+            if (rebuilt.isNotEmpty()) {
+                return rebuilt.onEach { it.isAccessible = true }
+            }
+        }
         // DexKit 2.2 没有 findConstructor:构造器就是名为 <init> 的 MethodData
         val found = runCatching {
             bridge.findMethod {
@@ -657,9 +777,19 @@ class DexResolver private constructor(private val bridge: DexKitBridge) {
                 }
             }.mapNotNull { md -> runCatching { md.getConstructorInstance(classLoader) }.getOrNull() }
         }.getOrElse { emptyList() }
-        return found.filter { c ->
+        val filtered = found.filter { c ->
             (paramCount == null || c.parameterCount == paramCount) &&
                 (paramTypeNames == null || c.parameterTypes.map { it.name } == paramTypeNames)
-        }.onEach { it.isAccessible = true }
+        }
+        if (filtered.isNotEmpty()) {
+            cachePut(
+                "ctor", signature,
+                filtered.joinToString("\n") { c ->
+                    c.declaringClass.name + "|" +
+                        c.parameterTypes.joinToString(",") { it.name }
+                }
+            )
+        }
+        return filtered.onEach { it.isAccessible = true }
     }
 }

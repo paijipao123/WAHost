@@ -563,6 +563,9 @@ object WeChatSnsGuard {
             param.result = true
             diag("存储层 delete(long) 已拦截 snsId=$snsId:本地行保留,伪造删除成功")
         }
+        // 行级墓碑探针(仅 DIAG):拦截命中后盯删后紧跟的那次整行
+        // update 到底改了哪列(见 probeRowOnIntercept)
+        if (swallowed) probeRowOnIntercept(snsId)
         storagePending.set(StoragePending(snsId, marked, swallowed))
         val rec = record
         if (rec != null) {
@@ -595,6 +598,159 @@ object WeChatSnsGuard {
             "存储层 delete(long) 原方法抛异常,撤销 deleted 标记 snsId=${sp.snsId}" +
                 "(回调已在 before 分发,无法撤回)"
         )
+    }
+
+    // ================= 行级墓碑探针(仅 DIAG,定位"行在帖不在") =================
+
+    /** 探针快照逐个打的标量列(顺序即日志顺序;snsId 单独打在行首)。 */
+    private val PROBE_SCALAR_COLS = listOf(
+        "userName", "localFlag", "sourceType", "type", "head", "subType",
+        "localPrivate", "pravited", "likeFlag", "serverExtFlag",
+        "createTime", "stringSeq"
+    )
+
+    /** 探针盯长度+头部 hex 的 BLOB 列(正文/属性/帖子缓冲,墓碑可能重写其一)。 */
+    private val PROBE_BLOB_COLS = listOf("content", "attrBuf", "postBuf")
+
+    /**
+     * 墓碑探针入口:存储层 delete(long) 拦截命中时调用(仅 DIAG)。
+     * 真机实证(LSPosed_50/51,8.0.80):拦截保住行后约 50ms,同线程
+     * 有一次 updateWithOnConflict(where=snsId=?,全列回写),重进
+     * 朋友圈帖子仍不显示——疑似那次 update 把某列改成墓碑态被
+     * 时间线查询过滤。故拦截当场查一次整行打「拦截时」快照,再
+     * 延迟 1.5 秒(盖住那次 update)查第二次并逐列 diff。只读不
+     * 写,不改拦截行为;查询失败只打日志。
+     */
+    private fun probeRowOnIntercept(snsId: Long) {
+        if (!DIAG) return
+        val before = probeReadRow(snsId)
+        probeFormatRow("拦截时", snsId, before)
+        runCatching {
+            flushExecutor.schedule({
+                runCatching {
+                    val after = probeReadRow(snsId)
+                    probeFormatRow("拦截后1.5s", snsId, after)
+                    probeDiffRows(snsId, before, after)
+                }.onFailure {
+                    diagW("行探针 snsId=$snsId: 延迟复查异常: ${DbCapture.describe(it)}")
+                }
+            }, 1500, TimeUnit.MILLISECONDS)
+        }.onFailure {
+            diagW("行探针 snsId=$snsId: 延迟复查调度失败: ${DbCapture.describe(it)}")
+        }
+    }
+
+    /** 走已捕获的 SNS 连接查一行 SnsInfo 整行;查不到/连接未捕获返回 null(原因打在日志里)。 */
+    private fun probeReadRow(snsId: Long): LinkedHashMap<String, Any?>? {
+        val db = DbCapture.snsDb()
+        if (db == null) {
+            diagW("行探针 snsId=$snsId: SNS 库连接未捕获,查行跳过")
+            return null
+        }
+        return runCatching {
+            DbCapture.queryOn(
+                db, "SELECT * FROM SnsInfo WHERE snsId = ?",
+                arrayOf(snsId.toString())
+            ).use { c -> readRawRows(c).firstOrNull() }
+        }.getOrElse {
+            diagW("行探针 snsId=$snsId: 查行失败: ${DbCapture.describe(it)}")
+            null
+        }
+    }
+
+    /** 一行快照打成一条日志:标量列逐个列值,BLOB 列只打长度与前 32 字节 hex(不打全文)。 */
+    private fun probeFormatRow(tag: String, snsId: Long, row: Map<String, Any?>?) {
+        if (row == null) {
+            diag("行快照[$tag] snsId=$snsId: 行不存在(查询落空,可能已被真删)")
+            return
+        }
+        val sb = StringBuilder("行快照[$tag] snsId=$snsId")
+        for (col in PROBE_SCALAR_COLS) {
+            sb.append(' ').append(col).append('=').append(probeScalarText(row[col]))
+        }
+        for (col in PROBE_BLOB_COLS) {
+            val b = row[col] as? ByteArray
+            sb.append(' ').append(col).append("Len=").append(b?.size ?: -1)
+            if (b != null) sb.append(' ').append(col).append("Head=").append(probeHexHead(b))
+        }
+        diag(sb.toString())
+    }
+
+    /**
+     * 两次快照逐列 diff(覆盖行内全部列,不止快照列单):标量值变了
+     * 打 `行diff snsId=... 列名: 旧值 -> 新值`;BLOB 长度变了打
+     * `...Len: 旧 -> 新`,长度不变但字节变了打头部 hex 对比;全同
+     * 打一条汇总。
+     */
+    private fun probeDiffRows(
+        snsId: Long,
+        before: Map<String, Any?>?,
+        after: Map<String, Any?>?
+    ) {
+        if (before == null || after == null) {
+            diag(
+                "行diff snsId=$snsId: 快照缺失" +
+                    "(before=${before != null} after=${after != null}),无法 diff"
+            )
+            return
+        }
+        var changed = 0
+        val cols = LinkedHashSet<String>().apply {
+            addAll(before.keys)
+            addAll(after.keys)
+        }
+        for (col in cols) {
+            if (col == "snsId") continue
+            val o = before[col]
+            val n = after[col]
+            if (o is ByteArray || n is ByteArray) {
+                val ob = o as? ByteArray
+                val nb = n as? ByteArray
+                val oLen = ob?.size ?: -1
+                val nLen = nb?.size ?: -1
+                when {
+                    oLen != nLen -> {
+                        diag("行diff snsId=$snsId ${col}Len: $oLen -> $nLen")
+                        changed++
+                    }
+                    ob != null && nb != null && !ob.contentEquals(nb) -> {
+                        diag(
+                            "行diff snsId=$snsId $col: 长度不变($oLen)但字节已变 " +
+                                "head ${probeHexHead(ob)} -> ${probeHexHead(nb)}"
+                        )
+                        changed++
+                    }
+                }
+            } else if (o != n) {
+                diag(
+                    "行diff snsId=$snsId $col: " +
+                        "${probeScalarText(o)} -> ${probeScalarText(n)}"
+                )
+                changed++
+            }
+        }
+        if (changed == 0) {
+            diag("行diff snsId=$snsId: 1.5s 内整行无变化(标量与 BLOB 均同)")
+        }
+    }
+
+    /** 标量值打日志用文本:字符串截断防刷屏,其余原样。 */
+    private fun probeScalarText(v: Any?): String = when (v) {
+        null -> "null"
+        is String -> if (v.length > 64) v.take(64) + "…" else v
+        else -> v.toString()
+    }
+
+    /** BLOB 头部 hex(最多前 32 字节),只比对 protobuf 头结构,不打全文。 */
+    private fun probeHexHead(b: ByteArray): String {
+        val n = minOf(b.size, 32)
+        val sb = StringBuilder(n * 2)
+        for (i in 0 until n) {
+            val v = b[i].toInt() and 0xFF
+            sb.append("0123456789abcdef"[v shr 4])
+                .append("0123456789abcdef"[v and 0xF])
+        }
+        return sb.toString()
     }
 
     /** hook 回调里取调用方类名(全名,跳过 Xposed/宿主自身帧),供来源判别与日志。 */
