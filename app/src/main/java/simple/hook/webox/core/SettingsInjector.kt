@@ -45,6 +45,7 @@ import simple.hook.webox.plugin.PluginInfo
 import simple.hook.webox.plugin.PluginScanner
 import java.io.File
 import java.util.UUID
+import java.util.WeakHashMap
 import java.util.zip.ZipInputStream
 
 /**
@@ -151,6 +152,13 @@ object SettingsInjector {
 
     private const val ENTRY_TAG = "webox_settings_entry"
 
+    /** 现代入口还在安装中时,入口判定的重试间隔与上限(800ms × 8 ≈ 6.4s,覆盖 DexKit 冷启扫描耗时)。 */
+    private const val ENTRY_RETRY_DELAY_MS = 800L
+    private const val ENTRY_RETRY_MAX = 8
+
+    /** 每个设置页 Activity 的入口判定已重试次数(注入都经 decor.post 回主线程,主线程访问)。 */
+    private val entryRetryCounts = WeakHashMap<Activity, Int>()
+
     /**
      * 入口做成设置页原生列表里的一行(跟「个人资料」同款:行底色、左标题、右 ›):
      * 先找设置页的 ListView,找到就 addFooterView 拼进列表末尾,跟列表一起滚;
@@ -160,16 +168,42 @@ object SettingsInjector {
         runCatching {
             val content = activity.findViewById<ViewGroup>(android.R.id.content) ?: return
             // 现代设置框架路线优先(ModernSettingsEntry,WeKit 同款注册制):
-            // 已安装生效时,入口由微信设置组件框架按 SettingLocation 链原生
+            // ACTIVE 时,入口由微信设置组件框架按 SettingLocation 链原生
             // 渲染在搜索行正下方,本方法无事可做(顺手清掉兜底条残留);
-            // 未生效(定位失败/旧版微信)才走下面的 ListView footer /
-            // 底部固定条兜底。v30–v42 的 RecyclerView 适配器路线已停用:
-            // wrapRecyclerEntry 不再被调用(代码保留在文件内,勿删)。
-            if (ModernSettingsEntry.isActive()) {
-                content.findViewWithTag<View>(ENTRY_TAG)?.let { v ->
-                    if (v.parent == content) content.removeView(v)
+            // 还在安装中(NOT_STARTED/INSTALLING)先等重试判定,不许抢跑
+            // 注入兜底行;FAILED(定位失败/旧版微信)才走下面的 ListView
+            // footer / 底部固定条兜底。v30–v42 的 RecyclerView 适配器
+            // 路线已停用:wrapRecyclerEntry 不再被调用(代码保留,勿删)。
+            when (ModernSettingsEntry.installState()) {
+                ModernSettingsEntry.InstallState.ACTIVE -> {
+                    entryRetryCounts.remove(activity)
+                    content.findViewWithTag<View>(ENTRY_TAG)?.let { v ->
+                        if (v.parent == content) content.removeView(v)
+                    }
+                    return
                 }
-                return
+                ModernSettingsEntry.InstallState.INSTALLING,
+                ModernSettingsEntry.InstallState.NOT_STARTED -> {
+                    // 冷启动赛跑防线(v44 真机实证):现代入口后台安装约
+                    // 1.4s,用户在这窗口里秒开设置页时 isActive 还是 false,
+                    // 旧逻辑直接注入底部固定行,现代入口装好后又变回正确
+                    // 位置,入口翻来覆去(用户原话:像狗皮膏药)。改为不注入
+                    // 任何行,延迟重试判定,直到状态落定;重试耗尽仍没
+                    // 结果,按 FAILED 处理,落到下面的兜底注入。
+                    val tries = (entryRetryCounts[activity] ?: 0) + 1
+                    if (tries > ENTRY_RETRY_MAX) {
+                        entryRetryCounts.remove(activity)
+                        Logger.w("SettingsInjector: 现代入口安装迟迟未完成,按失败走兜底")
+                    } else {
+                        entryRetryCounts[activity] = tries
+                        activity.window?.decorView?.postDelayed(
+                            { injectSettingsEntry(activity) }, ENTRY_RETRY_DELAY_MS)
+                        return
+                    }
+                }
+                ModernSettingsEntry.InstallState.FAILED -> {
+                    entryRetryCounts.remove(activity)
+                }
             }
             val list = findListView(content)
             if (list != null) {

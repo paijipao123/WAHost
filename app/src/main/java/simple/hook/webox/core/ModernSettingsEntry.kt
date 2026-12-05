@@ -38,8 +38,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * (-2101) + getString 钩子回填:钩子只在设置页存活期间存在(第一个支持的
  * 设置页进入时装、最后一个销毁时卸,同 WeChatSettingsManager 的生命周期)。
  *
- * 全部定位失败一律降级:install 失败只打日志,[isActive] 保持 false,
- * SettingsInjector 继续走 ListView footer / 底部条兜底,绝不让微信崩。
+ * 全部定位失败一律降级:install 失败只打日志,安装状态机落 FAILED,
+ * SettingsInjector 据 [installState] 决策:ACTIVE 让路、安装中等待重试、
+ * FAILED 才走 ListView footer / 底部条兜底,绝不让微信崩。
  */
 object ModernSettingsEntry {
 
@@ -71,6 +72,21 @@ object ModernSettingsEntry {
 
     /** 现代入口是否已安装生效;SettingsInjector 据此决定是否让路。 */
     fun isActive(): Boolean = active
+
+    /**
+     * 安装状态机:冷启动时 install 在后台线程跑 DexKit 扫描(实测约 1.4s),
+     * 这段时间里 isActive=false 与「安装失败」长得一模一样——v44 真机就栽在
+     * 这:用户秒开设置页,SettingsInjector 以为现代入口死了,抢先注入底部
+     * 固定兜底行,现代入口装好后位置又恢复,入口翻来覆去。故用四态区分:
+     * NOT_STARTED/INSTALLING = 还没出结果(等),ACTIVE = 装好,FAILED = 真失败。
+     */
+    enum class InstallState { NOT_STARTED, INSTALLING, ACTIVE, FAILED }
+
+    @Volatile
+    private var currentInstallState: InstallState = InstallState.NOT_STARTED
+
+    /** 当前安装状态(见 [InstallState])。 */
+    fun installState(): InstallState = currentInstallState
 
     // ---- 运行时解析出的混淆方法名(resolveMethodNames 填充) ----
     private lateinit var mGetPageGroupItemClass: String
@@ -111,10 +127,11 @@ object ModernSettingsEntry {
     /**
      * 安装入口(幂等,只跑一次)。DexKit 全量扫描耗时,必须在后台线程调用
      * (HookEntry 的初始化线程即是);若被主线程调用,自动转后台。
-     * 任何一步定位失败 → 打日志返回,[isActive] 保持 false 走兜底。
+     * 状态机:进入置 INSTALLING,成功置 ACTIVE,任何一步失败置 FAILED。
      */
     fun install(classLoader: ClassLoader, resolver: DexResolver?) {
         if (!installOnce.compareAndSet(false, true)) return
+        currentInstallState = InstallState.INSTALLING
         if (Looper.myLooper() == Looper.getMainLooper()) {
             Thread { doInstall(classLoader, resolver) }.start()
             return
@@ -123,6 +140,17 @@ object ModernSettingsEntry {
     }
 
     private fun doInstall(classLoader: ClassLoader, resolverIn: DexResolver?) {
+        try {
+            doInstallImpl(classLoader, resolverIn)
+        } finally {
+            // doInstallImpl 里有十来个失败 early return,逐个置位必漏;
+            // 统一在出口收口:没走到成功置位(active=true)的,一律落 FAILED,
+            // 让 SettingsInjector 停止等待重试、走兜底。
+            if (!active) currentInstallState = InstallState.FAILED
+        }
+    }
+
+    private fun doInstallImpl(classLoader: ClassLoader, resolverIn: DexResolver?) {
         runCatching {
             val resolver = resolverIn ?: DexResolver.create() ?: run {
                 Logger.w("ModernSettingsEntry: DexResolver 不可用,现代入口未安装")
@@ -235,6 +263,7 @@ object ModernSettingsEntry {
             hookBaseUiDestroy(clsBaseUI)
 
             active = true
+            currentInstallState = InstallState.ACTIVE
             Logger.i("ModernSettingsEntry: 现代设置入口已安装 itemClass=${proxyClass.name}")
         }.onFailure {
             Logger.w("ModernSettingsEntry: 安装失败,回退旧入口: $it")
