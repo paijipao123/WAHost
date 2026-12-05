@@ -16,6 +16,7 @@ import simple.hook.webox.core.SettingsInjector
 import simple.hook.webox.core.Targets
 import simple.hook.webox.core.WeChatChatItemHooks
 import simple.hook.webox.core.WeChatConversationItemHooks
+import simple.hook.webox.core.WeChatDockProbe
 import simple.hook.webox.core.WeChatProfilePageHooks
 import simple.hook.webox.core.WeChatSender
 import simple.hook.webox.core.WeChatSnsGuard
